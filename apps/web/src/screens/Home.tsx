@@ -13,7 +13,7 @@ import { recommendNext } from '@convsim/shared'
 import RuntimeRecoveryCard from '../components/RuntimeRecoveryCard'
 import UpdateBanner from '../components/UpdateBanner'
 import { useAppUpdate } from '../hooks/useAppUpdate'
-import { useIsDemo } from '../edition'
+import { useDemoModelBundled, useIsDemo } from '../edition'
 import DemoConversations from '../components/DemoConversations'
 import DemoUpsellCard from '../components/DemoUpsellCard'
 import { useResumableSession } from '../hooks/useResumableSession'
@@ -38,6 +38,7 @@ export default function Home() {
   // engine status, and one upsell. Library, workbench, logbook and the pack
   // and model surfaces are not part of the demo.
   const isDemo = useIsDemo()
+  const noModelKey = useDemoModelBundled() ? 'bundledModel' : 'noModel'
 
   // Home had no way back into a conversation the player walked away from
   // (issue #501 §1) — not here and not in the nav.
@@ -149,13 +150,13 @@ export default function Home() {
 
       {isDemo ? (
         <div style={{ marginTop: '2rem', display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-          {/* The one download comes first when it is missing: the five Start
+          {/* The one setup step comes first when it is missing: the five Start
               buttons below cannot do anything until the model is installed. */}
           {showNoModelPrompt && (
-            <section aria-label={t('demo.home.noModel.heading')}>
-              <h2>{t('demo.home.noModel.heading')}</h2>
+            <section aria-label={t(`demo.home.${noModelKey}.heading`)}>
+              <h2>{t(`demo.home.${noModelKey}.heading`)}</h2>
               <p style={{ color: '#a1a1aa', fontSize: '0.875rem', marginBottom: '1rem' }}>
-                {t('demo.home.noModel.description')}
+                {t(`demo.home.${noModelKey}.description`)}
               </p>
               <Link
                 to="/model-manager"
@@ -171,7 +172,7 @@ export default function Home() {
                   display: 'inline-block',
                 }}
               >
-                {t('demo.home.noModel.action')}
+                {t(`demo.home.${noModelKey}.action`)}
               </Link>
             </section>
           )}

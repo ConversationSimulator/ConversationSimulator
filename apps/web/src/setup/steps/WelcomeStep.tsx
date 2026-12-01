@@ -4,7 +4,7 @@ import { useTranslation } from '../../i18n'
 import { ActionButton } from '../primitives'
 import type { UseSetupFlowReturn } from '../useSetupFlow'
 import { SETUP_DOCS_URL } from '../docsUrls'
-import { useIsDemo } from '../../edition'
+import { useDemoModelBundled, useIsDemo } from '../../edition'
 import FamiliarityQuestion from '../../components/FamiliarityQuestion'
 import { useVoiceInstall } from '../../hooks/useVoiceInstall'
 import { formatDownloadSize } from '../../lib/voiceInstall'
@@ -21,6 +21,8 @@ export function WelcomeStep({ flow }: { flow: UseSetupFlowReturn }) {
   const rec = flow.recommendedModel
   // Demo edition (issue #495): one download, no Ollama / GGUF alternatives.
   const isDemo = useIsDemo()
+  // A store build can ship the demo's model: then there is no model download.
+  const modelBundled = useDemoModelBundled()
   const [privacyOpen, setPrivacyOpen] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
 
@@ -99,7 +101,7 @@ export function WelcomeStep({ flow }: { flow: UseSetupFlowReturn }) {
           </strong>
           <span style={{ display: 'block', fontSize: '0.875rem', color: '#c7d2fe', marginBottom: '0.75rem', lineHeight: 1.5 }}>
             {rec != null
-              ? t(isDemo ? 'demo.setup.setMeUpDescription' : 'setup.welcome.setMeUp.description', { size: rec.size_gb ?? 0, license: rec.license_spdx ?? '' })
+              ? t(modelBundled ? 'demo.setup.setMeUpBundledDescription' : isDemo ? 'demo.setup.setMeUpDescription' : 'setup.welcome.setMeUp.description', { size: rec.size_gb ?? 0, license: rec.license_spdx ?? '' })
               : t('setup.welcome.setMeUp.descriptionLoading')}
           </span>
           <span style={{
@@ -129,7 +131,7 @@ export function WelcomeStep({ flow }: { flow: UseSetupFlowReturn }) {
                 {t('setup.welcome.voiceOffer.size', { size: formatDownloadSize(voiceDownload) })}
               </span>
               <span style={{ display: 'block', marginTop: '0.15rem', fontSize: '0.8rem', color: '#71717a' }}>
-                {t('setup.welcome.voiceOffer.note')}
+                {t(modelBundled ? 'demo.setup.voiceOfferBundledNote' : 'setup.welcome.voiceOffer.note')}
               </span>
             </span>
           </label>

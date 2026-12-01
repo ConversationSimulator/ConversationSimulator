@@ -154,6 +154,12 @@ export function useEdition(): EditionState {
   return ctx ?? initialState()
 }
 
+/** True when this demo's AI model came with the install, so nothing is downloaded for it. */
+export function useDemoModelBundled(): boolean {
+  const { edition, demo } = useEdition()
+  return edition === 'demo' && demo?.model_bundled === true
+}
+
 /** True when this is the Steam Next Fest demo edition. */
 export function useIsDemo(): boolean {
   return useEdition().edition === 'demo'

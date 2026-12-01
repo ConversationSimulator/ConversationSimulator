@@ -50,6 +50,13 @@ export const en = {
           'The demo needs its AI model on your computer. It downloads once, then everything runs offline.',
         action: 'Install the demo model →',
       },
+      // The demo's model came with the install: one press, no download.
+      bundledModel: {
+        heading: 'One step and you\'re in',
+        description:
+          'The demo\'s AI model is already on your computer. It needs a quick check before first use.',
+        action: 'Get the demo ready →',
+      },
     },
     conversations: {
       heading: 'Your five conversations',
@@ -77,6 +84,8 @@ export const en = {
       cta: 'View the full game on {{store}}',
       carryOver:
         'Your downloaded model, sessions, and logbook stay on this computer and are picked up by the full version.',
+      carryOverBundled:
+        'Your sessions and logbook stay on this computer and are picked up by the full version.',
     },
     debrief: {
       backHome: '← Back to conversations',
@@ -84,6 +93,12 @@ export const en = {
     setup: {
       setMeUpDescription:
         'Downloads the demo\'s AI model ({{size}} GB, {{license}}). Works offline afterwards.',
+      confirmBundled:
+        'The model came with the demo. Nothing is downloaded: the app checks the file and starts it.',
+      setMeUpBundledDescription:
+        'The demo\'s AI model ({{size}} GB, {{license}}) is included. Checks it and starts it. Works offline.',
+      voiceOfferBundledNote:
+        'An optional download, so your first conversation can be spoken. Works offline afterwards.',
       badge: 'Demo',
     },
     settings: {

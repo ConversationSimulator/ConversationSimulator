@@ -979,6 +979,33 @@ fn restart_backoff(attempt: u32) -> Duration {
     Duration::from_secs(1u64 << attempt.saturating_sub(1).min(3))
 }
 
+/// Folder a store build of the demo can carry beside the app, holding its model.
+const BUNDLED_MODEL_DIR: &str = "bundled-model";
+
+/// The folder with the model that shipped in this install, when there is one.
+///
+/// It sits at the root of the install, outside anything code-signed: next to
+/// the executable on Windows (where the resource directory is that folder),
+/// next to the `.app` on macOS, and next to the AppImage on Linux, whose
+/// resource directory is inside the read-only mount and whose own path the
+/// AppImage runtime puts in `APPIMAGE`.
+fn bundled_model_dir(resource_dir: Option<&Path>, appimage: Option<&str>) -> Option<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(image) = appimage.filter(|s| !s.is_empty()) {
+        roots.extend(Path::new(image).parent().map(Path::to_path_buf));
+    }
+    if let Some(res) = resource_dir {
+        if res.ends_with("Contents/Resources") {
+            roots.extend(res.ancestors().nth(3).map(Path::to_path_buf));
+        }
+        roots.push(res.to_path_buf());
+    }
+    roots
+        .into_iter()
+        .map(|root| root.join(BUNDLED_MODEL_DIR))
+        .find(|dir| dir.is_dir())
+}
+
 /// Spawn convsim-core with the environment the packaged engine needs.
 fn spawn_core(
     app: &AppHandle,
@@ -1027,6 +1054,15 @@ fn spawn_core(
     // is passed so the engine's own default applies.
     if let Some(edition) = build_edition() {
         cmd.env("CONVSIM_EDITION", edition);
+
+        // The demo can ship its model in the install, so first launch has
+        // nothing to download. The engine verifies the file before using it.
+        if let Some(dir) = bundled_model_dir(
+            resource_dir.map(|p| p.as_path()),
+            std::env::var("APPIMAGE").ok().as_deref(),
+        ) {
+            cmd.env("CONVSIM_BUNDLED_MODEL_DIR", dir);
+        }
     }
 
     // The release version the player is running (issue #490). The release build
@@ -2192,6 +2228,29 @@ mod tests {
         )
         .expect_err("rejected");
         assert!(err.contains("CONVSIM_CORE_EXECUTABLE"));
+    }
+
+    #[test]
+    fn the_bundled_model_is_found_beside_the_app_on_every_platform() {
+        let dir = scratch_dir("bundled-model");
+        let model = dir.join(BUNDLED_MODEL_DIR);
+        let contents = dir.join("Demo.app").join("Contents").join("Resources");
+        let image = dir.join("ConversationSimulator.AppImage");
+        std::fs::create_dir_all(&contents).expect("create bundle");
+
+        // No model in the install: nothing is handed to the engine.
+        assert_eq!(bundled_model_dir(Some(dir.as_path()), None), None);
+
+        std::fs::create_dir_all(&model).expect("create model dir");
+        // Windows: the resource directory is the install root.
+        assert_eq!(bundled_model_dir(Some(dir.as_path()), None), Some(model.clone()));
+        // macOS: beside the .app.
+        assert_eq!(bundled_model_dir(Some(&contents), None), Some(model.clone()));
+        // Linux: beside the AppImage.
+        assert_eq!(
+            bundled_model_dir(Some(Path::new("/tmp/.mount_x/usr")), image.to_str()),
+            Some(model)
+        );
     }
 
     #[test]

@@ -211,10 +211,14 @@ def edition_info(conn: sqlite3.Connection, config: Any) -> dict[str, Any]:
     """
     if not is_demo(config):
         return {"edition": FULL_EDITION, "demo": None}
+    from convsim_core.services.bundled_model_service import demo_model_bundled
+
     return {
         "edition": DEMO_EDITION,
         "demo": {
             "model_id": resolve_demo_model_id(conn, config),
+            # True when the model came with the install: the UI then offers no download.
+            "model_bundled": demo_model_bundled(conn, config),
             "scenario_ids": list(DEMO_SCENARIO_IDS),
             "pack_ids": list(DEMO_PACK_IDS),
         },

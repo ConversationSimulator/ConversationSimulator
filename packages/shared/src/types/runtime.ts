@@ -15,6 +15,8 @@ export type Edition = 'full' | 'demo';
 export interface DemoInfo {
   /** Registry id of the single model the demo installs. */
   model_id: string | null;
+  /** True when the model shipped in the install, so nothing is downloaded. Omitted by older cores. */
+  model_bundled?: boolean;
   /** The curated demo conversations, in display order. */
   scenario_ids: string[];
   /** The packs those conversations come from. */

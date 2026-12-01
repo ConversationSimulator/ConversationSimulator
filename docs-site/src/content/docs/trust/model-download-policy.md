@@ -1,6 +1,6 @@
 ---
 title: "Model download policy"
-description: "Rules governing how LLM model weights and the inference engine are downloaded, verified with SHA-256 checksums, and disclosed to players: no silent downloads, no bundled weights."
+description: "Rules governing how LLM model weights and the inference engine are downloaded, verified with SHA-256 checksums, and disclosed to players: no silent downloads, and no bundled weights in the full app."
 sidebar:
   order: 4
 verified_against: v0.4.0
@@ -8,8 +8,10 @@ verified_against: v0.4.0
 
 > **Purpose:** Define the rules that govern how LLM model weights are
 > downloaded, verified, and surfaced to players. No model weights are bundled
-> in Steam depots or in the repository. All weights are downloaded explicitly
-> after first launch at the player's request.
+> in the repository or in the full app's Steam depots. All weights are
+> downloaded explicitly after first launch at the player's request, with one
+> exception: the Steam demo's own model can ship
+> [inside its install](#the-demos-bundled-model).
 >
 > **Scope:** Conversation Simulator Steam edition and builds from source. The
 > policy applies to registry-managed models and to user-supplied GGUF files.
@@ -70,6 +72,25 @@ The chooser's second card, **Use existing Ollama model**, connects to a model
 that the player's own Ollama installation already holds. The app downloads
 nothing for it (the step tells the player to pull a model with Ollama first),
 so it is outside this policy. The demo edition does not show the card.
+
+### The demo's bundled model
+
+A Steam build of the demo can carry the one model the demo plays, so first
+launch has nothing to download and the size Steam shows is the real one. The
+file is in `bundled-model/` beside the app, with its licence. The rules are the
+same as for a download:
+
+- Nothing happens until the player presses **Set me up**. The card states the
+  model's size and licence and says it is included.
+- The app checks the file against the registry's pinned SHA-256 before using
+  it. If the file is missing or does not match, the app falls back to the
+  download described in this policy.
+- The file is used where it is. The app never copies, moves or deletes it; it
+  goes when Steam uninstalls the demo.
+
+The full app uses the file while the demo is installed. Once the demo is
+uninstalled the file is gone, and the full app offers its own download. The
+optional voice download is never bundled.
 
 ### Destination directory
 

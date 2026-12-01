@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { useDemoModelBundled } from '../../edition'
 import { useEffect, useState } from 'react'
 import { ActionButton, PrimaryButton, DetailRow } from '../primitives'
 import { errorMessage } from '../errorMessage'
@@ -48,6 +49,8 @@ function useModelsFolder(): string | null {
 export function ConfirmInstallStep({ flow, mode }: ConfirmInstallStepProps) {
   const { t } = useTranslation()
   const modelsFolder = useModelsFolder()
+  // A store build can ship the demo's model: nothing is fetched or saved then.
+  const modelBundled = useDemoModelBundled()
   // Arriving here without a selection (Retry before the registry loaded on
   // the resume path) must not strand the player on an empty page: go back
   // through 'loading', which ends on the chooser.
@@ -66,8 +69,14 @@ export function ConfirmInstallStep({ flow, mode }: ConfirmInstallStepProps) {
     <div style={mode === 'wizard' ? { maxWidth: '640px', margin: '2rem auto', padding: '0 1rem' } : { maxWidth: '640px' }}>
       <h1 ref={flow.stepHeadingRef} tabIndex={-1} style={{ outline: 'none' }}>Confirm model install</h1>
       <p style={{ color: '#a1a1aa', fontSize: '0.9rem' }}>
-        Review the details below before starting the download. No download begins until you click{' '}
-        <strong>Confirm &amp; install</strong>.
+        {modelBundled ? (
+          t('demo.setup.confirmBundled')
+        ) : (
+          <>
+            Review the details below before starting the download. No download begins until you click{' '}
+            <strong>Confirm &amp; install</strong>.
+          </>
+        )}
       </p>
 
       <table style={{ marginTop: '1rem', borderCollapse: 'collapse', width: '100%' }}>
@@ -98,19 +107,21 @@ export function ConfirmInstallStep({ flow, mode }: ConfirmInstallStepProps) {
               </span>
             ) : mode === 'wizard' ? (
               <span style={{ display: 'block', fontSize: '0.75rem', color: '#71717a', marginTop: '0.2rem' }}>
-                SHA-256 — the app checks this after download to confirm the file was not corrupted.
+                SHA-256 — the app checks this {modelBundled ? 'before first use' : 'after download'} to confirm the file was not corrupted.
               </span>
             ) : null}
           </DetailRow>
-          <DetailRow
-            label={modelsFolder == null
-              ? t('setup.confirmInstall.fileName')
-              : mode === 'wizard' ? t('setup.confirmInstall.savesTo') : t('setup.confirmInstall.storagePath')}
-          >
-            <code style={{ fontSize: '0.8rem', wordBreak: 'break-all' }}>
-              {modelsFolder == null ? `${m.id}.gguf` : modelFilePath(modelsFolder, `${m.id}.gguf`)}
-            </code>
-          </DetailRow>
+          {!modelBundled && (
+            <DetailRow
+              label={modelsFolder == null
+                ? t('setup.confirmInstall.fileName')
+                : mode === 'wizard' ? t('setup.confirmInstall.savesTo') : t('setup.confirmInstall.storagePath')}
+            >
+              <code style={{ fontSize: '0.8rem', wordBreak: 'break-all' }}>
+                {modelsFolder == null ? `${m.id}.gguf` : modelFilePath(modelsFolder, `${m.id}.gguf`)}
+              </code>
+            </DetailRow>
+          )}
           {mode === 'manager' && (
             <DetailRow label="Source">
               {m.source_type === 'registry' ? 'Official registry' : (m.source_type ?? 'Unknown')}

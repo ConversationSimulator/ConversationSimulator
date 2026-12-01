@@ -151,6 +151,8 @@ class _DemoInfo(BaseModel):
 
     # Registry id of the single model the demo installs.
     model_id: Optional[str] = None
+    # True when that model shipped in the install, so nothing is downloaded.
+    model_bundled: bool = False
     # The five curated conversations, in display order.
     scenario_ids: list[str]
     # The packs those conversations come from.

@@ -180,7 +180,7 @@ export function InstallingStep({ flow, mode }: InstallingStepProps) {
                   // loop back to the same download (issue #495): offer a retry
                   // and the two things that actually help on a low-RAM machine.
                   <>
-                    The model was downloaded successfully but the AI engine could not start it.
+                    The model is installed but the AI engine could not start it.
                     This usually means your machine is short on memory: close other applications
                     and try again, or check the{' '}
                     <a href={SETUP_DOCS_URL} target="_blank" rel="noreferrer">setup docs</a>.

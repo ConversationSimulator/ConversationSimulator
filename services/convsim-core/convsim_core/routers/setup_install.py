@@ -39,6 +39,11 @@ from convsim_core.runtime.sidecar import LlamaCppSidecar, SidecarState, find_exe
 from convsim_core.services.model_download_service import (
     classify_download_error,
     execute_download,
+    verify_sha256,
+)
+from convsim_core.services.bundled_model_service import (
+    bundled_model_path,
+    register_bundled_model,
 )
 from convsim_core.services.model_manager_service import (
     create_install_record,
@@ -119,6 +124,13 @@ def _get_registry_row(conn: sqlite3.Connection, registry_id: str) -> dict[str, A
 
 
 # ── Pipeline ──────────────────────────────────────────────────────────────────
+
+
+def _model_stage_label(config: Any, registry_id: str, name: str) -> str:
+    """The model stage's name: a model that shipped with the app is not downloaded."""
+    if bundled_model_path(config, registry_id) is not None:
+        return f"{name} (included)"
+    return f"Downloading {name}"
 
 
 def _install_saves_selection(conn: sqlite3.Connection, config: Any) -> bool:
@@ -262,12 +274,42 @@ async def _run_pipeline(
     ).fetchone()
 
     model_file_path: str
+    bundled_path = None if existing_ready else bundled_model_path(config, registry_id)
+    if bundled_path is not None:
+        # The demo's store build ships the model (bundled_model_service). Same
+        # checksum gate as a download; a file that fails it is not used, and the
+        # player gets the download instead of a dead end.
+        stages[1].state = "skipped"
+        stages[2].state = "running"
+        _save()
+        try:
+            verified = await asyncio.to_thread(verify_sha256, bundled_path, sha256)
+        except OSError as exc:
+            logger.warning("setup-install(%d): bundled model unreadable: %s", job_id, exc)
+            verified = False
+        if _is_cancelled():
+            _cancel("verify")
+            return
+        if not verified:
+            logger.warning(
+                "setup-install(%d): bundled model failed its checksum, downloading", job_id
+            )
+            bundled_path = None
+            stages[1].label = f"Downloading {model_row['name']}"
+            stages[1].state = "pending"
+            stages[2].state = "pending"
+            _save()
 
     if existing_ready:
         model_file_path = existing_ready["file_path"]
         logger.info("setup-install(%d): model already ready at %s", job_id, model_file_path)
         stages[1].state = "skipped"
         stages[2].state = "skipped"
+        _save()
+    elif bundled_path is not None:
+        register_bundled_model(conn, registry_id, bundled_path, sha256)
+        model_file_path = str(bundled_path)
+        stages[2].state = "complete"
         _save()
     else:
         filename = f"{registry_id}.gguf"
@@ -651,7 +693,9 @@ def resume_orphaned_jobs(app: Any) -> None:
         app=app,
         job_id=job_id,
         registry_id=registry_id,
-        model_label=f"Downloading {model_row['name']}",
+        model_label=_model_stage_label(
+            app.state.service_config, registry_id, model_row["name"]
+        ),
     )
 
 
@@ -685,7 +729,7 @@ async def start_setup_install(
             status_code=403,
         )
 
-    model_label = f"Downloading {model_row['name']}"
+    model_label = _model_stage_label(config, body.registry_id, model_row["name"])
 
     # Reattach if a job for this registry_id is still running.
     existing = conn.execute(

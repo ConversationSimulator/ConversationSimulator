@@ -8,7 +8,7 @@
 // small product rather than a crippled large one.
 import type { MouseEvent } from 'react'
 import { useTranslation } from '../i18n'
-import { FULL_APP_STEAM_APP_ID, buildStore, fullAppLink } from '../edition'
+import { FULL_APP_STEAM_APP_ID, buildStore, fullAppLink, useDemoModelBundled } from '../edition'
 import { isDesktopShell, openExternal } from '../lib/openExternal'
 
 type TauriInvoke = <T>(cmd: string, args?: unknown) => Promise<T>
@@ -42,6 +42,7 @@ interface DemoUpsellCardProps {
 export default function DemoUpsellCard({ compact = false }: DemoUpsellCardProps) {
   const { t } = useTranslation()
   const full = fullAppLink()
+  const modelBundled = useDemoModelBundled()
   // Voice is not one of them: the demo has it too (issue #464).
   const bullets = ['library', 'workbench', 'models'] as const
 
@@ -120,7 +121,7 @@ export default function DemoUpsellCard({ compact = false }: DemoUpsellCardProps)
           apps with separate containers, so nothing carries over there. */}
       {buildStore() !== 'mac-app-store' && (
         <p style={{ margin: '0.6rem 0 0', fontSize: '0.75rem', color: '#71717a' }}>
-          {t('demo.upsell.carryOver')}
+          {t(modelBundled ? 'demo.upsell.carryOverBundled' : 'demo.upsell.carryOver')}
         </p>
       )}
     </section>

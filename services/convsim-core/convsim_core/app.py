@@ -159,6 +159,17 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             import logging as _logging
 
             _logging.getLogger(__name__).warning("Model registry seeding failed: %s", _exc)
+        # A demo build's shipped model can disappear (the demo was uninstalled) or
+        # move (the Steam library was). After the registry seeding above, which
+        # holds the checksum a record must match, and before any model is loaded.
+        try:
+            from convsim_core.services.bundled_model_service import reconcile_bundled_records
+
+            reconcile_bundled_records(db.connection(), config)
+        except Exception as _exc:  # noqa: BLE001 - bookkeeping must not block startup
+            import logging as _logging
+
+            _logging.getLogger(__name__).warning("Bundled model check failed: %s", _exc)
         # Re-drive any one-click install pipeline that a crash/kill left mid-flight
         # so the download resumes from its .part offset instead of freezing.
         setup_install_router.resume_orphaned_jobs(app)

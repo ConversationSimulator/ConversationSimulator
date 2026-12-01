@@ -95,6 +95,18 @@ any Hugging Face GGUF. The gate for a smaller tier is:
 4. Set `CONVSIM_DEMO_MODEL_ID` in the demo build and re-run the
    [demo gate](#demo-gate). No code changes.
 
+### The model in the install
+
+**Decision (2026-12-01): the Steam demo ships its model in the install.** Valve
+recommended it in two build reviews: without it the download size Steam shows
+is wrong, and the player waits a second time after launch. The app side is
+`services/bundled_model_service.py`: the shell passes the `bundled-model/`
+folder beside the app as `CONVSIM_BUNDLED_MODEL_DIR`, "Set me up" verifies the
+file once and uses it in place, and a missing or wrong file falls back to the
+download. Builds without the folder (another store, a build from source) behave
+as before. Voice stays an optional download. The rules are in
+[`model-download-policy.md`](model-download-policy.md#the-demos-bundled-model).
+
 ### Which five conversations?
 
 One flagship per player-facing official pack — the scenario in each pack whose
@@ -170,7 +182,10 @@ store page. Nothing is greyed out.
 the *full app's* bundle identifier (`com.outrightmental.convsim`), not its own,
 so the demo and the full app read and write the same `CONVSIM_DATA_ROOT`. A
 player who downloads the 2.5 GB model in the demo and then buys the full game
-does not download it again; their sessions, transcripts and logbook are there
+does not download it again. A model that shipped
+[in the demo's install](#the-model-in-the-install) is used by the full game
+while the demo stays installed; once the demo is uninstalled, the full game
+offers its own download. Their sessions, transcripts and logbook are there
 on first launch. The demo never deletes or rewrites what the full app stores:
 its scenario filter narrows what it *lists* (the five cards, their packs), and
 the privacy controls it keeps (sessions, transcripts, clear-data) see the whole
@@ -316,10 +331,10 @@ own promise.
 |---------|-------|--------|----------------|
 | D-01 | Edition is enforced server-side | CI | `services/convsim-core/tests/test_edition.py` passes: the five curated conversations resolve to real official-pack files, the demo API serves exactly them, and hidden scenarios, other models, pack import and the Workbench are refused. |
 | D-02 | Edition is honoured in the UI | CI | `apps/web/src/__tests__/edition.test.tsx` and the demo cases in the Settings, Debrief and FirstRunWizard suites pass: no link to `/library`, `/workbench` or `/logbook` anywhere in the demo; the wizard has one road. |
-| D-03 | One-download first run | Manual, clean OS image, all three platforms | From a fresh Steam install: launch → "Set me up" → download completes → first conversation reachable without any other choice being offered (the voice option is pre-ticked and needs no decision). A stalled download resumes after relaunch. |
+| D-03 | One-press first run | Manual, clean OS image, all three platforms | From a fresh Steam install with the model in it, network disconnected, voice unticked: launch → "Set me up" → the model is verified and starts with nothing downloaded → first conversation. From a build without the model: launch → "Set me up" → download completes → first conversation reachable without any other choice being offered (the voice option is pre-ticked and needs no decision). A stalled download resumes after relaunch. |
 | D-04 | Five, and only five | Manual | The demo Home shows the five cards in the curated order; every card starts; typing `/library`, `/workbench` or `/logbook` lands on Home. |
 | D-05 | Coherent conversations | Manual, reference hardware | Each of the five, played to the debrief at `standard` difficulty: no incoherent NPC turn, every debrief has rubric scores (no template fallback), each turn within the documented latency budget. |
-| D-06 | Save data carries over | Manual | Install the demo, download the model, play one session; install the full app on the same machine: no model download is offered, the session appears in the Logbook. |
+| D-06 | Save data carries over | Manual | Install the demo, set it up, play one session; install the full app on the same machine: no model download is offered, the session appears in the Logbook. Uninstall a demo that shipped its model: the full app starts, offers the model download, and keeps the session. |
 | D-07 | Depot audit and signing | CI + manual | The studio's publishing pipeline, run for the demo edition, passes the depot audit and artifact inspection for all three platforms; macOS notarised and Windows signed (G3-01) — a demo is under Valve review like any build. |
 | D-08 | Offline after install | Manual | With the network disconnected after the download, all five conversations play (G2-01 / F-07 for the demo depot). |
 | D-09 | No full-app claims | Manual, publishing owner | Demo store copy and the in-app upsell describe exactly what the demo has (five conversations, one model, text by default with an optional voice download) and what the full app adds; no "free" claims about the paid app. |

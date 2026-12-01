@@ -55,6 +55,13 @@ export const de: LocaleMessages = {
           'Die Demo braucht ihr KI-Modell auf Ihrem Computer. Es wird einmal heruntergeladen, danach läuft alles offline.',
         action: 'Demo-Modell installieren →',
       },
+      // Das Modell der Demo ist in der Installation enthalten: kein Download.
+      bundledModel: {
+        heading: 'Ein Schritt, und es geht los',
+        description:
+          'Das KI-Modell der Demo ist bereits auf Ihrem Computer. Vor der ersten Nutzung wird es kurz geprüft.',
+        action: 'Demo vorbereiten →',
+      },
     },
     conversations: {
       heading: 'Ihre fünf Gespräche',
@@ -82,6 +89,8 @@ export const de: LocaleMessages = {
       cta: 'Vollversion ansehen ({{store}})',
       carryOver:
         'Ihr heruntergeladenes Modell, Ihre Sitzungen und Ihr Logbuch bleiben auf diesem Computer und werden von der Vollversion übernommen.',
+      carryOverBundled:
+        'Ihre Sitzungen und Ihr Logbuch bleiben auf diesem Computer und werden von der Vollversion übernommen.',
     },
     debrief: {
       backHome: '← Zurück zu den Gesprächen',
@@ -89,6 +98,12 @@ export const de: LocaleMessages = {
     setup: {
       setMeUpDescription:
         'Lädt das KI-Modell der Demo herunter ({{size}} GB, {{license}}). Funktioniert danach offline.',
+      confirmBundled:
+        'Das Modell wurde mit der Demo installiert. Es wird nichts heruntergeladen: Die App prüft die Datei und startet sie.',
+      setMeUpBundledDescription:
+        'Das KI-Modell der Demo ({{size}} GB, {{license}}) ist enthalten. Wird geprüft und gestartet. Funktioniert offline.',
+      voiceOfferBundledNote:
+        'Ein optionaler Download, damit Ihr erstes Gespräch gesprochen werden kann. Funktioniert danach offline.',
       badge: 'Demo',
     },
     settings: {

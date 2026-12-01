@@ -1,4 +1,37 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
+# Conversation Simulator v0.4.13 — Release Notes
+
+> **Patch release (2026-12-01).** The Steam demo can ship with its AI model, so
+> first launch has no model to download.
+
+## What's new in v0.4.13
+
+### The demo's model can come with the install (#623)
+
+The demo needs one AI model (2.5 GB), and until now fetched it on first launch:
+the size Steam showed was wrong, and the player waited a second time. A Steam
+build of the demo can now carry the model beside the app.
+
+- **Set me up** says the model is included, checks the file against its pinned
+  SHA-256, and starts it, with no model download. A missing or wrong file falls
+  back to the download.
+- The file is used where Steam put it. The app never copies, moves or deletes
+  it, and follows it when the Steam library moves.
+- The full version uses the same file while the demo is installed. Once the demo
+  is uninstalled, the full version offers its own download. A model an earlier
+  demo downloaded still carries over.
+- Voice stays an optional download.
+
+The full version, builds from source, and the demo in other stores work as
+before.
+
+### The repository is only the software (#622)
+
+Store publishing, the website and its analytics moved to their own repository.
+Nothing in the app changes.
+
+---
+
 # Conversation Simulator v0.4.12 — Release Notes
 
 > **Patch release (2026-11-21).** Characters keep talking through ordinary

@@ -213,6 +213,23 @@ def in_macos_app_sandbox() -> bool:
     return sys.platform == "darwin" and bool(os.environ.get("APP_SANDBOX_CONTAINER_ID"))
 
 
+# A store build can also ship the whole voice install (engine, Whisper, Kokoro)
+# in a folder beside the app, laid out exactly as a player's install
+# (engine/, stt/, tts/, each with its marker); the shell points
+# CONVSIM_BUNDLED_VOICE_DIR at it. ``python -m convsim_core.voice.bundle``
+# makes that folder. See VoiceLayout for how it is used.
+BUNDLED_VOICE_ENV = "CONVSIM_BUNDLED_VOICE_DIR"
+
+
+def bundled_voice_root() -> Optional[Path]:
+    """The voice install shipped with the app, or None when there is none."""
+    root = os.environ.get(BUNDLED_VOICE_ENV)
+    if not root:
+        return None
+    path = Path(root)
+    return path if path.is_dir() else None
+
+
 def bundled_engine_dir(platform_key: Optional[str] = None) -> Optional[Path]:
     """The engine shipped in the app, when there is one of the pinned version."""
     root = os.environ.get("CONVSIM_BUNDLED_RUNTIME_DIR")

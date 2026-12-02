@@ -293,7 +293,9 @@ async def install_asset(
             )
 
         layout.write_marker(asset, content_dir)
-        final_dir = layout.asset_dir(asset)
+        # Always the player's own folder: a copy shipped with the app is never
+        # written to (a damaged one is simply not used).
+        final_dir = layout.user_asset_dir(asset)
         final_dir.parent.mkdir(parents=True, exist_ok=True)
         # Steam must never sync this folder (issue #221): it is large, and
         # re-downloadable.

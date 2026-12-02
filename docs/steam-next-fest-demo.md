@@ -271,6 +271,11 @@ Details in the runbook.
 
 ### Voice in the demo
 
+**Update (2026-12-02): the Steam and Microsoft Store builds ship voice in the
+install** (`bundled-voice/`, from v0.4.15), so on those stores the demo speaks
+from the first launch and the optional download below appears only where voice
+is not shipped. The rest of this section describes that download.
+
 **Decision (2026-11-16): the demo offers voice as an optional install.** The
 earlier scope was text only, on the reasoning that a demo has one download by
 definition. Playing the demo build showed what that left on screen: the

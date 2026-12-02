@@ -256,11 +256,11 @@ class SherpaWhisperWorker(SttWorker):
         pieces = await asyncio.to_thread(split_wav, audio)
         stem = uuid.uuid4().hex
         names = [f"{stem}-{index:02d}.wav" for index in range(len(pieces))]
-        asset = catalog.WHISPER_ASSET
+        base = layout.model_arg(catalog.WHISPER_ASSET)
         args = [
-            f"--whisper-encoder={asset.install_dir}/base-encoder.int8.onnx",
-            f"--whisper-decoder={asset.install_dir}/base-decoder.int8.onnx",
-            f"--tokens={asset.install_dir}/base-tokens.txt",
+            f"--whisper-encoder={base}/base-encoder.int8.onnx",
+            f"--whisper-decoder={base}/base-decoder.int8.onnx",
+            f"--tokens={base}/base-tokens.txt",
             "--whisper-task=transcribe",
             f"--whisper-language={whisper_language(request.language)}",
             f"--num-threads={default_threads()}",

@@ -135,8 +135,7 @@ class SherpaKokoroTtsWorker(TtsWorker):
         if not spoken:
             raise TtsError("There is nothing to say in this text.", recoverable=True)
 
-        asset = catalog.KOKORO_ASSET
-        base = asset.install_dir
+        base = layout.model_arg(catalog.KOKORO_ASSET)
         work_dir = layout.tmp_dir
         work_dir.mkdir(parents=True, exist_ok=True)
         out_name = f"{uuid.uuid4().hex}.wav"

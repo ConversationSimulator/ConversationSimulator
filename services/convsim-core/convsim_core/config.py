@@ -123,6 +123,9 @@ class ServiceConfig(BaseSettings):
     # <registry id>.gguf. Set by the Tauri shell when the folder exists.
     # Read-only to this app. See convsim_core/services/bundled_model_service.py.
     bundled_model_dir: Optional[str] = None
+    # CONVSIM_BUNDLED_VOICE_DIR (the voice install a store build ships) is read
+    # from the environment by convsim_core.voice.catalog.bundled_voice_root,
+    # as CONVSIM_BUNDLED_RUNTIME_DIR is for the engine; it is not a setting.
 
     @model_validator(mode="after")
     def _reject_wildcard_bind(self) -> "ServiceConfig":

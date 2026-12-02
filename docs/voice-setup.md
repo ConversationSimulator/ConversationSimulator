@@ -78,6 +78,30 @@ counts as installed when the marker names the catalog's current version and
 its required files are present, so an interrupted install is never mistaken
 for a finished one.
 
+### Voice that ships with the app
+
+Store builds on Steam and the Microsoft Store carry the same three folders,
+with markers, in `bundled-voice/` beside the app; the desktop shell passes it
+as `CONVSIM_BUNDLED_VOICE_DIR`. An asset found there, complete and of the
+catalog's version, is used in place and counts as installed, so voice works
+at first launch and the Welcome screen and brief offer no download. The app
+never writes into that folder: a player's own install still goes to the voice
+folder above, and **Remove voice** only ever removes that. The models are
+handed to the engine by absolute path, so a shipped copy on a path that is
+not plain ASCII is not used, and the download applies instead.
+
+The folder is made at release time by the app's own installer:
+
+```sh
+python -m convsim_core.voice.bundle --platform linux-x64 bundled-voice
+```
+
+It downloads and checks every asset exactly as an install does, then adds
+`LICENSES/`, a `NOTICE`, the GPL corresponding source of the engine
+(`SOURCES/`: sherpa-onnx 1.13.8 and the eSpeak NG and piper-phonemize commits
+its build pins, each by SHA-256) and `SHA256SUMS`. The Mac App Store edition
+does not ship it (eSpeak NG is GPL-3.0).
+
 ## How an install runs
 
 `POST /api/voice/setup/install` starts a job with one stage per missing asset
@@ -246,7 +270,10 @@ in-app install takes over from them once it is complete.
 ## Changing a pin
 
 1. Edit `voice/catalog.py`: URL, size and SHA-256 together. Bump the asset's
-   `version` so existing installs are replaced.
+   `version` so existing installs are replaced. For an engine change, update
+   `SOURCES` in `voice/bundle.py` too: the new release's source, and the
+   eSpeak NG and piper-phonemize commits and digests its
+   `cmake/espeak-ng-for-piper.cmake` and `cmake/piper-phonemize.cmake` give.
 2. Run `python scripts/voice-smoke.py`: a real install into a scratch folder
    and four round trips.
 3. Open the pull request. The Voice smoke workflow repeats step 2 on Linux,

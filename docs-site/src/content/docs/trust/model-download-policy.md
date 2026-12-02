@@ -94,8 +94,16 @@ are the same as for a download:
 The standard and high-quality tiers are always downloads. On Steam the demo
 and the full app share one data folder, so the one set up second uses the copy
 already registered. When that copy goes with an uninstall, the app switches to
-its own at the next start, with nothing to download. The optional voice
-download is never bundled.
+its own at the next start, with nothing to download.
+
+Voice ships the same way in the Steam and Microsoft Store builds: the speech
+engine, Whisper and Kokoro in a `bundled-voice/` folder, each part checked
+against its pinned SHA-256 when the build is made, with the licences and the
+eSpeak NG source the GPL asks for. The app uses it in place and voice is
+ready at first launch. A shipped copy that is incomplete, of another version,
+or on a path that is not plain ASCII is not used, and the optional voice
+download below applies. The Mac App Store edition and builds from source do
+not ship voice.
 
 ### Destination directory
 

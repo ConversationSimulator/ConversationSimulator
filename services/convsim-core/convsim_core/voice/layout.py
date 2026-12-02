@@ -14,6 +14,14 @@ The folder names are fixed ASCII on purpose. The engine is always started
 with the voice root as its working directory and handed paths relative to it,
 so a Windows user name with an accent in it (which is part of the root's
 absolute path) never reaches the engine's command line.
+
+A store build can ship the whole install beside the app
+(``catalog.bundled_voice_root()``, the same ``engine/ stt/ tts/`` layout with
+markers). An asset found there, complete and of the catalog's version, is used
+in place and counts as installed: it is never written to, and a player's own
+install still goes to the voice root. Its models are handed to the engine by
+absolute path, so a shipped copy whose path is not plain ASCII is not used and
+the player's own install applies instead.
 """
 from __future__ import annotations
 
@@ -33,9 +41,30 @@ class VoiceLayout:
         self.root = Path(voice_root)
 
     def asset_dir(self, asset: VoiceAsset) -> Path:
+        """Where *asset* is used from: the shipped copy when it is good, else the player's."""
         if asset.id == "engine":
             return self.engine_dir
+        return self.bundled_asset_dir(asset) or self.user_asset_dir(asset)
+
+    def user_asset_dir(self, asset: VoiceAsset) -> Path:
+        """Where the player's own install of *asset* goes: always under the voice root."""
         return self.root / asset.install_dir
+
+    def bundled_asset_dir(self, asset: Optional[VoiceAsset]) -> Optional[Path]:
+        """The shipped copy of *asset*, when it is complete and the catalog's version."""
+        root = catalog.bundled_voice_root()
+        if root is None or asset is None:
+            return None
+        directory = root / asset.install_dir
+        # Models reach the engine's command line by absolute path (model_arg).
+        if asset.id != "engine" and not str(directory).isascii():
+            return None
+        return directory if self._complete_in(asset, directory) else None
+
+    def model_arg(self, asset: VoiceAsset) -> str:
+        """How the engine is told where a model's folder is, from its working directory."""
+        bundled = self.bundled_asset_dir(asset)
+        return bundled.as_posix() if bundled is not None else asset.install_dir
 
     @property
     def engine_dir(self) -> Path:
@@ -44,6 +73,9 @@ class VoiceLayout:
         if bundled is not None:
             return bundled
         engine = catalog.engine_asset()
+        shipped = self.bundled_asset_dir(engine)
+        if shipped is not None:
+            return shipped
         return self.root / (engine.install_dir if engine is not None else "engine")
 
     @property
@@ -61,7 +93,11 @@ class VoiceLayout:
 
     def installed_version(self, asset: VoiceAsset) -> Optional[str]:
         """The version recorded by the asset's marker, or None without one."""
-        marker = self.asset_dir(asset) / INSTALL_MARKER
+        return self._version_in(self.asset_dir(asset))
+
+    @staticmethod
+    def _version_in(directory: Path) -> Optional[str]:
+        marker = directory / INSTALL_MARKER
         try:
             data = json.loads(marker.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -73,10 +109,18 @@ class VoiceLayout:
         """True when the catalog's version of *asset* is fully on disk."""
         if asset is None:
             return False
-        if self.installed_version(asset) != asset.version:
+        return self._complete_in(asset, self.asset_dir(asset))
+
+    def _complete_in(self, asset: VoiceAsset, directory: Path) -> bool:
+        if self._version_in(directory) != asset.version:
             return False
-        base = self.asset_dir(asset)
-        return all((base / rel).is_file() for rel in asset.required_files)
+        return all((directory / rel).is_file() for rel in asset.required_files)
+
+    def is_bundled(self, asset: Optional[VoiceAsset]) -> bool:
+        """True when *asset* is used from the copy shipped with the app."""
+        if asset is not None and asset.id == "engine":
+            return catalog.bundled_engine_dir() is not None or self.bundled_asset_dir(asset) is not None
+        return self.bundled_asset_dir(asset) is not None
 
     def write_marker(self, asset: VoiceAsset, directory: Path) -> None:
         payload = {

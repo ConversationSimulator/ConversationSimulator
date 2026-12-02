@@ -981,6 +981,8 @@ fn restart_backoff(attempt: u32) -> Duration {
 
 /// Folder a store build carries beside the app or in its package, holding the model.
 const BUNDLED_MODEL_DIR: &str = "bundled-model";
+/// Folder a store build carries beside the app or in its package, holding voice.
+const BUNDLED_VOICE_DIR: &str = "bundled-voice";
 
 /// The folder with the model that shipped in this install, when there is one.
 ///
@@ -991,6 +993,12 @@ const BUNDLED_MODEL_DIR: &str = "bundled-model";
 /// mount and whose own path the AppImage runtime puts in `APPIMAGE`. The Mac
 /// App Store app carries it in its own `Contents/Resources`.
 fn bundled_model_dir(resource_dir: Option<&Path>, appimage: Option<&str>) -> Option<PathBuf> {
+    bundled_dir(BUNDLED_MODEL_DIR, resource_dir, appimage)
+}
+
+/// A folder a store build ships in the install, looked for in the same places
+/// as the model's (see `bundled_model_dir`).
+fn bundled_dir(name: &str, resource_dir: Option<&Path>, appimage: Option<&str>) -> Option<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(image) = appimage.filter(|s| !s.is_empty()) {
         roots.extend(Path::new(image).parent().map(Path::to_path_buf));
@@ -1003,7 +1011,7 @@ fn bundled_model_dir(resource_dir: Option<&Path>, appimage: Option<&str>) -> Opt
     }
     roots
         .into_iter()
-        .map(|root| root.join(BUNDLED_MODEL_DIR))
+        .map(|root| root.join(name))
         .find(|dir| dir.is_dir())
 }
 
@@ -1059,11 +1067,17 @@ fn spawn_core(
 
     // Store builds ship the recommended model in the install, so first launch
     // has nothing to download. The engine verifies the file before using it.
-    if let Some(dir) = bundled_model_dir(
-        resource_dir.map(|p| p.as_path()),
-        std::env::var("APPIMAGE").ok().as_deref(),
-    ) {
+    let appimage = std::env::var("APPIMAGE").ok();
+    if let Some(dir) = bundled_model_dir(resource_dir.map(|p| p.as_path()), appimage.as_deref()) {
         cmd.env("CONVSIM_BUNDLED_MODEL_DIR", dir);
+    }
+    // And voice (speech engine, Whisper, Kokoro), so speaking needs no download either.
+    if let Some(dir) = bundled_dir(
+        BUNDLED_VOICE_DIR,
+        resource_dir.map(|p| p.as_path()),
+        appimage.as_deref(),
+    ) {
+        cmd.env("CONVSIM_BUNDLED_VOICE_DIR", dir);
     }
 
     // The release version the player is running (issue #490). The release build
@@ -2252,6 +2266,18 @@ mod tests {
             bundled_model_dir(Some(Path::new("/tmp/.mount_x/usr")), image.to_str()),
             Some(model)
         );
+    }
+
+    #[test]
+    fn the_voice_folder_is_found_where_the_model_folder_is() {
+        let dir = scratch_dir("bundled-voice");
+        let contents = dir.join("Demo.app").join("Contents").join("Resources");
+        std::fs::create_dir_all(&contents).expect("create bundle");
+        assert_eq!(bundled_dir(BUNDLED_VOICE_DIR, Some(&contents), None), None);
+        let voice = dir.join(BUNDLED_VOICE_DIR);
+        std::fs::create_dir_all(&voice).expect("create voice dir");
+        assert_eq!(bundled_dir(BUNDLED_VOICE_DIR, Some(dir.as_path()), None), Some(voice.clone()));
+        assert_eq!(bundled_dir(BUNDLED_VOICE_DIR, Some(&contents), None), Some(voice));
     }
 
     #[test]

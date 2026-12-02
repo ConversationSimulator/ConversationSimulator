@@ -238,10 +238,16 @@ jobs:
         with:
           version: 9
 
+      # No pnpm store cache on this job. The Windows jobs share one cache key,
+      # and the store saved under it has come back without files pnpm's index
+      # says are there (e.g. @types/js-yaml's index.d.ts, which pnpm links to
+      # straight from the store on Windows), so `tsc` failed on a fresh restore
+      # of an unchanged lockfile, twice on 2026-12-02. pnpm trusts its index and
+      # does not fetch them again. A clean install costs about a minute.
       - uses: actions/setup-node@v5
         with:
           node-version: "24"
-          cache: pnpm
+          package-manager-cache: false
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile

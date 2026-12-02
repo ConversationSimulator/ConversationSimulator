@@ -98,12 +98,8 @@ export const de: LocaleMessages = {
     setup: {
       setMeUpDescription:
         'Lädt das KI-Modell der Demo herunter ({{size}} GB, {{license}}). Funktioniert danach offline.',
-      confirmBundled:
-        'Das Modell wurde mit der Demo installiert. Es wird nichts heruntergeladen: Die App prüft die Datei und startet sie.',
       setMeUpBundledDescription:
         'Das KI-Modell der Demo ({{size}} GB, {{license}}) ist enthalten. Wird geprüft und gestartet. Funktioniert offline.',
-      voiceOfferBundledNote:
-        'Ein optionaler Download, damit Ihr erstes Gespräch gesprochen werden kann. Funktioniert danach offline.',
       badge: 'Demo',
     },
     settings: {
@@ -563,6 +559,7 @@ export const de: LocaleMessages = {
           'Alle, mit denen Sie hier sprechen, stehen mitten im Leben: mit Anliegen, Stimmungen und Zielen, die nichts mit Ihnen zu tun haben. Nichts, was Sie sagen, wird bloß zurückgespiegelt. Sie kommen weiter, indem Sie herausfinden, was Ihrem Gegenüber wichtig ist — und sich darauf einlassen.',
       },
       setMeUp: {
+        bundledDescription: 'Das KI-Modell ({{size}} GB, {{license}}) ist enthalten. Wird geprüft und gestartet. Funktioniert offline.',
         title: 'Einrichten',
         description: 'Lädt das KI-Modell herunter ({{size}} GB, {{license}}). Danach offline nutzbar.',
         descriptionLoading: 'Lädt das empfohlene KI-Modell herunter. Danach offline nutzbar.',
@@ -571,6 +568,7 @@ export const de: LocaleMessages = {
       voiceOffer: {
         label: 'Mit Stimme: laut sprechen und die Antworten hören',
         size: '+{{size}}',
+        bundledNote: 'Ein optionaler Download, damit Ihr erstes Gespräch gesprochen werden kann. Funktioniert danach offline.',
         note: 'Wird gleichzeitig heruntergeladen, damit Sie Ihr erstes Gespräch sprechen können. Danach offline nutzbar.',
       },
       privacy: {
@@ -596,6 +594,7 @@ export const de: LocaleMessages = {
       manyIssues: '{{count}} Probleme müssen gelöst werden, bevor die Einrichtung fortgesetzt werden kann.',
     },
     confirmInstall: {
+      bundled: 'Dieses Modell wurde mit der App installiert. Es wird nichts heruntergeladen: Die App prüft die Datei und startet sie.',
       savesTo: 'Speicherort',
       storagePath: 'Speicherpfad',
       fileName: 'Dateiname',

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useDemoModelBundled } from '../../edition'
+import { useBundledModelId } from '../../edition'
 import { useEffect, useState } from 'react'
 import { ActionButton, PrimaryButton, DetailRow } from '../primitives'
 import { errorMessage } from '../errorMessage'
@@ -49,8 +49,8 @@ function useModelsFolder(): string | null {
 export function ConfirmInstallStep({ flow, mode }: ConfirmInstallStepProps) {
   const { t } = useTranslation()
   const modelsFolder = useModelsFolder()
-  // A store build can ship the demo's model: nothing is fetched or saved then.
-  const modelBundled = useDemoModelBundled()
+  // Store builds ship the recommended model: nothing is fetched or saved for it.
+  const bundledModelId = useBundledModelId()
   // Arriving here without a selection (Retry before the registry loaded on
   // the resume path) must not strand the player on an empty page: go back
   // through 'loading', which ends on the chooser.
@@ -61,6 +61,7 @@ export function ConfirmInstallStep({ flow, mode }: ConfirmInstallStepProps) {
   }, [hasModel, setStep])
   if (!flow.selectedModel) return null
   const m = flow.selectedModel
+  const modelBundled = m.id === bundledModelId
   const sha256Display = m.sha256 ?? 'Not available'
   const sha256IsPending = sha256Display.toUpperCase() === 'PENDING'
   const needsMoreVram = m.min_vram_gb != null && m.min_vram_gb > 4
@@ -70,7 +71,7 @@ export function ConfirmInstallStep({ flow, mode }: ConfirmInstallStepProps) {
       <h1 ref={flow.stepHeadingRef} tabIndex={-1} style={{ outline: 'none' }}>Confirm model install</h1>
       <p style={{ color: '#a1a1aa', fontSize: '0.9rem' }}>
         {modelBundled ? (
-          t('demo.setup.confirmBundled')
+          t('setup.confirmInstall.bundled')
         ) : (
           <>
             Review the details below before starting the download. No download begins until you click{' '}

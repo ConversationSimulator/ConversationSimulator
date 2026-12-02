@@ -979,16 +979,17 @@ fn restart_backoff(attempt: u32) -> Duration {
     Duration::from_secs(1u64 << attempt.saturating_sub(1).min(3))
 }
 
-/// Folder a store build of the demo can carry beside the app, holding its model.
+/// Folder a store build carries beside the app or in its package, holding the model.
 const BUNDLED_MODEL_DIR: &str = "bundled-model";
 
 /// The folder with the model that shipped in this install, when there is one.
 ///
-/// It sits at the root of the install, outside anything code-signed: next to
-/// the executable on Windows (where the resource directory is that folder),
-/// next to the `.app` on macOS, and next to the AppImage on Linux, whose
-/// resource directory is inside the read-only mount and whose own path the
-/// AppImage runtime puts in `APPIMAGE`.
+/// Steam puts it at the root of the install, outside anything code-signed: next
+/// to the executable on Windows (where the resource directory is that folder,
+/// as in the Microsoft Store package), next to the `.app` on macOS, and next to
+/// the AppImage on Linux, whose resource directory is inside the read-only
+/// mount and whose own path the AppImage runtime puts in `APPIMAGE`. The Mac
+/// App Store app carries it in its own `Contents/Resources`.
 fn bundled_model_dir(resource_dir: Option<&Path>, appimage: Option<&str>) -> Option<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(image) = appimage.filter(|s| !s.is_empty()) {
@@ -1054,15 +1055,15 @@ fn spawn_core(
     // is passed so the engine's own default applies.
     if let Some(edition) = build_edition() {
         cmd.env("CONVSIM_EDITION", edition);
+    }
 
-        // The demo can ship its model in the install, so first launch has
-        // nothing to download. The engine verifies the file before using it.
-        if let Some(dir) = bundled_model_dir(
-            resource_dir.map(|p| p.as_path()),
-            std::env::var("APPIMAGE").ok().as_deref(),
-        ) {
-            cmd.env("CONVSIM_BUNDLED_MODEL_DIR", dir);
-        }
+    // Store builds ship the recommended model in the install, so first launch
+    // has nothing to download. The engine verifies the file before using it.
+    if let Some(dir) = bundled_model_dir(
+        resource_dir.map(|p| p.as_path()),
+        std::env::var("APPIMAGE").ok().as_deref(),
+    ) {
+        cmd.env("CONVSIM_BUNDLED_MODEL_DIR", dir);
     }
 
     // The release version the player is running (issue #490). The release build

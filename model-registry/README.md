@@ -3,7 +3,8 @@
 
 Curated registry of local LLM models that Conversation Simulator supports.
 
-Models are **not bundled** in this repository. The registry provides metadata
+Models are **not kept** in this repository; store builds ship the starter entry
+(see `docs/model-download-policy.md`). The registry provides metadata
 so the in-app model manager can display download options, license disclosures,
 hardware requirements, and checksum verification before the user downloads.
 

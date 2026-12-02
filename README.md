@@ -82,9 +82,9 @@ Then open **http://127.0.0.1:7354** in your browser.
 
 **Windows:** use `scripts\setup.ps1` and `scripts\dev.ps1` instead.
 
-On first launch you will be prompted to download a local model. The recommended
-starter is **Qwen3 4B Instruct 2507 Q4\_K\_M** (~2.5 GB, Apache-2.0). No model is
-bundled — you decide what to install and when.
+The recommended starter model is **Qwen3 4B Instruct 2507 Q4\_K\_M** (~2.5 GB,
+Apache-2.0). Store builds include it; built from source, the app offers to
+download it on first launch. Every other model is a download you choose.
 
 > Full install guide: [docs/install.md](docs/install.md) &nbsp;·&nbsp;
 > Troubleshooting: [docs/troubleshooting.md](docs/troubleshooting.md)

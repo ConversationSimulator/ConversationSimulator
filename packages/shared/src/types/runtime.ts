@@ -30,4 +30,6 @@ export interface HealthResponse {
   /** Omitted by older cores and the interim TS backend; treat as 'full'. */
   edition?: Edition;
   demo?: DemoInfo | null;
+  /** The recommended model's registry id when it came with the install (store builds). Omitted by older cores. */
+  bundled_model_id?: string | null;
 }

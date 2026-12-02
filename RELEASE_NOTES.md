@@ -1,4 +1,31 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
+# Conversation Simulator v0.4.14 — Release Notes
+
+> **Patch release (2026-12-02).** Every store build comes with its AI model, so
+> the first launch has nothing to download.
+
+## What's new in v0.4.14
+
+### The AI model comes with the app, in every store (#625)
+
+v0.4.13 let the Steam demo carry its model. Now every store build does: the full
+version and the demo, on Steam, the Microsoft Store and the Mac App Store. The
+download size the store shows is the real one, and **Set me up** checks the
+included model (2.5 GB, Apache-2.0) and starts it, with no model download.
+
+- Only the recommended starter model is included. The larger models are still
+  downloads you choose in the model manager.
+- The model is used where the store installed it. The app never copies, moves or
+  deletes it.
+- On Steam, with the demo and the full version both installed, the one set up
+  second uses the copy already there. If that copy is uninstalled, the app
+  switches to its own at the next start, with nothing to download.
+- A missing or damaged file falls back to the download.
+- Voice stays an optional download.
+- Built from source, the app downloads the model as before.
+
+---
+
 # Conversation Simulator v0.4.13 — Release Notes
 
 > **Patch release (2026-12-01).** The Steam demo can ship with its AI model, so

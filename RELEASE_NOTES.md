@@ -1,4 +1,32 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
+# Conversation Simulator v0.4.15 — Release Notes
+
+> **Patch release (2026-12-02).** Voice comes with the app on Steam and the
+> Microsoft Store, so you can talk out loud from the first conversation.
+
+## What's new in v0.4.15
+
+### Voice comes with the app (#627)
+
+Speaking your side and hearing the characters used to be an optional download
+of about 560 MB. On Steam and the Microsoft Store, the full version and the
+demo now include it: the speech engine, the Whisper listening model and the
+Kokoro voices. Voice works from the first launch, with nothing to download.
+
+- The included voice is used where the store installed it, and the app never
+  changes it. **Remove voice** only removes a voice you downloaded yourself.
+- If the included files are damaged or out of date, or the app is installed
+  under a folder whose name has accented or non-Latin letters, voice falls
+  back to the optional download.
+- The speech engine includes eSpeak NG, which is GPL-3.0. Its licence and its
+  complete source come with it, in the `bundled-voice` folder.
+- The Mac App Store version and builds from source work as before: voice stays
+  an optional download, and on the Mac App Store it is not available.
+
+The download from Steam or the Microsoft Store grows by about 0.6 GB.
+
+---
+
 # Conversation Simulator v0.4.14 — Release Notes
 
 > **Patch release (2026-12-02).** Every store build comes with its AI model, so

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Local models
 
-Conversation Simulator requires a local language model to run NPC dialogue. No model weights are bundled with the application. You download exactly what you need, after the app has shown you the model's size and license.
+Conversation Simulator requires a local language model to run NPC dialogue. Store builds include the recommended starter model; builds from source download it. Every other model is a download you choose, after the app has shown you the model's size and license.
 
 Inference happens on your computer, and no prompts, transcripts, or model outputs are sent to any external server during play, unless you point the app at an AI server on another computer yourself: `CONVSIM_OLLAMA_BASE_URL` for Ollama, or `CONVSIM_LLAMA_CPP_BASE_URL` for a llama.cpp server (see [Runtime environment variables](#runtime-environment-variables)). See [privacy.md](privacy.md) for the full data-handling policy and [network-security.md](network-security.md) for how the local-only guarantee is enforced.
 

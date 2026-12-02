@@ -2,11 +2,11 @@
 # Model Download Policy
 
 > **Purpose:** Define the rules that govern how LLM model weights are
-> downloaded, verified, and surfaced to players. No model weights are bundled
-> in the repository or in the full app's Steam depots. All weights are
-> downloaded explicitly after first launch at the player's request, with one
-> exception: the Steam demo's own model can ship
-> [inside its install](#the-demos-bundled-model).
+> downloaded, verified, and surfaced to players. No model weights are kept in
+> the repository. Store builds ship the recommended starter model
+> [inside the install](#the-model-in-store-builds); every other model, and the
+> starter in builds from source, is downloaded explicitly after first launch at
+> the player's request.
 >
 > **Scope:** Conversation Simulator Steam edition and builds from source. The
 > policy applies to registry-managed models and to user-supplied GGUF files.
@@ -68,12 +68,15 @@ that the player's own Ollama installation already holds. The app downloads
 nothing for it (the step tells the player to pull a model with Ollama first),
 so it is outside this policy. The demo edition does not show the card.
 
-### The demo's bundled model
+### The model in store builds
 
-A Steam build of the demo can carry the one model the demo plays, so first
-launch has nothing to download and the size Steam shows is the real one. The
-file is in `bundled-model/` beside the app, with its licence. The rules are the
-same as for a download:
+Every store build (Steam, the Microsoft Store and the Mac App Store, the full
+app and the demo) carries the recommended model, the registry's starter entry,
+so first launch has nothing to download and the size the store shows is the
+real one. The file is in a `bundled-model/` folder with its licence: beside the
+app in a Steam install, at the root of the Microsoft Store package, and inside
+the Mac App Store app. Builds from source carry none and download it. The rules
+are the same as for a download:
 
 - Nothing happens until the player presses **Set me up**. The card states the
   model's size and licence and says it is included.
@@ -81,11 +84,13 @@ same as for a download:
   it. If the file is missing or does not match, the app falls back to the
   download described in this policy.
 - The file is used where it is. The app never copies, moves or deletes it; it
-  goes when Steam uninstalls the demo.
+  goes when the store uninstalls the app.
 
-The full app uses the file while the demo is installed. Once the demo is
-uninstalled the file is gone, and the full app offers its own download. The
-optional voice download is never bundled.
+The standard and high-quality tiers are always downloads. On Steam the demo
+and the full app share one data folder, so the one set up second uses the copy
+already registered. When that copy goes with an uninstall, the app switches to
+its own at the next start, with nothing to download. The optional voice
+download is never bundled.
 
 ### Destination directory
 

@@ -114,9 +114,9 @@ The recommended model is the registry's starter entry, currently
 **Qwen3 4B Instruct 2507 Q4_K_M** (2.5 GB, Apache-2.0). It is saved in the
 `models/llm/` folder under the data folder (see [Data locations](#data-locations)).
 
-No model weights are bundled with the app. The one-time download is the only
-step that requires an internet connection — after it completes, everything works
-offline.
+Store builds include this model, so there is nothing to download. Built from
+source, the app downloads it once; that is the only step that needs an internet
+connection, and everything works offline after it.
 
 Want to use Ollama or a custom model file instead? Expand **Advanced: use
 Ollama or a local GGUF file** on the welcome screen, or see

@@ -10,6 +10,7 @@ from convsim_core import __version__
 from convsim_core.edition import demo_model_paths, edition_info, is_demo
 from convsim_core.runtime.active import find_ready_model_path
 from convsim_core.runtime.types import RuntimeHealth, RuntimeStatus
+from convsim_core.services.bundled_model_service import bundled_model_id
 from convsim_core.services.model_manager_service import get_active_config, get_most_recent_benchmark
 from convsim_core.stt.types import SttHealth
 from convsim_core.tts.types import TtsHealth
@@ -166,6 +167,9 @@ class HealthResponse(BaseModel):
     # "demo"; the API enforces the same limits server-side regardless.
     edition: str = "full"
     demo: Optional[_DemoInfo] = None
+    # The recommended model's registry id when it came with the install (every
+    # store build), so "Set me up" downloads nothing; None otherwise.
+    bundled_model_id: Optional[str] = None
     pid: int
     config_path: str
     database: _DatabaseStatus
@@ -337,6 +341,7 @@ async def health(request: Request) -> HealthResponse:
         status="ok",
         version=__version__,
         edition=edition["edition"],
+        bundled_model_id=bundled_model_id(conn, config),
         demo=_DemoInfo(**edition["demo"]) if edition["demo"] else None,
         pid=os.getpid(),
         config_path=config.config_path,

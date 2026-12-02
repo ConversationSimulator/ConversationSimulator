@@ -74,6 +74,8 @@ export interface EditionState {
   edition: Edition
   /** What the engine reports the demo exposes; null until known or in the full app. */
   demo: DemoInfo | null
+  /** The recommended model's registry id when it came with the install (store builds); null otherwise. */
+  bundledModelId: string | null
   /** Where `edition` came from — useful for diagnostics and tests. */
   source: 'build' | 'server' | 'default'
 }
@@ -81,8 +83,8 @@ export interface EditionState {
 function initialState(): EditionState {
   const built = buildEdition()
   return built
-    ? { edition: built, demo: null, source: 'build' }
-    : { edition: 'full', demo: null, source: 'default' }
+    ? { edition: built, demo: null, bundledModelId: null, source: 'build' }
+    : { edition: 'full', demo: null, bundledModelId: null, source: 'default' }
 }
 
 /**
@@ -93,6 +95,8 @@ function initialState(): EditionState {
 export function reconcileEdition(state: EditionState, health: HealthResponse): EditionState {
   const serverEdition = health.edition ?? 'full'
   const demo = health.demo ?? null
+  // v0.4.13's core reported only the demo's flag.
+  const bundledModelId = health.bundled_model_id ?? (demo?.model_bundled ? demo.model_id : null)
   if (state.source === 'build') {
     if (serverEdition !== state.edition) {
       // eslint-disable-next-line no-console
@@ -101,9 +105,9 @@ export function reconcileEdition(state: EditionState, health: HealthResponse): E
           'Set CONVSIM_EDITION and VITE_CONVSIM_EDITION to the same value.',
       )
     }
-    return { ...state, demo: state.edition === 'demo' ? demo : null }
+    return { ...state, demo: state.edition === 'demo' ? demo : null, bundledModelId }
   }
-  return { edition: serverEdition, demo: serverEdition === 'demo' ? demo : null, source: 'server' }
+  return { edition: serverEdition, demo: serverEdition === 'demo' ? demo : null, bundledModelId, source: 'server' }
 }
 
 // A sentinel (rather than a default value) so `useEdition()` outside a
@@ -154,10 +158,15 @@ export function useEdition(): EditionState {
   return ctx ?? initialState()
 }
 
+/** The recommended model's id when it came with the install, so nothing is downloaded for it. */
+export function useBundledModelId(): string | null {
+  return useEdition().bundledModelId
+}
+
 /** True when this demo's AI model came with the install, so nothing is downloaded for it. */
 export function useDemoModelBundled(): boolean {
-  const { edition, demo } = useEdition()
-  return edition === 'demo' && demo?.model_bundled === true
+  const { edition, demo, bundledModelId } = useEdition()
+  return edition === 'demo' && bundledModelId != null && bundledModelId === demo?.model_id
 }
 
 /** True when this is the Steam Next Fest demo edition. */

@@ -119,10 +119,9 @@ class ServiceConfig(BaseSettings):
     # the demo quality bar — no code change required. Ignored outside the demo
     # edition.
     demo_model_id: Optional[str] = None
-    # Folder beside a store build of the demo that holds the demo's model as
-    # <registry id>.gguf. Set by the Tauri shell when the folder exists. Read-only
-    # to this app, and ignored outside the demo edition. See
-    # convsim_core/services/bundled_model_service.py.
+    # Folder in a store build that holds the recommended model as
+    # <registry id>.gguf. Set by the Tauri shell when the folder exists.
+    # Read-only to this app. See convsim_core/services/bundled_model_service.py.
     bundled_model_dir: Optional[str] = None
 
     @model_validator(mode="after")

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The demo's model shipped inside its store install (bundled_model_service)."""
+"""The recommended model shipped inside a store install (bundled_model_service)."""
 from __future__ import annotations
 
 import asyncio
@@ -84,9 +84,10 @@ def _records(db):
 
 
 @pytest.mark.asyncio
-async def test_setup_uses_the_shipped_file_in_place_and_downloads_nothing(tmp_path, db):
+@pytest.mark.parametrize("edition", ["demo", "full"])
+async def test_setup_uses_the_shipped_file_in_place_and_downloads_nothing(tmp_path, db, edition):
     path = _ship(tmp_path / "bundled-model")
-    config = _demo(tmp_path, path.parent)
+    config = _demo(tmp_path, path.parent, edition)
 
     job, stages, execute = await _run(db, config)
 
@@ -150,11 +151,24 @@ async def test_a_downloaded_model_is_kept_when_a_shipped_one_appears(tmp_path, d
     assert row["file_path"] == str(downloaded)
 
 
-def test_only_the_demo_uses_the_shipped_file(tmp_path):
+def test_every_edition_uses_the_shipped_file_and_only_for_its_model(tmp_path):
     path = _ship(tmp_path / "bundled-model")
-    assert bundled_model_path(_demo(tmp_path, path.parent), _MODEL_ID) == path
-    assert bundled_model_path(_demo(tmp_path, path.parent, "full"), _MODEL_ID) is None
-    assert bundled_model_path(_demo(tmp_path, path.parent), "another-model") is None
+    for edition in ("demo", "full"):
+        assert bundled_model_path(_demo(tmp_path, path.parent, edition), _MODEL_ID) == path
+        assert bundled_model_path(_demo(tmp_path, path.parent, edition), "another-model") is None
+    assert bundled_model_path(_demo(tmp_path, tmp_path / "no-such-folder"), _MODEL_ID) is None
+
+
+@pytest.mark.asyncio
+async def test_choosing_another_tier_in_the_full_app_still_downloads_it(tmp_path, db):
+    db.connection().execute(
+        "INSERT INTO model_registry (id, name, provider, role, sha256, download_url, "
+        "source_type, license_spdx, size_gb) VALUES ('bigger', 'Bigger', 'test', 'standard', "
+        "?, 'http://example.test/b.gguf', 'huggingface', 'Apache-2.0', 0.0)",
+        ("c" * 64,),
+    )
+    path = _ship(tmp_path / "bundled-model")
+    assert bundled_model_path(_demo(tmp_path, path.parent, "full"), "bigger") is None
 
 
 # ── The record follows the file ───────────────────────────────────────────────
@@ -212,6 +226,17 @@ def test_moving_the_install_moves_the_record_and_selection(tmp_path, db):
     assert get_active_config(db.connection())["model_id"] == str(new)
 
 
+def test_the_full_app_switches_to_its_own_copy_when_the_demo_is_uninstalled(tmp_path, db):
+    demo_copy = _ship(tmp_path / "demo" / "bundled-model")
+    _registered(db, demo_copy)
+    own_copy = _ship(tmp_path / "full" / "bundled-model")
+    demo_copy.unlink()
+    reconcile_bundled_records(db.connection(), _demo(tmp_path, own_copy.parent, "full"))
+    (row,) = _records(db)
+    assert row["file_path"] == str(own_copy)
+    assert get_active_config(db.connection())["model_id"] == str(own_copy)
+
+
 def test_a_new_registry_checksum_asks_for_verification_again(tmp_path, db):
     path = _ship(tmp_path / "bundled-model")
     _registered(db, path)
@@ -224,11 +249,11 @@ def test_a_new_registry_checksum_asks_for_verification_again(tmp_path, db):
 # ── What the app reports ──────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("edition,shipped,expected", [
-    ("demo", True, True), ("demo", False, False), ("full", True, None),
+@pytest.mark.parametrize("edition,shipped", [
+    ("demo", True), ("demo", False), ("full", True), ("full", False),
 ])
 def test_health_says_whether_the_model_came_with_the_install(
-    tmp_path, monkeypatch, edition, shipped, expected
+    tmp_path, monkeypatch, edition, shipped
 ):
     monkeypatch.setenv("CONVSIM_WHISPER_CPP_BINARY_PATH", str(tmp_path / "no-whisper-cli"))
     folder = tmp_path / "bundled-model"
@@ -237,8 +262,10 @@ def test_health_says_whether_the_model_came_with_the_install(
         (folder / f"{_STARTER_MODEL_ID}.gguf").write_bytes(b"x")
     config = _config(tmp_path, edition=edition, bundled_model_dir=str(folder))
     with TestClient(create_app(config)) as client:
-        demo = client.get("/api/health").json()["demo"]
-        assert (demo or {}).get("model_bundled") is expected
-        if expected:
+        health = client.get("/api/health").json()
+        assert health["bundled_model_id"] == (_STARTER_MODEL_ID if shipped else None)
+        if edition == "demo":
+            assert health["demo"]["model_bundled"] is shipped
+        if shipped:
             checks = {c["id"]: c for c in client.get("/api/preflight").json()["checks"]}
             assert checks["disk-space"]["status"] == "pass"

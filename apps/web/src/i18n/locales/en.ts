@@ -93,12 +93,8 @@ export const en = {
     setup: {
       setMeUpDescription:
         'Downloads the demo\'s AI model ({{size}} GB, {{license}}). Works offline afterwards.',
-      confirmBundled:
-        'The model came with the demo. Nothing is downloaded: the app checks the file and starts it.',
       setMeUpBundledDescription:
         'The demo\'s AI model ({{size}} GB, {{license}}) is included. Checks it and starts it. Works offline.',
-      voiceOfferBundledNote:
-        'An optional download, so your first conversation can be spoken. Works offline afterwards.',
       badge: 'Demo',
     },
     settings: {
@@ -580,6 +576,7 @@ export const en = {
           "Everyone you'll talk to here arrives mid-life: stakes, moods, and goals that have nothing to do with you. Nothing you say is reflected back. You get somewhere by figuring out what they care about — and working within it.",
       },
       setMeUp: {
+        bundledDescription: 'The AI model ({{size}} GB, {{license}}) is included. Checks it and starts it. Works offline.',
         title: 'Set me up',
         description: 'Downloads the AI model ({{size}} GB, {{license}}). Works offline afterwards.',
         descriptionLoading: 'Downloads the recommended AI model. Works offline afterwards.',
@@ -590,6 +587,7 @@ export const en = {
       voiceOffer: {
         label: 'Include voice: talk out loud and hear the replies',
         size: '+{{size}}',
+        bundledNote: 'An optional download, so your first conversation can be spoken. Works offline afterwards.',
         note: 'Downloads alongside, so your first conversation can be spoken. Works offline afterwards.',
       },
       privacy: {
@@ -615,6 +613,7 @@ export const en = {
       manyIssues: '{{count}} things need your attention before setup can continue.',
     },
     confirmInstall: {
+      bundled: 'This model came with the app. Nothing is downloaded: the app checks the file and starts it.',
       savesTo: 'Saves to',
       storagePath: 'Storage path',
       fileName: 'File name',

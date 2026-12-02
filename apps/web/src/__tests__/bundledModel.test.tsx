@@ -23,10 +23,11 @@ const flow = {
   stepHeadingRef: { current: null }, setStep: vi.fn(),
 } as unknown as UseSetupFlowReturn
 
-function state(edition: 'demo' | 'full', bundled: boolean): EditionState {
+function state(edition: 'demo' | 'full', bundled: boolean, bundledId = MODEL.id): EditionState {
   return {
     edition,
-    demo: { model_id: MODEL.id, model_bundled: bundled, scenario_ids: [], pack_ids: [] },
+    demo: edition === 'demo' ? { model_id: MODEL.id, model_bundled: bundled, scenario_ids: [], pack_ids: [] } : null,
+    bundledModelId: bundled ? bundledId : null,
     source: 'server',
   }
 }
@@ -69,12 +70,30 @@ describe('the demo with its model in the install', () => {
   })
 })
 
+describe('the full app with its model in the install', () => {
+  it('says on the Welcome screen that the model is included', () => {
+    show(<WelcomeStep flow={flow} />, state('full', true))
+    expect(screen.getByText(/^The AI model \(2\.5 GB, Apache-2\.0\) is included/)).toBeInTheDocument()
+  })
+
+  it('shows no download for the included model on the confirm screen', () => {
+    show(<ConfirmInstallStep flow={flow} mode="manager" />, state('full', true))
+    expect(screen.getByText(/nothing is downloaded/i)).toBeInTheDocument()
+  })
+
+  it('still shows the download for another tier the player picks', () => {
+    show(<ConfirmInstallStep flow={flow} mode="wizard" />, state('full', true, 'a-different-model'))
+    expect(screen.getByText(/before starting the download/i)).toBeInTheDocument()
+    expect(screen.getByText(`${MODEL.id}.gguf`)).toBeInTheDocument()
+  })
+})
+
 describe('without a shipped model', () => {
   it.each([
     ['demo', /downloads the demo's ai model/i],
     ['full', /downloads the ai model/i],
   ] as const)('the %s edition still states the download', (edition, text) => {
-    show(<WelcomeStep flow={flow} />, state(edition, edition === 'full'))
+    show(<WelcomeStep flow={flow} />, state(edition, false))
     expect(screen.getByText(text)).toBeInTheDocument()
   })
 

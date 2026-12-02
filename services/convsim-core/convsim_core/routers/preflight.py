@@ -30,7 +30,7 @@ from pydantic import BaseModel
 from convsim_core import __version__
 from convsim_core.edition import is_demo, resolve_demo_model_id
 from convsim_core.runtime.sidecar import find_executable
-from convsim_core.services.bundled_model_service import demo_model_bundled
+from convsim_core.services.bundled_model_service import bundled_model_id
 from convsim_core.services.model_manager_service import get_active_config
 
 logger = logging.getLogger(__name__)
@@ -396,8 +396,9 @@ async def run_preflight(request: Request) -> PreflightResponse:
     active_cfg = get_active_config(conn)
     active_model_id: Optional[str] = active_cfg.get("model_id")
     required_gb = _required_model_gb(conn, active_model_id)
-    if demo_model_bundled(conn, config):
-        # The model came with the install: nothing more is written to disk for it.
+    if not active_model_id and bundled_model_id(conn, config) is not None:
+        # The model "Set me up" installs came with the app: nothing is written
+        # to disk for it.
         required_gb = 0.0
 
     # Synchronous checks (fast I/O or DB) + async voice check in parallel

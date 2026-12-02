@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The AI model a demo build can ship inside its own install.
+"""The AI model a store build ships inside its own install.
 
-A store build of the demo may carry the demo's one model in a folder beside the
-app. The desktop shell hands that folder over as ``CONVSIM_BUNDLED_MODEL_DIR``;
-the file in it is named ``<registry id>.gguf``, like a downloaded one.
+Every store build (Steam, the Microsoft Store and the Mac App Store; the full
+app and the demo) carries the recommended model in a ``bundled-model`` folder:
+beside the app, or inside its package. The desktop shell hands that folder over
+as ``CONVSIM_BUNDLED_MODEL_DIR``; the file in it is named ``<registry id>.gguf``,
+like a downloaded one. A build from source has no such folder and downloads.
 
 The file belongs to the store's client, not to this app: it is used where it
 is, never copied, moved or deleted. Its install record carries
@@ -26,24 +28,45 @@ logger = logging.getLogger(__name__)
 
 BUNDLED_SOURCE = "bundled"
 
+# The editions whose builds use a shipped model. The publishing pipeline reads
+# this line to decide whether a release tag's app can use one, so it stages a
+# model only for an edition listed here.
+BUNDLED_EDITIONS = ("full", "demo")
+
 
 def bundled_model_path(config: Any, registry_id: Optional[str]) -> Optional[Path]:
-    """The shipped file for *registry_id*, or None when this build has none.
-
-    Only the demo edition ships a model; the full app ignores the setting.
-    """
+    """The shipped file for *registry_id*, or None when this build has none."""
     directory = getattr(config, "bundled_model_dir", None)
-    if not directory or not registry_id or not is_demo(config):
+    if not directory or not registry_id:
         return None
     path = Path(directory) / f"{registry_id}.gguf"
     return path if path.is_file() else None
 
 
+def recommended_model_id(conn: sqlite3.Connection, config: Any) -> Optional[str]:
+    """The model "Set me up" installs: the demo's own, or the registry's starter."""
+    if is_demo(config):
+        return resolve_demo_model_id(conn, config)
+    try:
+        row = conn.execute(
+            "SELECT id FROM model_registry WHERE role = 'starter' ORDER BY id LIMIT 1"
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    return row["id"] if row is not None else None
+
+
+def bundled_model_id(conn: sqlite3.Connection, config: Any) -> Optional[str]:
+    """The recommended model's id when it came with the install, else None."""
+    if not getattr(config, "bundled_model_dir", None):
+        return None
+    registry_id = recommended_model_id(conn, config)
+    return registry_id if bundled_model_path(config, registry_id) is not None else None
+
+
 def demo_model_bundled(conn: sqlite3.Connection, config: Any) -> bool:
     """Whether the demo's model came with the install, so nothing is downloaded."""
-    if not getattr(config, "bundled_model_dir", None) or not is_demo(config):
-        return False
-    return bundled_model_path(config, resolve_demo_model_id(conn, config)) is not None
+    return is_demo(config) and bundled_model_id(conn, config) is not None
 
 
 def register_bundled_model(

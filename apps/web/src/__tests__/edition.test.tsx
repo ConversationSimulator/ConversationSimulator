@@ -161,7 +161,7 @@ describe('buildEdition', () => {
 })
 
 describe('reconcileEdition', () => {
-  const noBuild: EditionState = { edition: 'full', demo: null, source: 'default' }
+  const noBuild: EditionState = { edition: 'full', demo: null, bundledModelId: null, source: 'default' }
 
   it('adopts the server edition when the bundle did not say', () => {
     const next = reconcileEdition(noBuild, DEMO_HEALTH)
@@ -177,7 +177,7 @@ describe('reconcileEdition', () => {
   })
 
   it('keeps the build-time edition and takes the demo facts from the server', () => {
-    const built: EditionState = { edition: 'demo', demo: null, source: 'build' }
+    const built: EditionState = { edition: 'demo', demo: null, bundledModelId: null, source: 'build' }
     const next = reconcileEdition(built, DEMO_HEALTH)
     expect(next.edition).toBe('demo')
     expect(next.source).toBe('build')
@@ -186,15 +186,22 @@ describe('reconcileEdition', () => {
 
   it('warns (but keeps the bundle edition) when the engine disagrees', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const built: EditionState = { edition: 'demo', demo: null, source: 'build' }
+    const built: EditionState = { edition: 'demo', demo: null, bundledModelId: null, source: 'build' }
     const next = reconcileEdition(built, makeHealth({ edition: 'full' }))
     expect(next.edition).toBe('demo')
     expect(warn).toHaveBeenCalledOnce()
     warn.mockRestore()
   })
 
+  it('takes the included model from health, or from an older core\'s demo flag', () => {
+    expect(reconcileEdition(noBuild, makeHealth({ bundled_model_id: 'starter' })).bundledModelId).toBe('starter')
+    expect(reconcileEdition(noBuild, makeHealth()).bundledModelId).toBeNull()
+    const older = makeHealth({ edition: 'demo', demo: { ...DEMO_HEALTH.demo!, model_bundled: true } })
+    expect(reconcileEdition(noBuild, older).bundledModelId).toBe('qwen3-4b-instruct-q4_k_m')
+  })
+
   it('never carries demo facts into the full edition', () => {
-    const built: EditionState = { edition: 'full', demo: null, source: 'build' }
+    const built: EditionState = { edition: 'full', demo: null, bundledModelId: null, source: 'build' }
     const next = reconcileEdition(built, DEMO_HEALTH)
     expect(next.edition).toBe('full')
     expect(next.demo).toBeNull()
@@ -384,7 +391,7 @@ describe('DemoUpsellCard', () => {
 describe('DemoConversations', () => {
   it('renders one card per curated conversation, in curated order, each linking to setup', async () => {
     stubFetches(DEMO_HEALTH, [FIVE[3], FIVE[1], FIVE[0], FIVE[4], FIVE[2]])
-    const state: EditionState = { edition: 'demo', demo: DEMO_HEALTH.demo!, source: 'server' }
+    const state: EditionState = { edition: 'demo', demo: DEMO_HEALTH.demo!, bundledModelId: null, source: 'server' }
     render(
       <EditionContext.Provider value={state}>
         <MemoryRouter future={ROUTER_FUTURE}>

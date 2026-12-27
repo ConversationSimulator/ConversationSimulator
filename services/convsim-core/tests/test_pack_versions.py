@@ -14,6 +14,7 @@ seeded from the pack as it was is given the pack as it is.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import shutil
@@ -69,6 +70,48 @@ def test_the_fingerprint_does_not_depend_on_line_endings(versions, tmp_path):
             out.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", newline))
     assert versions.fingerprint(unix) == versions.fingerprint(windows)
     assert versions.fingerprint(unix) == versions.fingerprint(source)
+
+
+def _by_path_as_text(pack_dir: Path) -> str:
+    """The fingerprint worked out here, with the order of the files spelled out."""
+    names = sorted(
+        path.relative_to(pack_dir).as_posix() for path in pack_dir.rglob("*") if path.is_file()
+    )
+    digest = hashlib.sha256()
+    for name in names:
+        content = (pack_dir / name).read_bytes().replace(b"\r\n", b"\n")
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(content).digest())
+    return digest.hexdigest()
+
+
+def test_the_fingerprint_does_not_depend_on_how_the_system_orders_names(versions, tmp_path):
+    # Windows orders paths without regard to case and Linux with it, so
+    # ``README.md`` falls after ``manifest.yaml`` on one and before it on the
+    # other. A fingerprint that took the files in the system's own order was
+    # recorded on one and refused on the other.
+    pack = tmp_path / "pack"
+    for name, text in (
+        ("manifest.yaml", "pack_id: test.pack\n"),
+        ("README.md", "# A pack\n"),
+        ("assets/PLACEHOLDERS.md", "none\n"),
+        ("assets/art.md", "none\n"),
+        ("scenarios/b.yaml", "id: b\n"),
+        ("scenarios/A.yaml", "id: a\n"),
+        ("scenarios-extra/c.yaml", "id: c\n"),
+    ):
+        path = pack / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode("utf-8"))
+    assert versions.fingerprint(pack) == _by_path_as_text(pack)
+
+    # And the packs that ship, every one of which has a README.
+    with_capitals = 0
+    for pack_dir in versions.pack_dirs():
+        names = [p.name for p in pack_dir.rglob("*") if p.is_file()]
+        with_capitals += any(name != name.lower() for name in names)
+        assert versions.fingerprint(pack_dir) == _by_path_as_text(pack_dir), pack_dir.name
+    assert with_capitals >= 6
 
 
 def _copy_packs(versions, monkeypatch, tmp_path) -> Path:

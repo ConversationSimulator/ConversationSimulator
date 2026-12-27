@@ -50,13 +50,19 @@ def pack_dirs() -> List[Path]:
 def fingerprint(pack_dir: Path) -> str:
     """One hash of every file in the pack: its path and its content.
 
-    Line endings are folded to LF first, so a Windows checkout and a Linux one
-    agree; a pack holds text files only (YAML and Markdown).
+    A Windows checkout and a Linux one have to agree, so nothing here is left
+    to the system. Line endings are folded to LF first; a pack holds text
+    files only (YAML and Markdown). And the files are taken in the order of
+    their paths as text, with ``/`` between the parts: sorting ``Path``
+    objects would put ``README.md`` after ``manifest.yaml`` on Windows, which
+    orders names without regard to case, and before it on Linux.
     """
+    names = sorted(
+        path.relative_to(pack_dir).as_posix() for path in pack_dir.rglob("*") if path.is_file()
+    )
     digest = hashlib.sha256()
-    for path in sorted(p for p in pack_dir.rglob("*") if p.is_file()):
-        relative = path.relative_to(pack_dir).as_posix()
-        content = path.read_bytes().replace(b"\r\n", b"\n")
+    for relative in names:
+        content = (pack_dir / relative).read_bytes().replace(b"\r\n", b"\n")
         digest.update(relative.encode("utf-8") + b"\0")
         digest.update(hashlib.sha256(content).digest())
     return digest.hexdigest()

@@ -396,6 +396,31 @@ it plays: those it declares, and the baselines its events or endings read.
 The other baselines (`trust`, `patience` and the rest) cannot move in it, so
 they get no meter. To show one, declare it under `state.variables`.
 
+**Difficulty levels.** `difficulty.options` names the levels the player can
+choose on the brief (`warm`, `standard`, `hard`, `adversarial`), and
+`difficulty.default` the one selected to begin with. A level is four traits,
+each from 0 to 100, and a trait speaks to the NPC only at its extremes:
+
+| Trait | 33 or lower | 67 or higher |
+|-------|-------------|--------------|
+| `patience` | Grows curt when the player stalls or repeats themselves | Stays engaged through pauses and slow starts |
+| `volatility` | Small missteps move the meters little | Each line moves the meters strongly |
+| `disclosure` | Shares only what is asked | Volunteers context and hints |
+| `time_pressure` | No sense of hurry | Conveys that time is short |
+
+Between 34 and 66 a trait adds nothing to the prompt, and that is every trait
+of a typical `standard` level. So give each level a `description`: a sentence
+or two, 120 characters at most, about your character ("Diane is terse and
+reactive; one weak answer can shift her posture quickly."). The player
+chooses the level by it, and the NPC is shown the same words. `label` is the
+level's name on the brief; without one the brief says Warm-up, Standard, Hard
+or Adversarial.
+
+A level changes how the NPC behaves. It does not change the scenario's rules
+([`logic`](/create/scenario-logic/)): the ladder, the stages and what a success
+requires are the same at every level, and an impatient NPC in a scenario with
+rules grows curt but does not end the conversation.
+
 **Event trigger types:**
 
 | Type | Fields | When it fires |
@@ -451,6 +476,45 @@ of the ending's: with `deal_progress` moving 20 a turn and success above
 70, fire the closing offer above 50, not 60. A warning the player is meant
 to answer before the ending needs two steps: it speaks on the turn after it
 fires, and the player answers on the turn after that.
+
+### Rules the engine enforces
+
+State variables and events are how a conversation *feels*: the model moves
+them, and they set the character's tone. What the conversation *turns on*
+belongs in the scenario's `logic` block, where code decides it and the model
+cannot get it wrong: the price ladder of a negotiation, the steps of an
+interview, the moves a success requires, a bill added up to the cent.
+
+```yaml
+logic:
+  summary: >-
+    The interview is four questions, asked in order. It counts as a success if
+    two answers gave a real example and one question was asked back.
+  explain:
+    - "The interview had four questions, each with one follow-up."
+    - "It counted as a success with two real examples and a question of your own."
+  moves:
+    - id: gave_example
+      label: Gave a real example
+      description: The candidate's latest line describes a specific situation, what they did and how it turned out.
+      detect: {model: true}
+    - id: asked_question
+      label: Asked a question back
+      detect: {question: true}
+  stages:
+    - {id: background, label: Background, instruction: "Ask about their last project.", follow_up: "Probe one detail of the answer.", advance_on: [any_reply], after_replies: 2}
+    - {id: conflict, label: A disagreement, instruction: "Ask about a disagreement at work.", follow_up: "Ask what they would do differently.", advance_on: [any_reply], after_replies: 2}
+    - {id: questions, label: Their questions, instruction: "Ask if they have questions, and answer them.", advance_on: [any_reply], after_replies: 2, ends: success}
+  show_stages: true
+  success_requires: [{move: gave_example, at_least: 2}, asked_question]
+  endings:
+    success: {label: Moved forward, text: "Two real examples and a question of your own.", line: "Thanks. You'll hear from us about next steps this week."}
+    failure: {label: No next round, text: "The interview ended without enough to go on.", line: "Thanks for coming in. We'll be in touch."}
+```
+
+Every scenario in the official packs has one. [Scenario rules](/create/scenario-logic/) explains the whole
+block: facts, moves, negotiations, stages, verdicts, meters and bills, and how
+to try a block without a model.
 
 ---
 

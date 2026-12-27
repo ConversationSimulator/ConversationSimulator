@@ -2,7 +2,7 @@
 title: "Sample pack: Hello Conversation"
 description: "A minimal CC0 sample pack — one scenario, one NPC, one rubric, one safety policy, and one smoke test — for learning the Creator Workbench."
 sidebar:
-  order: 2
+  order: 3
 ---
 
 A **minimal sample pack** for learning the Creator Workbench. It contains

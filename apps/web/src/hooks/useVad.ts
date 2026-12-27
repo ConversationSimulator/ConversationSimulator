@@ -2,6 +2,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { apiClient } from '../api/client'
 import { recordingForUpload } from '../lib/wavAudio'
+import { DEFAULT_SPEECH_THRESHOLD } from '../lib/handsFreeLoop'
 
 export type VadMode = 'ptt' | 'hands-free'
 /** Visual state of the VAD engine during hands-free recording. */
@@ -20,7 +21,7 @@ export interface VadSettings {
 const _KEY = 'convsim_vad_settings'
 const _DEFAULTS: VadSettings = {
   mode: 'ptt',
-  threshold: 0.05,
+  threshold: DEFAULT_SPEECH_THRESHOLD,
   silenceDurationMs: 1500,
   calibratedAt: null,
 }
@@ -63,7 +64,21 @@ export interface UseVadReturn {
    * and persist the new threshold to localStorage.
    */
   calibrate: (blob: Blob) => Promise<void>
+  /**
+   * Start measuring how loud the given MediaStream is, for the hands-free
+   * loop (hooks/useHandsFreeLoop.ts), which decides for itself what the
+   * loudness means. Separate from `startSilenceDetection`: neither stops the
+   * other. Returns false when this webview cannot measure it.
+   */
+  startLevelMonitor: (stream: MediaStream) => boolean
+  /** The loudness right now (RMS, 0–1), or null when nothing is being measured. */
+  readLevel: () => number | null
+  stopLevelMonitor: () => void
 }
+
+// The loudness is read over about 40 ms of audio at a time, so that one
+// reading every 50 ms hears nearly everything in between.
+const LEVEL_WINDOW_SAMPLES = 2048
 
 export function useVad(): UseVadReturn {
   const [settings, setSettings] = useState<VadSettings>(_loadSettings)
@@ -79,6 +94,12 @@ export function useVad(): UseVadReturn {
   const frameRef = useRef<number | null>(null)
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const onSilenceRef = useRef<(() => void) | null>(null)
+
+  // The level monitor has its own audio graph, so the hands-free loop and a
+  // caller of startSilenceDetection never close each other's.
+  const levelCtxRef = useRef<AudioContext | null>(null)
+  const levelAnalyserRef = useRef<AnalyserNode | null>(null)
+  const levelBufRef = useRef<Float32Array | null>(null)
 
   const update = useCallback((patch: Partial<VadSettings>) => {
     setSettings((prev) => {
@@ -197,6 +218,55 @@ export function useVad(): UseVadReturn {
     [update],
   )
 
+  const stopLevelMonitor = useCallback(() => {
+    levelAnalyserRef.current = null
+    levelBufRef.current = null
+    levelCtxRef.current?.close().catch(() => {})
+    levelCtxRef.current = null
+  }, [])
+
+  const startLevelMonitor = useCallback(
+    (stream: MediaStream): boolean => {
+      stopLevelMonitor()
+      let ctx: AudioContext
+      try {
+        ctx = new AudioContext()
+      } catch {
+        return false
+      }
+      try {
+        const analyser = ctx.createAnalyser()
+        analyser.fftSize = LEVEL_WINDOW_SAMPLES
+        ctx.createMediaStreamSource(stream).connect(analyser)
+        levelCtxRef.current = ctx
+        levelAnalyserRef.current = analyser
+        levelBufRef.current = new Float32Array(analyser.fftSize)
+      } catch {
+        ctx.close().catch(() => {})
+        return false
+      }
+      return true
+    },
+    [stopLevelMonitor],
+  )
+
+  const readLevel = useCallback((): number | null => {
+    const analyser = levelAnalyserRef.current
+    const buf = levelBufRef.current
+    if (!analyser || !buf) return null
+    // A context made with no click behind it can start suspended, and a
+    // suspended context reads as silence. Nothing here plays sound, so
+    // asking it to run is always safe.
+    const ctx = levelCtxRef.current
+    if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      void ctx.resume().catch(() => {})
+    }
+    analyser.getFloatTimeDomainData(buf)
+    let sum = 0
+    for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i]
+    return Math.sqrt(sum / buf.length)
+  }, [])
+
   // Check backend availability once on mount.
   useEffect(() => {
     apiClient
@@ -206,6 +276,7 @@ export function useVad(): UseVadReturn {
   }, [])
 
   useEffect(() => () => stopSilenceDetection(), [stopSilenceDetection])
+  useEffect(() => () => stopLevelMonitor(), [stopLevelMonitor])
 
   return {
     settings,
@@ -218,5 +289,8 @@ export function useVad(): UseVadReturn {
     startSilenceDetection,
     stopSilenceDetection,
     calibrate,
+    startLevelMonitor,
+    readLevel,
+    stopLevelMonitor,
   }
 }

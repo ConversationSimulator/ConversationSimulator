@@ -25,7 +25,7 @@ class MockMediaRecorder {
     this.mimeType = options?.mimeType ?? 'audio/webm'
   }
 
-  start(_timeslice?: number): void {
+  start(): void {
     this.state = 'recording'
   }
 
@@ -35,8 +35,19 @@ class MockMediaRecorder {
     this.onstop?.()
   }
 
-  static isTypeSupported(_type: string): boolean {
+  static isTypeSupported(): boolean {
     return true
+  }
+}
+
+/** A recorder that, like a real one, reports that it stopped a moment later. */
+class SlowStopMediaRecorder extends MockMediaRecorder {
+  stop(): void {
+    this.state = 'inactive'
+    setTimeout(() => {
+      this.ondataavailable?.({ data: new Blob(['chunk'], { type: this.mimeType }) })
+      this.onstop?.()
+    }, 30)
   }
 }
 
@@ -265,5 +276,147 @@ describe('useMicCapture — releaseStream', () => {
     expect(result.current.isRecording).toBe(false)
     expect(result.current.recordingSeconds).toBe(0)
     expect(result.current.stream).toBeNull()
+  })
+})
+
+describe('useMicCapture — cancelRecording', () => {
+  it('stops the recording and throws the audio away', async () => {
+    const onAudioReady = vi.fn()
+    const { result } = renderHook(() => useMicCapture(onAudioReady))
+
+    await act(async () => {
+      await result.current.requestPermission()
+    })
+    act(() => {
+      result.current.startRecording()
+    })
+    expect(result.current.isRecording).toBe(true)
+
+    act(() => {
+      result.current.cancelRecording()
+    })
+
+    expect(result.current.isRecording).toBe(false)
+    expect(result.current.recordingSeconds).toBe(0)
+    expect(onAudioReady).not.toHaveBeenCalled()
+  })
+
+  it('does nothing when there is no recording', async () => {
+    const onAudioReady = vi.fn()
+    const { result } = renderHook(() => useMicCapture(onAudioReady))
+
+    await act(async () => {
+      await result.current.requestPermission()
+    })
+    act(() => {
+      result.current.cancelRecording()
+    })
+
+    expect(result.current.isRecording).toBe(false)
+    expect(onAudioReady).not.toHaveBeenCalled()
+  })
+
+  it('lets a new recording start in the same breath, and delivers only that one', async () => {
+    const onAudioReady = vi.fn()
+    const { result } = renderHook(() => useMicCapture(onAudioReady))
+
+    await act(async () => {
+      await result.current.requestPermission()
+    })
+    act(() => {
+      result.current.startRecording()
+    })
+    // Cancel and restart without a render in between, as the hands-free loop
+    // does when it starts an utterance over.
+    act(() => {
+      result.current.cancelRecording()
+      result.current.startRecording()
+    })
+    expect(result.current.isRecording).toBe(true)
+    expect(onAudioReady).not.toHaveBeenCalled()
+
+    act(() => {
+      result.current.stopRecording()
+    })
+
+    expect(result.current.isRecording).toBe(false)
+    expect(onAudioReady).toHaveBeenCalledOnce()
+  })
+
+  it('is not ended by a cancelled recorder that reports in late', async () => {
+    vi.stubGlobal('MediaRecorder', SlowStopMediaRecorder)
+    const onAudioReady = vi.fn()
+    const { result } = renderHook(() => useMicCapture(onAudioReady))
+
+    await act(async () => {
+      await result.current.requestPermission()
+    })
+    act(() => {
+      result.current.startRecording()
+    })
+    act(() => {
+      result.current.cancelRecording()
+      result.current.startRecording()
+    })
+
+    // The cancelled recorder says it has stopped. The new one is still going.
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    expect(result.current.isRecording).toBe(true)
+    expect(onAudioReady).not.toHaveBeenCalled()
+
+    act(() => {
+      result.current.stopRecording()
+    })
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    expect(result.current.isRecording).toBe(false)
+    expect(onAudioReady).toHaveBeenCalledOnce()
+  })
+
+  it('does not start a second recorder while one is recording', async () => {
+    const onAudioReady = vi.fn()
+    const { result } = renderHook(() => useMicCapture(onAudioReady))
+
+    await act(async () => {
+      await result.current.requestPermission()
+    })
+    act(() => {
+      result.current.startRecording()
+      result.current.startRecording()
+    })
+    act(() => {
+      result.current.stopRecording()
+    })
+
+    expect(onAudioReady).toHaveBeenCalledOnce()
+  })
+})
+
+describe('useMicCapture — unmount', () => {
+  it('does not hand over a recording cut short by the screen going away', async () => {
+    const onAudioReady = vi.fn()
+    const trackStop = vi.fn()
+    const stream = { getTracks: () => [{ stop: trackStop }] } as unknown as MediaStream
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      mediaDevices: { getUserMedia: vi.fn().mockResolvedValue(stream) },
+    })
+    const { result, unmount } = renderHook(() => useMicCapture(onAudioReady))
+
+    await act(async () => {
+      await result.current.requestPermission()
+    })
+    act(() => {
+      result.current.startRecording()
+    })
+
+    unmount()
+
+    expect(onAudioReady).not.toHaveBeenCalled()
+    // The microphone is released, so the recording indicator turns off.
+    expect(trackStop).toHaveBeenCalled()
   })
 })

@@ -32,8 +32,9 @@ opening:
 
 goals:
   player_visible:
-    - "Introduce yourself clearly — name, what you do, and why you are here"
-    - "Find at least one thing you and Sam have in common or can genuinely talk about beyond job titles"
+    - "Introduce yourself clearly: your name and what you do"
+    - "Ask Sam a real question about Sam's work or experience"
+    - "Share one specific personal detail, beyond a job title"
   hidden:
     - "Sam is assessing whether this feels like a real conversation or a networking ritual — a specific personal detail is the difference"
     - "Sam warms up significantly when the player asks a genuine question about Sam's work or experience, rather than waiting to talk about themselves"
@@ -46,12 +47,19 @@ state:
       default: 40          # Sam starts open but not yet engaged
       visibility: visible  # Player can see rapport changing during the session
       max_delta_per_turn: 15
+      description: >-
+        How warm the conversation is. Rises with real questions and specifics;
+        falls with rehearsed lines and talking only about yourself.
     genuine_interest:
       min: 0
       max: 100
       default: 30
       visibility: hidden   # Internal signal; the player has to infer it from Sam's tone
       max_delta_per_turn: 20
+      description: >-
+        How interested Sam is in the player as a person. Rises when the player
+        says something specific or asks about Sam; falls with generic
+        networking talk.
 
 events:
   - id: rehearsed_intro_nudge
@@ -61,9 +69,9 @@ events:
       threshold: 20
     npc_instruction: >-
       The player's introduction felt generic or transactional. React with
-      polite but noticeably lower energy: "Sure, good to meet you." Then
-      glance briefly at the room, signalling mild disengagement without
-      being rude.
+      polite but noticeably lower energy, and glance briefly at the room,
+      signalling mild disengagement without being rude. What Sam says or asks
+      is still in the RULING.
     repeat: false
 
   - id: connection_moment
@@ -73,11 +81,14 @@ events:
       threshold: 65
     npc_instruction: >-
       The player has said something genuinely interesting or shown real
-      curiosity. Light up: lean in, ask a specific follow-up, and share a
-      relevant detail from your own experience. This should feel like the
-      moment the conversation actually starts.
+      curiosity. Light up and lean in: this should feel like the moment the
+      conversation actually starts. What Sam says or asks is in the RULING.
     repeat: false
 
+# How it ends. The conversation runs its stages (logic.stages below) and is a
+# success only if the player introduced themselves, asked about Sam and shared a
+# specific detail: the success condition here never fires on the meter. The
+# failure condition still does.
 ending_conditions:
   success:
     type: variable_above
@@ -101,13 +112,124 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Sam is chatty and keeps the conversation going for you. Good for a first try."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "Realistic. Sam is friendly, and gives back as much curiosity as you show."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Sam is polite but distracted. You have to carry the conversation, and small talk alone will not hold their interest."
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+# The model reads the player's line and writes Sam's reply; this block decides
+# what stage the conversation is in, what Sam may do next, and how it ends.
+logic:
+  summary: >-
+    Sam stays polite and a little reserved until two things have happened:
+    you have introduced yourself, and you have asked about Sam. After that
+    it is a real conversation, and it counts as a success if you also
+    shared one specific thing about yourself.
+  explain:
+    - "Sam stayed polite and reserved until you had done two things: introduced yourself, and asked a real question about Sam's work or experience."
+    - "After that Sam opened up for a couple of exchanges, then wrapped up."
+    - "It counted as a success only if, somewhere along the way, you had also shared one specific personal detail: more than a job title."
+    - "Rapport is how warm it felt. It set Sam's tone; under 10 it ended the conversation early. It did not decide the outcome."
+  moves:
+    - id: introduced
+      label: Introduced themselves
+      description: >-
+        The player's latest line gives their name, or says what they do.
+      detect:
+        phrases:
+          - my name is
+          - my name's
+          - i'm called
+          - call me
+          - i work as
+          - i work at
+          - i work in
+          - i work on
+        model: true
+    - id: asked_about_sam
+      label: Asked about Sam's work
+      description: >-
+        The player's latest line asks Sam a real question about Sam's work
+        or experience, rather than talking about themselves.
+      detect:
+        phrases:
+          - what do you do
+          - what are you working on
+          - what do you work on
+          - what brings you
+          - how did you get into
+          - where do you work
+          - what's your role
+        model: true
+    - id: shared_detail
+      label: Shared a specific personal detail
+      description: >-
+        The player's latest line offers something specific about
+        themselves beyond a job title: a project, an opinion, a story, why
+        they came tonight.
+      detect:
+        model: true
+  stages:
+    - id: hello
+      label: Saying hello
+      instruction: Sam has just made a light remark about the venue.
+      advance_on: [any_reply]
+    - id: getting_acquainted
+      label: Getting acquainted
+      instruction: >-
+        Sam is friendly and a little reserved: a short answer and one light
+        question back.
+      advance_on: [any_reply]
+      needs:
+        - introduced
+        - asked_about_sam
+      unmet: >-
+        Sam stays polite and a little reserved: short answers. If the
+        player has not said who they are, ask their name. If they have,
+        mention your own work in a sentence, and leave room for a question.
+      line:
+        - "Sure, good to meet you. What brings you here tonight?"
+        - "Right. I didn't catch your name, sorry?"
+    - id: real_conversation
+      label: A real conversation
+      instruction: >-
+        Sam lights up: answer the player's question with one specific
+        detail from your own work, and ask a specific follow-up about
+        something they said.
+      advance_on: [any_reply]
+      after_replies: 2
+    - id: wrapping_up
+      label: Wrapping up
+      instruction: >-
+        Say you should say hello to the organiser before the talks start,
+        and that it was good to meet them.
+      advance_on: [any_reply]
+      ends: success
+  show_stages: true
+  success_requires:
+    - introduced
+    - asked_about_sam
+    - shared_detail
+  endings:
+    success:
+      label: A real connection
+      text: Sam will remember this conversation.
+      line:
+        - "Really good to meet you. Come and find me after the talks."
+    failure:
+      label: Just another introduction
+      text: The conversation ended politely, without a real connection.
+      line:
+        - "Good to meet you. Enjoy the talks."

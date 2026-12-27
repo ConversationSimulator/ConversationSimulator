@@ -194,6 +194,166 @@ export const en = {
     // this is the one thing its hardware can do.
     closeOtherApps: 'Closing other apps usually helps.',
   },
+  // The hands-free composer (components/HandsFreeStatus.tsx): the one status
+  // area that says whose turn it is, shows the wait after the player stops
+  // talking, and says why the microphone is off while the other person
+  // replies. `…Named` strings carry the character's name; `…Unnamed` ones are
+  // for a pack that gives none. Whole sentences, so German can reorder them.
+  handsFree: {
+    regionLabel: 'Hands-free conversation',
+    title: {
+      lockedNamed: '{{name}}’s turn',
+      lockedUnnamed: 'Their turn',
+      listening: 'Your turn',
+      hearing: 'Hearing you',
+      pausing: 'Still talking? Carry on.',
+      sending: 'Sending what you said',
+      reviewing: 'Check your words',
+      paused: 'Listening is paused',
+    },
+    detail: {
+      locked: 'Your mic is off so you can’t cut in. It opens by itself when they finish.',
+      listeningNamed: 'Your mic is on. Just talk: {{name}} answers after {{seconds}} s of quiet.',
+      listeningUnnamed: 'Your mic is on. Just talk: the answer comes after {{seconds}} s of quiet.',
+      hearing: 'Take your time. Pauses are fine.',
+      pausingNamed: '{{name}} answers after {{seconds}} s of quiet.',
+      pausingUnnamed: 'The answer comes after {{seconds}} s of quiet.',
+      sending: 'Your mic is off while your words are sent.',
+      reviewing: 'Nothing is sent until you choose to send it.',
+      paused: 'Your mic is off. Resume to carry on by voice, or type your reply.',
+    },
+    // The visible count of quiet, e.g. "1.4 s / 3 s".
+    timer: {
+      label: 'Quiet time before your words are sent',
+      value: '{{elapsed}} s / {{total}} s',
+    },
+    notice: {
+      notHeard: 'Didn’t catch that. Say it again.',
+      sttUnavailable: 'Speech-to-text is not installed, so listening is paused. Type your reply instead.',
+      // The turn the player was answering failed (the error is shown above the
+      // transcript), so what they said was put in the reply box, not sent.
+      kept: 'The last turn was not saved, so your words were not sent. They are in the reply box: send them when you are ready.',
+      // The character's voice stalled and was given up on.
+      voiceStopped: 'The voice stopped before the reply was finished, so it is your turn. The whole reply is in the transcript.',
+    },
+    mic: {
+      pause: 'Pause listening',
+      resume: 'Resume listening',
+      locked: 'Mic locked',
+      lockedLabelNamed: 'Microphone locked while {{name}} replies',
+      lockedLabelUnnamed: 'Microphone locked during the reply',
+    },
+    sendNow: 'Send now',
+    startOver: 'Start over',
+    // Read out by a screen reader when whose turn it is changes. Nothing is
+    // read out while the player is speaking.
+    announce: {
+      lockedNamed: '{{name}}’s turn. Your microphone is off.',
+      lockedUnnamed: 'Their turn. Your microphone is off.',
+      listening: 'Your turn. Your microphone is on.',
+      sending: 'Sending what you said.',
+      reviewing: 'Check your words before they are sent.',
+      paused: 'Listening is paused. Your microphone is off.',
+    },
+    enable: {
+      title: 'Turn on your mic to talk hands-free',
+      detail: 'After that it opens by itself whenever it is your turn.',
+    },
+    unavailable: 'Hands-free listening does not work in this window, so this conversation uses push-to-talk.',
+  },
+  // A scenario's rules, as the brief, the conversation and the debrief show
+  // them (components/ScenarioRules.tsx, components/RulesReport.tsx). The
+  // labels of facts, moves and steps are the scenario's own and arrive from
+  // the engine, as does every figure; these are the words around them.
+  rules: {
+    heading: 'How this is decided',
+    liveHeading: 'What decides this',
+    liveNote: 'Kept by the simulator, turn by turn.',
+    regionLabel: 'How this conversation is decided',
+    showRules: 'Show the rules',
+    facts: 'What you know going in',
+    counts: 'What counts',
+    needed: 'needed',
+    // On the brief: how often something has to be done.
+    times: '{{needed}} times',
+    // During the conversation: how often it has been done so far.
+    progress: '{{count}} of {{needed}}',
+    // Read out by a screen reader before each thing that counts.
+    doneWord: 'Done:',
+    notDoneWord: 'Not yet:',
+    table: {
+      heading: 'On the table',
+      opening: 'Where it starts',
+      // `label` is what is being negotiated, in the scenario's word: price, rent, fee.
+      theirsNamed: '{{name}}’s {{label}}',
+      theirsUnnamed: 'Their {{label}}',
+      yours: 'Your offer',
+      noOffer: 'None yet',
+      target: 'Your target',
+      final: 'Final offer',
+      agreed: 'Agreed',
+    },
+    bill: {
+      heading: 'The bill',
+      menu: 'On the menu',
+      empty: 'Nothing ordered yet.',
+      total: 'Total',
+    },
+    stage: {
+      heading: 'Where you are',
+      position: 'Step {{index}} of {{total}}: {{label}}',
+      steps: 'How it runs',
+      done: 'Every step has been played.',
+    },
+    outcome: {
+      success: 'Decided in your favour',
+      failure: 'Decided against you',
+      missing: 'Still missing:',
+      failedOn: 'What ended it:',
+    },
+    // The debrief's "How this was decided".
+    report: {
+      heading: 'How this was decided',
+      intro:
+        'The simulator kept this record while you talked, turn by turn. The model played the character; it did not keep the score.',
+      noVerdict: 'The conversation ended before the rules reached a verdict.',
+      notDone: 'Not done:',
+      rules: 'The rules',
+      turns: 'Turn by turn',
+      turn: 'Turn {{number}}',
+      youDid: 'You: {{moves}}.',
+      nothingCounted: 'Nothing the rules count.',
+      moves: 'What the rules were looking for',
+      onTurn: 'Turn {{turns}}',
+      onTurns: 'Turns {{turns}}',
+      never: 'Never',
+      neededTimes: 'needed {{needed}} times',
+      hidden: 'not shown while you talked',
+      foundBy: {
+        code: 'Recognised by fixed rules.',
+        model: 'Judged by the model, against a written definition.',
+        either: 'Recognised by fixed rules, or judged by the model.',
+      },
+      figures: 'The figures',
+      opening: 'Opening',
+      steps: 'Steps there were to give',
+      finalOffer: 'Last offer there was',
+      limit: 'Would never go past',
+      endedAt: 'Where it stopped',
+      yourLast: 'Your last offer',
+      leftOnTable: 'Left on the table',
+      keptBack: 'kept back until now',
+      facts: 'The facts',
+      stages: 'The steps',
+      stageSkipped: 'Passed over: what completes it had already been done.',
+      stageNotReached: 'Not reached.',
+      stageDone: 'Completed.',
+      stageOpen: 'Reached, not completed.',
+      stageFromOpening: 'Played from the opening line.',
+      stageFromTurn: 'Played from turn {{turn}}.',
+      stageUnfinished: 'Not completed.',
+    },
+  },
   // What a session is doing, in plain language rather than the flow-state
   // identifier (issue #501 §2). Keyed by the identifier itself; `unknown`
   // covers a state this build does not know about. Mirrors FLOW_STATE_LABELS
@@ -444,6 +604,24 @@ export const en = {
       cacheLabel: 'Cache TTS audio locally',
       cacheDescription:
         'Caching generated speech speeds up repeated phrases. Cached audio stays on your device and is never shared.',
+      // Under "Voice readiness", when the voice-activity model is missing.
+      vadNotNeeded:
+        'Not needed. A hands-free conversation listens by loudness, and the noise calibration of the microphone works without it.',
+    },
+    // How the player talks (components/TalkingSettings.tsx): the hands-free
+    // wait, and checking a spoken line before it is sent. Inside "Voice
+    // output" in the full app; a section of its own in the demo, whose
+    // Settings has no voice panel.
+    talking: {
+      heading: 'Talking',
+      waitLabel: 'Quiet time before your words are sent',
+      waitOption: '{{seconds}} seconds',
+      waitOptionRecommended: '{{seconds}} seconds (recommended)',
+      waitHelp:
+        'In a hands-free conversation your words are sent once you have been quiet for this long. A timer on screen counts it, and speaking again starts the count over, so a pause to think does not end your turn.',
+      reviewLabel: 'Check my words before sending',
+      reviewHelp:
+        'Shows what was heard so you can correct it before it is sent. Off by default: what you say is sent as it was heard, in hands-free and push-to-talk alike.',
     },
     steamCloud: {
       heading: 'Steam Cloud sync',
@@ -644,7 +822,7 @@ export const en = {
         label: 'Voice',
         downloading: 'Downloading: {{done}} of {{total}}',
         checking: 'Checking it runs on this computer…',
-        ready: 'Ready. In a conversation, hold the mic button or the Space bar and talk.',
+        ready: 'Ready. In a conversation you can just talk: your mic opens when it is your turn.',
         failed: 'Voice could not be installed: {{reason}} You can add it later from any conversation’s brief.',
         offer: 'Want to talk out loud? Add voice ({{size}}) while you wait.',
         add: 'Add voice',

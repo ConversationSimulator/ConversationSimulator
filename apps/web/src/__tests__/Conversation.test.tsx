@@ -13,7 +13,7 @@ import type {
   TurnStage,
   WsEvent,
 } from '@convsim/shared'
-import type { ApiError } from '../api/errors'
+import type { ApiError, ApiResult } from '../api/errors'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -1373,6 +1373,63 @@ describe('Conversation screen', () => {
       fireEvent.click(screen.getByRole('button', { name: /remove queued message/i }))
       expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument()
       expect(mockApi.submitTurn).toHaveBeenCalledTimes(1)
+    })
+
+    it('hands a queued message back to the reply box when the turn it waited for fails', async () => {
+      const { fire } = connectWith()
+      let resolveFirst: ((r: ApiResult<TurnResponse>) => void) | null = null
+      mockApi.submitTurn.mockReturnValueOnce(new Promise((r) => { resolveFirst = r }))
+      renderConversation()
+      await submitFirst('Opening question.')
+      fire(ev('npc.final', { content: 'Here is the reply.' }, 1))
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled(),
+      )
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), { target: { value: 'My follow-up.' } })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+      await waitFor(() => expect(screen.getByTestId('queued-message')).toHaveTextContent('My follow-up.'))
+
+      // The turn the message was queued behind fails.
+      await act(async () => {
+        resolveFirst!({ ok: false, error: { kind: 'http-error', message: 'The turn could not be saved.', status: 500 } })
+      })
+
+      // It is not sent into the failed turn, and it does not stay queued for
+      // ever either: it is back where the player typed it.
+      await waitFor(() => expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument())
+      expect(screen.getByRole('textbox', { name: /your response/i })).toHaveValue('My follow-up.')
+      expect(mockApi.submitTurn).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+
+      // Sending it now is an ordinary turn.
+      mockApi.submitTurn.mockResolvedValue({ ok: true, data: turnResponse })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+      await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(2))
+      expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false)
+    })
+
+    it('hands back a second queued message after a second failed turn', async () => {
+      const { fire } = connectWith()
+      const settle: Array<(r: ApiResult<TurnResponse>) => void> = []
+      mockApi.submitTurn.mockImplementation(() => new Promise((r) => { settle.push(r) }))
+      renderConversation()
+
+      for (const [n, queued] of [[1, 'First follow-up.'], [2, 'Second follow-up.']] as const) {
+        const box = () => screen.getByRole('textbox', { name: /your response/i })
+        if (n === 1) await submitFirst('Opening question.')
+        else fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+        await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(n))
+        fire(ev('npc.final', { content: `Reply ${n}.` }, n))
+        await waitFor(() => expect(box()).not.toBeDisabled())
+        fireEvent.change(box(), { target: { value: queued } })
+        fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+        await waitFor(() => expect(screen.getByTestId('queued-message')).toHaveTextContent(queued))
+        await act(async () => {
+          settle[n - 1]({ ok: false, error: { kind: 'http-error', message: 'The turn could not be saved.', status: 500 } })
+        })
+        await waitFor(() => expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument())
+        expect(box()).toHaveValue(queued)
+      }
     })
 
     it('applies the REST snapshot when the row was committed over the socket', async () => {
@@ -3010,6 +3067,55 @@ describe('Conversation screen', () => {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument()
         expect(screen.getByText('Delivered over the stream.')).toBeInTheDocument()
         expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('sends a message queued behind a reply that was adopted at the deadline', async () => {
+      // The reply came over the socket and its request never answered. The
+      // deadline adopts the reply without the request, and nothing but the
+      // request used to send what the player had queued: it stayed under
+      // "Queued" for good, with the hands-free microphone off beside it.
+      let wsCallback: ((event: WsEvent) => void) | null = null
+      mockApi.connectSession.mockImplementation((_id, cb) => {
+        wsCallback = cb
+        return { close: vi.fn() }
+      })
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        await submitAndWait(1_000)
+        act(() => {
+          wsCallback?.({
+            type: 'npc.final',
+            seq: 1,
+            session_id: SESSION_ID,
+            ts: '2026-07-01T00:01:01Z',
+            payload: {
+              content: 'Delivered over the stream.',
+              emotion: 'neutral',
+              state_delta: {},
+              event_flags: [],
+            },
+          })
+        })
+        await waitFor(() =>
+          expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled(),
+        )
+        fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+          target: { value: 'My follow-up.' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+        await waitFor(() => expect(screen.getByTestId('queued-message')).toHaveTextContent('My follow-up.'))
+        expect(mockApi.submitTurn).toHaveBeenCalledTimes(1)
+
+        await vi.advanceTimersByTimeAsync(DEADLINE_MS)
+
+        await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(2))
+        expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false)
+        expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument()
+        expect(screen.getByText('My follow-up.')).toBeInTheDocument()
       } finally {
         vi.useRealTimers()
       }

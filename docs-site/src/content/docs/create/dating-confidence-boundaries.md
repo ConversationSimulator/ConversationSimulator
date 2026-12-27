@@ -2,7 +2,7 @@
 title: "Dating-confidence boundaries"
 description: "What is and is not permitted in dating-confidence and social-confidence scenario packs, with concrete examples and how the safety system enforces each boundary."
 sidebar:
-  order: 6
+  order: 7
 ---
 
 This document defines what is and is not permitted in dating-confidence and

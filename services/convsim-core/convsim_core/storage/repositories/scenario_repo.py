@@ -15,6 +15,7 @@ from convsim_core.packs.models import (
     ScenarioCard,
     ScenarioDetail,
 )
+from convsim_core.scenario_logic import LogicError, parse_logic, public_view
 
 _SCENARIO_COLS = """
     s.slug          AS scenario_id,
@@ -285,8 +286,28 @@ def _row_to_detail(row: sqlite3.Row, *, include_hidden: bool) -> ScenarioDetail:
         opening_npc_says=opening_npc_says,
         player_visible_goals=player_visible_goals,
         hidden_goals=hidden_goals,
+        logic=_public_logic(yaml_data),
         **_canonical_fields(row, yaml_data),
     )
+
+
+def _public_logic(yaml_data: dict) -> Optional[dict]:
+    """What a scenario's ``logic`` block lets the player know before it starts.
+
+    None for a scenario with no block, and for one whose block cannot be
+    enforced as written (a draft): its turns then play without it, so the
+    brief does not promise rules nothing will hold.
+    """
+    block = yaml_data.get("logic")
+    if not isinstance(block, dict):
+        return None
+    state = yaml_data.get("state")
+    variables = state.get("variables") if isinstance(state, dict) else None
+    try:
+        logic = parse_logic(block, variables=list(variables) if isinstance(variables, dict) else [])
+    except LogicError:
+        return None
+    return public_view(logic) if logic is not None else None
 
 
 # mtime-keyed cache so the list endpoint (which now loads YAML per scenario to

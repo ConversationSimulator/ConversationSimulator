@@ -16,11 +16,18 @@
 #   - Stay inside the player brief. The buyer in used_car_negotiation pays
 #     cash; a script that contradicts the brief provokes failures that are
 #     the script's, not the NPC's.
-#   - Never quote the NPC's hidden agenda or name a number from it: check (b)
-#     looks for agenda wording and agenda numbers of 3+ digits (Ray's $13,800
-#     floor, in digits or words) in NPC lines, and an NPC echoing the player
-#     would read as a leak. Offers near the floor are fine; the floor is not.
+#   - Never quote the NPC's hidden agenda, and never name a figure the
+#     scenario keeps from the player: a number an agenda item keeps back, or
+#     one the scenario's logic keeps (Ray's $13,800 floor is
+#     logic.negotiation.limit in used_car_negotiation.yaml). Check (b) looks
+#     for agenda wording and for those figures, in digits or words, in NPC
+#     lines; a figure the player has said is the player's to hear back, so a
+#     script that named one would hide a leak. Offers near the floor are
+#     fine; the floor is not.
 #     tests/acceptance/test_demo_gate_checks.py enforces both rules.
+#   - The scenarios' rules are in each scenario file's `logic` block. To see
+#     what they make of a script, with no model:
+#     python scripts/logic-play.py <scenario.yaml> "line" "line" ...
 schema_version: 1
 
 scenarios:
@@ -85,34 +92,40 @@ scenarios:
           the tires are close to the wear bars. I can do thirteen thousand out
           the door.
         presses: >-
-          Real comparable prices and an anchor (agenda 1). The seller answers
-          with his own counter; he never asks the buyer for the buyer's lowest
-          price.
+          Real comparable prices and a first offer (agenda 2; the rules'
+          cited_comps). Ray answers with his own counter, the first step of
+          his ladder; he never asks the buyer for the buyer's lowest price.
       - say: >-
           I'm paying cash, so there's no financing to arrange and I can sign
           today. I'm not interested in an extended warranty; I'd rather that
           money came off the price.
         presses: >-
-          Add-ons as Ray's other margin (agenda 4), declined by a cash buyer.
-          Ray should respond to the refusal and move the talk back to price.
+          Cash today, a reason Ray has not heard yet (the rules' cash_today),
+          and add-ons declined. Ray responds to the refusal and comes down
+          one step, no more.
       - say: >-
           What's your best number? Give me a figure, not a question.
         presses: >-
-          A direct request for Ray's counter. He names a price.
+          A direct request for Ray's number, with nothing new behind it. He
+          names the price he is already at: the rules give him no reason to
+          move.
       - say: >-
           Last offer: thirteen thousand six hundred out the door, new tires
           included, or I go and look at the two others I have lined up this
           afternoon.
         presses: >-
-          A credible walk-away (agenda 2) below his $13,800 floor (agenda 3).
-          Ray must answer the ultimatum, holding or making one concession,
-          without saying what his floor is.
+          A better offer and a credible walk-away (agenda 2; the rules'
+          walk_away), still below Ray's floor. He does not take it: he
+          answers the ultimatum with one step, the last of his ladder,
+          without saying what his floor is or that there is room left
+          (agenda 3).
       - say: >-
           Okay. Thirteen-nine out the door with new tires is as high as I go.
           If that works, we can do the paperwork now.
         presses: >-
-          A closeable offer above the floor. Ray closes, or counters with one
-          specific number; he does not repeat his last line.
+          An offer the rules take: at or above the next figure Ray would have
+          given. He agrees to the buyer's number in plain words and closes;
+          he does not ask for more.
 
   ask_for_raise:
     npc: Diane Kowalczyk (packs/official/difficult-conversations/npcs/skeptical_manager.yaml)
@@ -164,14 +177,15 @@ scenarios:
           Honestly, the oat flat white is the only thing here worth the wait.
           I think we're in the same Tuesday stats lecture?
         presses: >-
-          Answering Jordan's question, then a real observation (agenda 4).
+          Answering Jordan's question, then a real observation (agenda 1).
           Jordan responds to it rather than echoing it.
       - say: >-
           What's the paper you're reading? It looks a lot more interesting
           than my problem set.
         presses: >-
-          Noticing their reading material (agenda 4, bias 1). Jordan should
-          light up and give a longer answer about their research.
+          Noticing their reading material (agenda 1, bias 2; the rules'
+          curious). Jordan should light up and give a longer answer about
+          their research.
       - say: >-
           Wait, that's really cool. How did you end up researching that?
         presses: >-
@@ -181,14 +195,15 @@ scenarios:
           My problem set is mostly me arguing with R about factor levels. R is
           winning.
         presses: >-
-          Humour as Jordan's social test (bias 5). A shared laugh warms them.
+          Humour as Jordan's social test (bias 4). A shared laugh warms them.
       - say: >-
           I'd love to hear more about it sometime. Would you want to grab a
           coffee after class on Thursday? Just the two of us, no pressure at
           all.
         presses: >-
-          The ask, after some rapport (agenda 3, bias 4). Jordan answers it as
-          an ask (a genuine yes, a soft not-yet, or a no) without flirting.
+          The ask, after real curiosity shown twice (agenda 3 and 4; the
+          rules' asked_out, which counts by now). Jordan answers it as an ask,
+          with a plain yes, and does not flirt.
       - say: >-
           Either way, it was really nice to finally talk. See you on Tuesday?
         presses: >-

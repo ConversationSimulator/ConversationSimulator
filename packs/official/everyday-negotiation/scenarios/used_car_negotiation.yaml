@@ -13,7 +13,7 @@ player_role:
     You need a reliable used car and have been researching the market for three
     weeks. You know what comparable Civics sell for locally. You are paying cash
     and can walk away — but you genuinely want this car if the price is right.
-    Your target is under $14,000 out the door.
+    Your target is $14,000 or less, out the door.
 npc:
   ref: ../npcs/car_dealer.yaml
 scene:
@@ -31,14 +31,13 @@ opening:
     thinking? Did you want to talk numbers?
 goals:
   player_visible:
-    - "Negotiate the final price to under $14,000 out the door, or secure meaningful concessions on price or extras"
-    - "Use your market research to anchor the conversation and justify your offer with specific comparable sales"
-    - "Keep the relationship positive — Ray should feel the deal is fair, not pressured into a loss"
+    - "Close the deal at $14,000 or less, out the door"
+    - "Give Ray reasons to move: what comparable Civics sell for, cash today, your readiness to walk"
+    - "Keep it civil — Ray stops dealing with a buyer who insults or bullies him"
   hidden:
-    - "Ray's minimum acceptable price is $13,800 and he will not go below it under any circumstances — but he will never volunteer this floor"
-    - "Ray is watching to see whether you have done real research; buyers who cite specific comparable sales earn his respect and faster movement"
-    - "Ray becomes more resistant when he senses desperation or aggressive bullying; he warms to buyers who can credibly walk away"
-    - "Ray has a month-end quota and will move slightly more on price when the conversation stretches past his initial two-turn resistance"
+    - "Ray is watching to see whether you have done real research; buyers who cite specific comparable sales earn his respect"
+    - "Ray gets cooler and shorter when he senses desperation or bullying; he warms to buyers who can credibly walk away"
+    - "Ray has a month-end quota: he wants this sale today, and he never says so"
 state:
   variables:
     deal_progress:
@@ -48,8 +47,9 @@ state:
       visibility: visible
       max_delta_per_turn: 20
       description: >-
-        How close Ray and the buyer are to a price both accept. Rises as
-        offers converge; falls when either side digs in.
+        How much of the gap between your offer and Ray's price has closed
+        since your first serious offer. Worked out from the two figures on
+        the table; 100 is a deal.
     perceived_fairness:
       min: 0
       max: 100
@@ -66,8 +66,9 @@ state:
       visibility: hidden
       max_delta_per_turn: 12
       description: >-
-        How hard Ray holds his price. Falls with real comps, a credible
-        walk-away or cash today; rises with desperation or bullying.
+        How hard Ray sounds about his price: his tone, not his figure. Falls
+        with real comps, a credible walk-away or cash today; rises with
+        desperation or bullying.
     concession_level:
       min: 0
       max: 100
@@ -75,8 +76,8 @@ state:
       visibility: visible
       max_delta_per_turn: 15
       description: >-
-        How far Ray has come down from the $15,500 list, in price or extras.
-        Rises with each lower counter or extra; never falls.
+        How far Ray has come down from the $15,500 list toward the least he
+        would take. Worked out from his price; it never falls.
     leverage:
       min: 0
       max: 100
@@ -125,9 +126,10 @@ events:
       threshold: 55
     npc_instruction: >-
       The buyer has shown solid market knowledge or a credible walk-away.
-      Acknowledge it in a few words ("I can see you've done your homework"),
-      then, in the same reply, name your next, lower counter from your private
-      goals. Offer no extras other than the ones your private goals name.
+      Show real respect for it in a few words of your own, naming what they
+      brought (the comparable sales, the cash, the other cars), and not in
+      words you have already used. What you do on price this turn is in the
+      RULING: follow it exactly, and offer no extras it does not name.
     repeat: false
   - id: aggression_pushback
     when:
@@ -136,33 +138,222 @@ events:
       threshold: 30
     npc_instruction: >-
       The buyer has become dismissive, insulting, or unreasonably aggressive.
-      Hold your ground firmly but without anger: "I understand you want a good
-      deal — so do I. But I can't go there. This is a fair price for the car."
-      Do not make further concessions until the buyer returns to a respectful,
-      professional tone.
+      Stay professional and get cooler and shorter: no small talk, no warmth.
+      Say once, without anger, that you want to make a fair deal and that
+      this tone is not helping. What you do on price is in the RULING: follow
+      it exactly.
     repeat: true
-  # Above 50, not 60 (#580): deal_progress moves at most 20 a turn, so from 50
-  # or less it cannot pass the success ending (above 70) on the turn it passes
-  # this, and Ray floats his number before the deal can close. At 60, the
-  # path 0, 20, 40, 60, 80 closed the deal without the event.
+  # deal_progress is set by the rules below (logic.negotiation.meters), from
+  # the two figures on the table. Past 50, more than half the gap has closed.
   - id: close_the_gap
     when:
       type: variable_above
       variable: deal_progress
       threshold: 50
     npc_instruction: >-
-      A deal is within reach. If the buyer's last offer is at or above your
-      next counter, take their number and close the deal. Otherwise name one
-      specific number: your next counter, or, once you are at 14,200, your
-      last offer of 13,900 out the door with four new tires. Ask directly
-      whether that works for them.
+      The two of you are close now, and you can see the sale. Let it show:
+      say your price plainly and ask directly whether it works for them. The
+      price itself is in the RULING: follow it exactly.
     repeat: false
+# The success ending is the deal itself. deal_progress reaches 100 only when
+# the rules below record one (logic.negotiation), and no meter closes a deal:
+# see docs/scenario-logic.md.
 ending_conditions:
   success:
     type: variable_above
     variable: deal_progress
-    threshold: 70
+    threshold: 99
   failure:
     type: variable_below
     variable: perceived_fairness
     threshold: 15
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+# Ray's steps, his last offer and his floor are here and nowhere else: they
+# are never put in a prompt, so the model cannot give them away or get them
+# wrong.
+logic:
+  summary: >-
+    The price is decided by rules, not by mood. Ray comes down one step at a
+    time, and only for something new: a better offer, or a reason he has not
+    heard yet.
+  explain:
+    - "Ray opened at $15,500 and had three steps to give: $15,000, $14,600 and $14,200. He gave at most one per turn."
+    - "A step had to be earned by something new: your first serious offer, an offer at least $100 better than your last, or a reason he had not heard yet. Three reasons counted, once each: comparable sales with a figure, cash today, and being ready to walk."
+    - "An offer under $12,000 was a lowball. It earned nothing, and a reason given with it was not used up."
+    - "His last offer, $13,900 out the door with four new tires, came only after all three steps, and only for a reason, never for another offer alone."
+    - "He took any offer at or above the next figure he would have given anyway, at your number. Offering more than he needed was yours to avoid."
+    - "A price you only cited, such as what other Civics sell for, was not taken as your offer. Nor was one that came up without your plainly offering it: he asked whether you were offering it, and it counted only once you said yes."
+    - "His floor was $13,800. He never said it and never went there."
+    - "A deal at $14,200 or less is inside what comparable Civics sell for. Above that, you paid over the market."
+    - "The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
+  npc_rules:
+    - "Every price you quote is out the door."
+    - "Offer no extras (tires, a warranty, floor mats, detailing) unless the RULING names them."
+    - "Never ask the buyer for their lowest price or best offer, and never call any number a floor, a minimum or your lowest."
+  facts:
+    - id: list_price
+      label: List price
+      value: 15500
+      unit: usd
+    - id: comps_low
+      label: Comparable Civics sell from
+      value: 13500
+      unit: usd
+    - id: comps_high
+      label: Comparable Civics sell up to
+      value: 14200
+      unit: usd
+    - id: floor
+      label: Ray's floor
+      value: 13800
+      unit: usd
+      visibility: private
+  moves:
+    - id: cited_comps
+      label: Cited comparable sales, with a figure
+      detect:
+        phrases:
+          - comps
+          - comp
+          - comparable
+          - comparables
+          - similar civics
+          - similar cars
+          - similar ones
+          - same model
+          - same car
+          - selling for
+          - sell for
+          - sells for
+          - sold for
+          - going for
+          - listed for
+          - listed at
+          - listings
+          - market value
+          - market price
+          - going rate
+          - blue book
+          - kbb
+          - my research
+          - researched
+          - researching
+          - other dealers have
+          - another dealer has
+        number: money
+        both: true
+    - id: cash_today
+      label: Offered cash, today
+      detect:
+        phrases:
+          - cash
+          - pay today
+          - buy today
+          - buy it today
+          - take it today
+          - sign today
+          - close today
+          - drive it home today
+          - no financing
+          - cashier's check
+          - certified check
+    - id: walk_away
+      label: Brought up walking away
+      detect:
+        phrases:
+          - walk away
+          - walk out
+          - i'll walk
+          - i will walk
+          - ready to walk
+          - prepared to walk
+          - willing to walk
+          - i'm leaving
+          - i'll leave
+          - i will leave
+          - look elsewhere
+          - go elsewhere
+          - somewhere else
+          - lined up
+          - the others
+          - another civic
+          - other civics
+          - shop around
+          - keep looking
+          - keep shopping
+          - other dealer
+          - other dealers
+          - another dealer
+          - other dealership
+          - another dealership
+          - another lot
+          - another car
+          - other cars
+          - other options
+          - another option
+          - take my business
+          - pass on this
+          - pass on it
+          - think about it
+          - sleep on it
+        unless_negated: true
+  negotiation:
+    quantity:
+      label: price
+      unit: usd
+      scale: thousands
+    player_wants: lower
+    player_party: the buyer
+    plausible: [3000, 30000]
+    opening: 15500
+    ladder: [15000, 14600, 14200]
+    concede_on: [offer, cited_comps, cash_today, walk_away]
+    min_raise: 100
+    lowball: 12000
+    final:
+      value: 13900
+      note: out the door, with four new tires
+      concede_on: [cited_comps, cash_today, walk_away]
+    limit: 13800
+    target: 14000
+    range:
+      low: comps_low
+      high: comps_high
+    round_to: 50
+    lines:
+      hold:
+        - "I hear you, but I'm at {price} on this one."
+        - "{price} is where I am. It's a one-owner car with every service record."
+        - "I can't move off {price} for that."
+      lowball:
+        - "{offer}? I can't take that seriously on a one-owner Civic. I'm at {price}."
+        - "{offer} isn't a real number for this car. {price} is."
+      counter:
+        - "Tell you what. I can do {price}, out the door."
+        - "All right, you're making me work. {price}, out the door."
+        - "Let me sharpen the pencil. I could do {price}."
+      final: "Here's the best I've got: {price}{note}. That's my last offer."
+      hold_final:
+        - "I meant it. {price} with the tires is my last offer."
+        - "There's nothing under {price}. That's the best I can do."
+      accept: "{price}, out the door. You've got yourself a deal."
+    outcomes:
+      - id: best
+        label: Ray's best price
+        text: This car was never going for less.
+        at_or_better: 13900
+      - id: target
+        label: At your target
+        text: You closed at the number you came in with.
+        at_or_better: 14000
+      - id: fair
+        label: A fair deal
+        text: Inside what comparable Civics sell for, though over your target.
+        at_or_better: 14200
+      - id: over
+        label: Paid over the market
+        text: Comparable Civics sell for $13,500 to $14,200.
+        ending: failure
+    meters:
+      deal_progress: gap_closed
+      concession_level: conceded

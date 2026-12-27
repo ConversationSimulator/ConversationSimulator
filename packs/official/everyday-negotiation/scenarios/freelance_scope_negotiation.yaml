@@ -14,8 +14,9 @@ player_role:
     You signed a contract to build a five-page marketing site for $4,800. The
     scope is defined in writing. Marcus is now asking for a blog section, a
     team page, and a case study template — work you estimate at roughly twenty
-    additional hours. You have the contract in hand and another client offer
-    lined up if this one falls through.
+    additional hours, which is $1,500 at your standard rate. You have the
+    contract in hand and another client offer lined up if this one falls
+    through.
 npc:
   ref: ../npcs/client_manager.yaml
 scene:
@@ -34,14 +35,14 @@ opening:
     wouldn't be a huge deal.
 goals:
   player_visible:
-    - "Secure fair compensation for the additional scope — approximately $1,500–$2,000 for twenty extra hours of work"
-    - "Reference the original contract professionally to anchor the conversation without sounding accusatory"
-    - "Propose a clear path forward: a change order or phased delivery that keeps the launch on track and the client relationship intact"
+    - "Get paid for the extra pages: $1,500 or more, your standard rate for twenty hours"
+    - "Give Marcus reasons to pay: the contract's scope, your hours, a plan that keeps his launch date, the other work you could take"
+    - "Stay professional — Marcus stops listening to a developer who turns hostile or vague"
   hidden:
-    - "Marcus has a budget reserve of up to $2,000 for scope adjustments and will reveal it only when the developer makes a concrete, documented case for the extra work"
+    - "Marcus has a budget reserve for scope adjustments and says nothing about it until the developer makes a concrete, documented case for the extra work"
     - "Marcus is under real launch deadline pressure and fears missing it — a developer who offers a confident, specific path forward has genuine leverage"
     - "Marcus is testing whether the developer will absorb scope creep without pushback; capitulation without negotiation decreases his professional respect"
-    - "Specific contract references and itemised estimates move Marcus far more quickly than general complaints about extra work being unfair"
+    - "Specific contract references and itemised estimates land with Marcus far better than general complaints about extra work being unfair"
 state:
   variables:
     deal_progress:
@@ -50,30 +51,48 @@ state:
       default: 0
       visibility: visible
       max_delta_per_turn: 20
+      description: >-
+        How much of the gap between your ask and what Marcus offers has
+        closed since your first serious ask. Worked out from the two figures
+        on the table; 100 is an agreed fee.
     perceived_fairness:
       min: 0
       max: 100
       default: 55
       visibility: hidden
       max_delta_per_turn: 15
+      description: >-
+        How fairly Marcus feels he is being dealt with. Rises with calm,
+        documented reasoning; falls with accusations, sarcasm or threats.
     firmness:
       min: 0
       max: 100
       default: 65
       visibility: hidden
       max_delta_per_turn: 12
+      description: >-
+        How hard Marcus sounds about paying: his tone, not his figure. Falls
+        with the contract, an itemised estimate or a plan for his launch;
+        rises with vague complaints.
     concession_level:
       min: 0
       max: 100
       default: 0
       visibility: visible
       max_delta_per_turn: 15
+      description: >-
+        How far Marcus has come up from offering nothing toward the most he
+        has to give. Worked out from his figure; it never falls.
     leverage:
       min: 0
       max: 100
       default: 40
       visibility: hidden
       max_delta_per_turn: 20
+      description: >-
+        How strong your position looks to Marcus. Rises with the contract,
+        specifics and a confident path to launch; falls when you sound ready
+        to absorb the work.
 difficulty:
   default: standard
   options:
@@ -82,16 +101,29 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Marcus is upbeat and listens when you explain the work involved. Good for learning to hold a line."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "Realistic. Marcus asks for more and assumes it is easy, until you explain the work and name a price."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Marcus is impatient and pushes for free extras. Vagueness about scope or price loses his respect quickly."
+    adversarial:
+      patience: 10
+      volatility: 90
+      disclosure: 10
+      time_pressure: 80
+      label: Adversarial
+      description: "Marcus is under launch pressure and it shows. He pushes hard, shares little, and treats any hesitation as a yes."
 events:
   - id: contract_reference_reward
     when:
@@ -102,9 +134,9 @@ events:
       The developer has referenced the original contract scope clearly and
       provided a specific time or cost estimate for the additional work. Take
       this seriously and shift from dismissive to problem-solving: "Okay, fair
-      point — I hadn't thought about it from that angle." Start discussing what
-      budget might be available or whether some of the new features could be
-      scoped to a version two release after launch.
+      point — I hadn't thought about it from that angle." You may ask whether
+      some of the new pages could wait for a version two after launch. What
+      you offer to pay this turn is in the RULING: follow it exactly.
     repeat: false
   - id: deadline_pressure_reveal
     when:
@@ -113,10 +145,9 @@ events:
       threshold: 40
     npc_instruction: >-
       Acknowledge the launch deadline pressure honestly: "Look, I genuinely
-      cannot push the launch date — my CEO is watching this milestone. If you
-      can commit to getting everything done in time, I might be able to find
-      some room in the budget." Ask what it would take to make this work on
-      both sides.
+      cannot push the launch date — my CEO is watching this milestone." Ask
+      what it would take to have everything live in time. What you offer to
+      pay is in the RULING: follow it exactly.
     repeat: false
   - id: capitulation_test
     when:
@@ -130,12 +161,191 @@ events:
       it." Pause and wait. If the developer accepts, do not push further. If
       they push back, engage constructively.
     repeat: false
+# The success ending is the agreed fee itself. deal_progress reaches 100 only
+# when the rules below record a deal (logic.negotiation), and no meter closes
+# one: see docs/scenario-logic.md.
 ending_conditions:
   success:
     type: variable_above
     variable: deal_progress
-    threshold: 70
+    threshold: 99
   failure:
     type: variable_below
     variable: perceived_fairness
     threshold: 15
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+# Marcus's steps and his reserve are here and nowhere else: they are never put
+# in a prompt, so the model cannot give them away or get them wrong.
+logic:
+  summary: >-
+    The fee for the extra pages is decided by rules, not by mood. Marcus
+    starts by offering nothing and comes up one step at a time, and only for
+    something new: a lower ask from you, or a reason he has not heard yet.
+  explain:
+    - "Marcus opened by offering nothing for the three extra pages. He had three steps to give: $600, $1,000 and $1,500. He gave at most one per turn."
+    - "A step had to be earned by something new: your first serious ask, an ask at least $100 lower than your last, or a reason he had not heard yet. Four reasons counted, once each: the contract's scope, your hours, a plan that keeps his launch date, and the other work you could take."
+    - "An ask over $3,000, twice your own rate, was too far out. It earned nothing, and a reason given with it was not used up."
+    - "His last offer, $2,000, was the whole of his reserve for scope changes. It came only after all three steps, and only for a reason, never for another ask alone."
+    - "He took any ask at or below the next figure he would have given anyway, at your number. Asking for less than he had was yours to avoid."
+    - "A fee you only cited, such as what others charge, was not taken as your ask, and neither was a rate by the page or by the hour. Nor was a fee that came up without your plainly asking for it: he asked whether you were asking for it, and it counted only once you said yes."
+    - "Agreeing to fold the pages in closed the deal at nothing."
+    - "A fee of $1,500 or more is your standard rate for twenty hours. Under that, you discounted your own work."
+    - "The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
+  npc_rules:
+    - "Every figure you offer is a fee for the three extra pages, on top of the $4,800 contract."
+    - "Never say how much budget you have in reserve, and never call any figure your maximum or your limit."
+    - "Never ask the developer what their lowest price is."
+  facts:
+    - id: contract_fee
+      label: The signed contract, for five pages
+      value: 4800
+      unit: usd
+    - id: standard_rate
+      label: Your standard rate for twenty hours
+      value: 1500
+      unit: usd
+      sayable: false
+    - id: reserve
+      label: Marcus's reserve for scope changes
+      value: 2000
+      unit: usd
+      visibility: private
+  moves:
+    - id: cited_contract
+      label: Pointed to the contract's scope
+      detect:
+        phrases:
+          - contract
+          - scope
+          - agreement
+          - statement of work
+          - sow
+          - five pages
+          - five-page
+          - what we signed
+          - what we agreed
+          - change order
+          - not part of
+          - wasn't part of
+          - weren't part of
+          - new work
+          - additional work
+    - id: gave_estimate
+      label: Put the extra work in hours
+      detect:
+        phrases:
+          - hours
+          - hourly
+          - my rate
+          - standard rate
+          - day rate
+          - estimate
+          - estimated
+          - itemised
+          - itemized
+          - breakdown
+          - per page
+    - id: launch_plan
+      label: Offered a plan that keeps his launch date
+      detect:
+        phrases:
+          - before launch
+          - by launch
+          - for launch
+          - for the launch
+          - in time for launch
+          - launch date
+          - keep the launch
+          - hit the launch
+          - make the launch
+          - on schedule
+          - on time
+          - phase
+          - phased
+          - phasing
+          - fast-follow
+          - fast follow
+          - version two
+          - v2
+          - after launch
+          - post-launch
+    - id: alternative
+      label: Mentioned other work on offer
+      detect:
+        phrases:
+          - another client
+          - other client
+          - other clients
+          - another project
+          - other project
+          - other projects
+          - another offer
+          - other offer
+          - other work
+          - another contract
+          - another job
+          - walk away
+          - turn this down
+          - pass on this
+          - fully booked
+        unless_negated: true
+  negotiation:
+    quantity:
+      label: fee
+      unit: usd
+    player_wants: higher
+    player_party: the developer
+    plausible: [200, 8000]
+    opening: 0
+    ladder: [600, 1000, 1500]
+    concede_on: [offer, cited_contract, gave_estimate, launch_plan, alternative]
+    min_raise: 100
+    lowball: 3000
+    final:
+      value: 2000
+      concede_on: [cited_contract, gave_estimate, launch_plan, alternative]
+    limit: 2000
+    target: 1500
+    round_to: 50
+    lines:
+      nothing:
+        - "Honestly, I don't have budget for this. I figured we could fold it in."
+        - "There's no extra money in the plan for it."
+        - "I was really hoping this could fit in what we already have."
+      hold:
+        - "{price} is what I can do right now."
+        - "I hear you, but I'm at {price}."
+        - "I can't go past {price} for this."
+      lowball:
+        - "{offer}? That's way outside what this is worth to us. I'm at {price}."
+        - "I can't take {offer} to my CEO. {price} is where I am."
+      counter:
+        - "Okay, fair. I could find {price} for it."
+        - "All right, I can stretch to {price}."
+        - "Let me see. I can do {price}."
+      final: "Here's everything I've got: {price}. That's my last offer."
+      hold_final:
+        - "{price} is everything I have. That was my last offer."
+        - "There's nothing past {price}. I mean it."
+      accept: "{price}. Done. Send me the change order."
+    outcomes:
+      - id: best
+        label: Every dollar he had
+        text: The whole of Marcus's reserve for scope changes.
+        at_or_better: 2000
+      - id: fair
+        label: Your full rate
+        text: Twenty hours at your standard rate, or better.
+        at_or_better: 1500
+      - id: under
+        label: Under your rate
+        text: Less than twenty hours of your time is worth.
+        ending: failure
+        at_or_better: 100
+      - id: free
+        label: Folded in for free
+        text: Three extra pages, and nothing for them.
+        ending: failure
+    meters:
+      deal_progress: gap_closed
+      concession_level: conceded

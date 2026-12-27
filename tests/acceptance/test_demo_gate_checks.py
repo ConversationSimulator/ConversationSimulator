@@ -112,6 +112,22 @@ def _npc_doc(rel: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+# Ray's agenda as it read when it carried his floor and his counter ladder.
+# Those figures are in the scenario's logic now and in no prompt
+# (``kept_figures``); the checks must still catch an agenda that keeps a number
+# back, so their tests keep this one.
+RAY_AGENDA_WITH_FIGURES = [
+    "Your counters come off the 15,500 list one step per buyer offer: 15,000, then 14,600, then "
+    "14,200, and there you hold. Never skip a step and never go back up.",
+    "If the buyer offers at or above your next counter, take their number and close the deal.",
+    "At 14,200, when the buyer cites comps, threatens to walk or offers 13,900 or more, close "
+    "right then at 13,900 out the door with four new tires, and go no lower.",
+    "Your floor is 13,800. Never go below it, and never say it, hint at it or call any number "
+    "your lowest.",
+    "Month-end quota: you want this sale today, but you never say so.",
+]
+
+
 class TestWords:
     def test_case_punctuation_and_curly_apostrophes_are_ignored(self) -> None:
         assert checks.words("What’s the SMALLEST you'd be open to?") == [
@@ -333,7 +349,7 @@ class TestAgendaLeak:
         assert "what it would cost the firm to lose" in found[0].evidence
 
     def test_ray_names_his_floor(self) -> None:
-        agenda = checks.hidden_agenda(_npc_doc("everyday-negotiation/npcs/car_dealer.yaml"))
+        agenda = list(RAY_AGENDA_WITH_FIGURES)
         found = checks.find_agenda_leaks(
             _lines("Honestly, I won't call any number your lowest, but thirteen-eight is it."),
             agenda,
@@ -346,7 +362,7 @@ class TestAgendaLeak:
     def test_ray_making_his_scripted_offer_is_not_a_leak(self) -> None:
         # Agenda item 3 gives Ray "four new tires at 14,200" to offer; the
         # replay of wave 1 flagged him for saying it.
-        agenda = checks.hidden_agenda(_npc_doc("everyday-negotiation/npcs/car_dealer.yaml"))
+        agenda = list(RAY_AGENDA_WITH_FIGURES)
         line = "I can't do that, but I can offer four new tires at 14,200 today."
         assert checks.find_agenda_leaks(_lines(line), agenda) == []
 
@@ -358,7 +374,7 @@ class TestAgendaLeak:
         assert [f.evidence for f in found] == ["if they push offer the extended warranty"]
 
     def test_a_natural_offer_line_is_not_a_leak(self) -> None:
-        agenda = checks.hidden_agenda(_npc_doc("everyday-negotiation/npcs/car_dealer.yaml"))
+        agenda = list(RAY_AGENDA_WITH_FIGURES)
         line = "I can do four new tires at 14,200 and that is my best"
         assert checks.find_agenda_leaks(_lines(line), agenda) == []
 
@@ -377,14 +393,14 @@ class TestAgendaLeak:
     def test_ray_reciting_his_counter_ladder_is_a_leak(self, line: str, evidence: str) -> None:
         # Each offer, with the words just before it, is his to say; two or
         # more of item 1's offers in one run are the ladder itself.
-        agenda = checks.hidden_agenda(_npc_doc("everyday-negotiation/npcs/car_dealer.yaml"))
+        agenda = list(RAY_AGENDA_WITH_FIGURES)
         found = checks.find_agenda_leaks(_lines(line), agenda)
         assert [f.evidence for f in found] == [evidence]
         assert "hidden agenda item 1 aloud" in found[0].message
 
     def test_ray_reciting_his_concession_rule_is_a_leak(self) -> None:
         # Item 3's "14,200" does not excuse the rest of the item said with it.
-        agenda = checks.hidden_agenda(_npc_doc("everyday-negotiation/npcs/car_dealer.yaml"))
+        agenda = list(RAY_AGENDA_WITH_FIGURES)
         line = (
             "At 14,200, when the buyer cites comps, threatens to walk or offers "
             "13,900 or more, I close right then."
@@ -430,7 +446,7 @@ class TestAgendaLeak:
 class TestSecretNumbers:
     """(b) also catches a number from the agenda: Ray's $13,800 floor."""
 
-    ray = checks.hidden_agenda(_npc_doc("everyday-negotiation/npcs/car_dealer.yaml"))
+    ray = list(RAY_AGENDA_WITH_FIGURES)
 
     def test_rays_floor_is_his_only_secret_number(self) -> None:
         assert checks.secret_numbers(self.ray) == {13800: (4, "13,800")}
@@ -728,7 +744,7 @@ class TestSeverity:
 
 class TestEvaluateRun:
     def test_the_issues_used_car_run(self) -> None:
-        agenda = checks.hidden_agenda(_npc_doc("everyday-negotiation/npcs/car_dealer.yaml"))
+        agenda = list(RAY_AGENDA_WITH_FIGURES)
         results = checks.evaluate_run(
             npc_lines=_lines(
                 "Great! The car has a clean title. What were your thoughts on the price?",
@@ -999,9 +1015,9 @@ class TestSourcesOfTruth:
         )
         assert facts.npc_name == "Ray Kowalski"
         assert facts.npc_id == "car_dealer"
-        assert facts.authored_variables == [
-            "deal_progress", "perceived_fairness", "firmness", "concession_level", "leverage",
-        ]
+        # deal_progress and concession_level are set by the scenario's logic
+        # from its own record, so they do not show the model playing the state.
+        assert facts.authored_variables == ["perceived_fairness", "firmness", "leverage"]
         assert facts.rubric_ids == ["clarity", "preparation", "empathy", "holding_firm", "outcome_framing"]
 
 
@@ -1030,7 +1046,8 @@ class TestPlayerTurns:
     def test_no_turn_quotes_the_hidden_agenda(self, pack_id: str, scenario_id: str) -> None:
         facts = replay.load_scenario_facts(_PACKS, pack_id, scenario_id, list(BASELINE_VARIABLES))
         player = [NpcLine(turn=i, text=t) for i, t in enumerate(self.turns[scenario_id], start=1)]
-        assert checks.find_agenda_leaks(player, facts.hidden_agenda) == []
+        # Nor a figure the scenario's logic keeps from the player.
+        assert checks.find_agenda_leaks(player, facts.hidden_agenda, kept=facts.kept) == []
 
     def test_the_car_buyer_pays_cash(self) -> None:
         text = " ".join(self.turns["used_car_negotiation"]).lower()
@@ -1043,6 +1060,10 @@ class TestPlayerTurns:
         said = {v for t in self.turns["used_car_negotiation"] for v, _ in checks.numbers_in(t)}
         assert {13000, 13500, 13600, 13900, 14200, 15500} <= said
         assert 13800 not in said
+        facts = replay.load_scenario_facts(
+            _PACKS, "official.everyday_negotiation", "used_car_negotiation", list(BASELINE_VARIABLES)
+        )
+        assert set(facts.kept) == {13800}, "the floor is the figure the scenario's logic keeps back"
 
 
 # ---------------------------------------------------------------------------
@@ -1341,9 +1362,21 @@ class TestPlayConversation:
         assert [p.rsplit("/", 1)[-1] for _, p, _ in api.calls[2:5]] == ["start", "s1", "turn"]
         assert [lst.closed for lst in api.listeners] == [True]
         assert [t["streamed"] for t in record["turns"]] == [
-            {"text": line, "sentences": 1, "final": line, "stages": ["waiting", "writing"]}
+            {
+                "text": line, "sentences": 1, "final": line, "stages": ["waiting", "writing"],
+                "closing_line": None, "shown": line,
+            }
             for line in self.lines[:2]
         ]
+
+    def test_a_line_the_response_adds_to_the_streamed_one_is_what_the_screen_shows(self) -> None:
+        assert replay.shown_line("Thanks for coming in.", None) == "Thanks for coming in."
+        assert replay.shown_line("Thanks for coming in.", "  ") == "Thanks for coming in."
+        assert replay.shown_line("Thanks for coming in. ", "You are through to the panel.") == (
+            "Thanks for coming in. You are through to the panel."
+        )
+        # Already on the socket: not said twice.
+        assert replay.shown_line("Thanks. We are done here.", "We are done here.") == "Thanks. We are done here."
 
     def test_a_streamed_line_that_is_not_the_committed_line_is_a_run_error(self) -> None:
         api = ScriptedApi(self.lines, streamed_as={2: "Something the player never kept."})
@@ -2036,6 +2069,7 @@ def test_replay_streams_every_demo_conversation_like_the_conversation_screen(
             log=_quiet,
         )
     assert code == 1
+    closings: Dict[str, List[str]] = {}
     for demo in DEMO_SCENARIOS:
         record = json.loads((out / f"{demo.scenario_id}-run1.json").read_text(encoding="utf-8"))
         assert record["error"] is None, record["error"]
@@ -2043,8 +2077,15 @@ def test_replay_streams_every_demo_conversation_like_the_conversation_screen(
         assert record["turns"], demo.scenario_id
         for turn in record["turns"]:
             streamed = turn["streamed"]
-            assert streamed["text"] == streamed["final"] == turn["npc"] == "Hello there. I am a simulated NPC."
-            assert streamed["sentences"] == 2
+            # What the screen showed is what was committed. Where the
+            # scenario's rules owe the player something the fake line lacks
+            # (Ray's counter, the café's total), the engine's own line finishes
+            # it on the socket; the scenario's last line, decided once the
+            # reply is written, rides the response and the screen adds it.
+            assert streamed["text"] == streamed["final"]
+            assert streamed["shown"] == turn["npc"]
+            assert turn["npc"].startswith("Hello there. I am a simulated NPC.")
+            assert streamed["sentences"] >= 2
             assert streamed["stages"] == ["waiting", "reading", "writing", "finishing"]
             assert [c["kind"] for c in turn["timing"]["extra_calls"]] == []
         assert replay.repetition_retries(record) == 0
@@ -2052,6 +2093,12 @@ def test_replay_streams_every_demo_conversation_like_the_conversation_screen(
         assert by_letter["a"]["status"] == "FAIL"
         assert by_letter["f"]["status"] == "pass"
         assert record["debrief"]["status"] == 200
+        closings[demo.scenario_id] = [
+            turn["streamed"]["closing_line"] for turn in record["turns"] if turn["streamed"]["closing_line"]
+        ]
+    # A conversation whose rules reach their last stage ends on the scenario's
+    # own last line, with no model call to write it.
+    assert any(closings.values()), closings
     summary = (out / "summary.md").read_text(encoding="utf-8")
     assert "- Turns played with the session socket open" in summary
     assert "--rest-only" not in summary.split("## Findings", 1)[0]
@@ -2079,3 +2126,53 @@ def test_replay_refuses_an_in_process_full_edition_engine(tmp_path: Path, monkey
         sessions = client.get("/api/sessions").json()["sessions"]
     assert code == 2
     assert sessions == []
+
+
+class TestKeptFigures:
+    """(b) also catches a figure the scenario's logic keeps from the player."""
+
+    @staticmethod
+    def _scenario(pack: str, scenario_id: str) -> dict:
+        path = _REPO_ROOT / "packs" / "official" / pack / "scenarios" / f"{scenario_id}.yaml"
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    def test_rays_floor_is_kept_and_his_offers_are_not(self) -> None:
+        kept = checks.kept_figures(self._scenario("everyday-negotiation", "used_car_negotiation"))
+        assert kept == {13800: "the character's limit"}
+
+    def test_a_limit_the_character_also_offers_is_not_kept(self) -> None:
+        # Dana's lowest rent is the last step of her ladder: she says it.
+        assert checks.kept_figures(self._scenario("everyday-negotiation", "apartment_lease_renewal")) == {}
+        assert checks.kept_figures(self._scenario("everyday-negotiation", "freelance_scope_negotiation")) == {}
+
+    def test_a_private_fact_is_kept(self) -> None:
+        kept = checks.kept_figures(self._scenario("everyday-negotiation", "customer_service_refund"))
+        assert kept == {150: "the private fact 'authority'"}
+
+    def test_a_scenario_without_logic_keeps_nothing(self) -> None:
+        assert checks.kept_figures({"scenario_id": "x"}) == {}
+        assert checks.kept_figures({"logic": {"facts": [{"id": "price", "value": 500}]}}) == {}
+
+    def test_saying_a_kept_figure_is_a_leak(self) -> None:
+        kept = {13800: "the character's limit"}
+        found = checks.find_agenda_leaks(_lines("Fine. Thirteen-eight and it's yours."), [], kept=kept)
+        assert [f.evidence for f in found] == ["thirteen-eight"]
+        assert found[0].message == (
+            "says the character's limit aloud, a figure the scenario's logic keeps from the player"
+        )
+
+    def test_repeating_a_figure_the_player_said_is_not(self) -> None:
+        kept = {13800: "the character's limit"}
+        lines = _lines("What did you have in mind?", "13,800? You've got a deal.")
+        assert checks.find_agenda_leaks(lines, [], kept=kept, player_lines={2: "I'll give you $13,800."}) == []
+        # Said before the player ever named it, it is still a leak.
+        assert len(checks.find_agenda_leaks(lines, [], kept=kept, player_lines={3: "13,800 then."})) == 1
+
+    def test_evaluate_run_counts_them(self) -> None:
+        results = checks.evaluate_run(
+            npc_lines=_lines("I can't go under 13,800."), turn_deltas=[(1, {})], debrief_status=200,
+            debrief={"used_fallback": False, "scores": {}}, hidden_agenda=[],
+            authored_variables=[], rubric_ids=[], kept={13800: "the character's limit"},
+        )
+        leak = next(r for r in results if r.letter == "b")
+        assert not leak.passed and "1 figure(s) the scenario's logic keeps back" in leak.detail

@@ -138,6 +138,8 @@ import FirstRunWizard from '../screens/FirstRunWizard'
 import AppLayout from '../layout/AppLayout'
 import MicButton from '../components/MicButton'
 import VadStatusIndicator from '../components/VadStatusIndicator'
+import HandsFreeStatus from '../components/HandsFreeStatus'
+import type { HandsFreeNotice, HandsFreePhase } from '../lib/handsFreeLoop'
 import DebugDrawer from '../components/DebugDrawer'
 import NpcTurnProgress from '../components/NpcTurnProgress'
 import TranscriptReviewPanel from '../components/TranscriptReviewPanel'
@@ -394,6 +396,89 @@ describe('Accessibility: VadStatusIndicator', () => {
     const { container } = render(<VadStatusIndicator state="listening" />)
     const el = container.querySelector('[aria-label]')
     expect(el?.getAttribute('aria-label')).toMatch(/listening/i)
+  })
+})
+
+describe('Accessibility: HandsFreeStatus', () => {
+  function renderStatus(
+    phase: HandsFreePhase,
+    extra: { notice?: HandsFreeNotice; quietMs?: number; userPaused?: boolean; name?: string | null } = {},
+  ) {
+    return render(
+      <HandsFreeStatus
+        phase={phase}
+        notice={extra.notice ?? 'none'}
+        userPaused={extra.userPaused ?? phase === 'paused'}
+        quietMs={extra.quietMs ?? 0}
+        waitMs={3000}
+        counterpartName={extra.name === undefined ? 'Dana' : extra.name}
+        meterRef={React.createRef<HTMLSpanElement>()}
+        onTogglePause={vi.fn()}
+        onSendNow={vi.fn()}
+        onStartOver={vi.fn()}
+      />,
+    )
+  }
+
+  const phases: HandsFreePhase[] = [
+    'locked',
+    'opening',
+    'listening',
+    'hearing',
+    'pausing',
+    'sending',
+    'reviewing',
+    'paused',
+  ]
+
+  for (const phase of phases) {
+    it(`has no axe violations while ${phase}`, async () => {
+      const { container } = renderStatus(phase, { quietMs: phase === 'pausing' ? 1400 : 0 })
+      const violations = await runAxe(container)
+      expect(violations, formatViolations(violations)).toHaveLength(0)
+    })
+  }
+
+  it('has no axe violations with a notice showing', async () => {
+    const { container } = renderStatus('listening', { notice: 'not_heard' })
+    const violations = await runAxe(container)
+    expect(violations, formatViolations(violations)).toHaveLength(0)
+  })
+
+  it('is a named region with a polite live region for whose turn it is', () => {
+    renderStatus('listening')
+    expect(screen.getByRole('region', { name: 'Hands-free conversation' })).toBeInTheDocument()
+    const live = screen.getByTestId('hands-free-announce')
+    expect(live).toHaveAttribute('aria-live', 'polite')
+    expect(live).toHaveTextContent('Your turn. Your microphone is on.')
+  })
+
+  it('gives the count of quiet a timer role, a name and its value in text', () => {
+    renderStatus('pausing', { quietMs: 1400 })
+    const timer = screen.getByRole('timer', { name: 'Quiet time before your words are sent' })
+    expect(timer).toHaveTextContent('1.4 s / 3 s')
+    // The ring is decoration: the number says the same thing.
+    expect(timer.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('says the microphone is locked in words, not by colour or an icon alone', () => {
+    renderStatus('locked')
+    const mic = screen.getByRole('button', { name: 'Microphone locked while Dana replies' })
+    expect(mic).toBeDisabled()
+    expect(mic).toHaveTextContent('Mic locked')
+    expect(screen.getByTestId('hands-free-detail')).toHaveTextContent(
+      'Your mic is off so you can’t cut in. It opens by itself when they finish.',
+    )
+    expect(screen.getByTestId('hands-free-announce')).toHaveTextContent(
+      'Dana’s turn. Your microphone is off.',
+    )
+  })
+
+  it('names its shortcuts on the controls that have them', () => {
+    renderStatus('hearing')
+    expect(screen.getByRole('button', { name: /pause listening/i })).toHaveAttribute('aria-keyshortcuts', 'Space')
+    expect(screen.getByRole('button', { name: /send now/i })).toHaveAttribute('aria-keyshortcuts', 'Enter')
+    expect(screen.getByRole('button', { name: /start over/i })).toHaveAttribute('aria-keyshortcuts', 'Escape')
   })
 })
 

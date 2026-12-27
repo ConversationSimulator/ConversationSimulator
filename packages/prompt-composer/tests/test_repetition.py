@@ -359,8 +359,8 @@ class TestRetryPrompt:
         bundle = _bundle()
         retry = compose_repetition_retry_prompt(bundle, [_OPENING])
         for name in USER_LAYER_ORDER:
-            if name == "SCENARIO_EVENTS":
-                continue  # no event fired on this turn
+            if name in ("SCENARIO_EVENTS", "LOGIC_STATE", "LOGIC_RULING"):
+                continue  # no event fired on this turn, and the scenario has no logic
             assert bundle.layer_map[name], name
             assert bundle.layer_map[name] in retry.user_prompt, name
 

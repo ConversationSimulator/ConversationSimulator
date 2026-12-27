@@ -35,9 +35,9 @@ opening:
     managing people in a physical work environment, in your experience?
 goals:
   player_visible:
-    - "Give concrete, specific answers about real work and real situations — avoid corporate jargon"
-    - "Show Ray you understand and respect the actual demands of the job and the crew"
-    - "Make a credible case that you will show up, follow through, and earn the crew's trust"
+    - "Answer with real situations from real work, in plain words"
+    - "Give Ray proof that you show up and follow through"
+    - "Say why you want this job, at this level, and not the next one up"
   hidden:
     - "Ray is checking whether the candidate genuinely wants this specific job or is treating it as a fallback option"
     - "Ray is listening for reliability signals — punctuality, commitment, low unexplained turnover history"
@@ -50,24 +50,41 @@ state:
       default: 40
       visibility: visible
       max_delta_per_turn: 15
+      description: >-
+        How far Ray believes the candidate would fit his floor. Rises with
+        plain, honest answers and respect for the crew; falls with jargon
+        and talking down. It colours his tone; his decision is made on what
+        the candidate actually gave him.
     work_ethic_score:
       min: 0
       max: 100
       default: 50
       visibility: visible
       max_delta_per_turn: 15
+      description: >-
+        How hard-working the candidate comes across. Rises with examples of
+        doing the physical, unglamorous work; falls with answers about
+        delegating it.
     overqualified_concern:
       min: 0
       max: 5
       default: 0
       visibility: hidden
       max_delta_per_turn: 1
+      description: >-
+        Ray's worry that the candidate sees this job as a stopgap. Add 1
+        when a line treats the job as beneath them or as a step to something
+        else, else 0.
     reliability_signals:
       min: 0
       max: 100
       default: 50
       visibility: hidden
       max_delta_per_turn: 15
+      description: >-
+        How dependable the candidate sounds. Rises with concrete facts about
+        attendance and staying in jobs; falls with vague answers about why
+        they left.
 difficulty:
   default: standard
   options:
@@ -76,16 +93,29 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Ray is plain-spoken but encouraging, and tells you what he is looking for. Good for a first interview."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "Realistic. Ray asks practical questions and expects plain, honest answers about real work."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Ray says little and has no patience for polish. A vague or inflated answer costs you quickly."
+    adversarial:
+      patience: 10
+      volatility: 90
+      disclosure: 10
+      time_pressure: 80
+      label: Adversarial
+      description: "Ray is short on time and hard to impress. No hints, and anything that sounds rehearsed counts against you."
 events:
   - id: overqualified_flag
     when:
@@ -93,12 +123,10 @@ events:
       variable: overqualified_concern
       threshold: 3
     npc_instruction: >-
-      Ray thinks the candidate may be slumming it. He puts down his pen and
-      asks directly: "Look, I'll be honest with you. Your background is a bit
-      more than what we normally see for this position. Nothing wrong with that,
-      but I need to know — why this job, why now? Because if you're gone in
-      three months when something better comes along, that doesn't help me or
-      the crew."
+      Ray suspects the candidate sees this job as a stopgap. He puts down his
+      pen, and he is cooler and more guarded: someone who is gone in three
+      months does not help him or the crew, and he says so in a clause.
+      Which question he asks is in the RULING.
     repeat: false
   - id: reliability_probe
     when:
@@ -106,9 +134,9 @@ events:
       variable: reliability_signals
       threshold: 40
     npc_instruction: >-
-      Ray has picked up on some inconsistency in the candidate's work history.
-      He asks plainly: "I notice you've moved around a bit. Help me understand
-      that — what keeps you in a job, and what makes you leave?"
+      Ray has picked up on some inconsistency in what the candidate says about
+      their work history. He is skeptical, and says in a clause that he
+      noticed. Which question he asks is in the RULING.
     repeat: true
   - id: crew_fit_test
     when:
@@ -116,11 +144,14 @@ events:
       variable: trust
       threshold: 60
     npc_instruction: >-
-      Ray is starting to believe the candidate might be a fit. He decides to
-      test how they would handle the real stuff: "All right. Say it's your
-      second week on the floor. Two of your crew members are constantly at each
-      other — nothing physical, but it's affecting morale. What do you do?"
+      Ray is starting to believe the candidate might be a fit. He is a little
+      more open, and talks to them more like someone already on the crew.
+      Which question he asks is in the RULING.
     repeat: false
+# How it ends. The interview runs its stages (logic.stages below) and Ray
+# decides on what the candidate gave him (logic.success_requires): the
+# success condition here never fires on the meter. The failure condition
+# still does: enough worry that the job is a stopgap ends the interview early.
 ending_conditions:
   success:
     type: variable_above
@@ -130,4 +161,110 @@ ending_conditions:
     type: variable_above
     variable: overqualified_concern
     threshold: 4
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Ray asks five things in a fixed order: managing people on the floor,
+    showing up, why this job, a crew problem, and your questions. He decides
+    on what you actually gave him, not on how the talk felt.
+  explain:
+    - "Ray asked the same five things in the same order: the hardest part of managing people on a floor (with one follow-up), showing up, why this job, two crew members at each other, and your questions for him."
+    - "His decision was a checklist. Two answers that were one real situation from your own work, with what you did. One concrete fact that you show up: attendance, years in a job, a shift you covered. And one concrete reason for wanting this job at this level."
+    - "Management theory, and how you 'would' handle things in general, counted for nothing."
+    - "With everything ticked, he put your name forward. With anything missing, he did not, and his last line said what."
+    - "Trust and Work ethic are how you came across. They set his tone. Enough worry that you saw the job as a stopgap ended the interview early; nothing else about them decided the outcome."
+  npc_rules:
+    - "Ask one question at a time, and only the question the RULING gives you."
+    - "Never promise the job and never discuss pay. At the end you may say only whether you are putting the candidate's name forward."
+  moves:
+    - id: gave_real_example
+      label: Gave a real situation from the job
+      description: >-
+        The candidate's latest answer describes one real situation from
+        their own work, in plain words, with what they themselves did. A
+        principle, a management theory, or what they "would" do in general
+        does not count.
+      detect:
+        model: true
+    - id: showed_reliability
+      label: Gave proof of showing up
+      description: >-
+        The candidate's latest answer gives a concrete fact about their
+        reliability: an attendance record, years in one job, a shift they
+        covered, or a time they came in when it was hard. "I'm very
+        reliable" with nothing behind it does not count.
+      detect:
+        model: true
+    - id: wants_this_job
+      label: Said why this job
+      description: >-
+        The candidate's latest answer gives a concrete reason for wanting
+        this job at this level: the work itself, the shift, the crew, or
+        staying put. Calling it a step toward something else does not count.
+      detect:
+        model: true
+  stages:
+    - id: people
+      label: Managing people on the floor
+      instruction: >-
+        Ask what the hardest part of managing people in a physical work
+        environment is, in the candidate's experience.
+      follow_up: >-
+        Stay on that. Ask for one real time it happened to them: what the
+        situation was and what they did. If the answer was theory, say so
+        plainly and ask for a real one.
+      advance_on: [any_reply]
+      after_replies: 2
+    - id: showing_up
+      label: Showing up
+      instruction: >-
+        React to the last answer in a clause. Then ask about reliability:
+        a time when getting to work or finishing the shift was hard, and
+        what they did.
+      advance_on: [any_reply]
+    - id: why_this_job
+      label: Why this job
+      instruction: >-
+        Say honestly that people sometimes take this job on the way to
+        something else, and that it does not help you or the crew. Ask why
+        this job, and why now.
+      advance_on: [any_reply]
+    - id: crew_problem
+      label: A crew problem
+      instruction: >-
+        Give them a real one. It is their second week on the floor, and two
+        of their crew are constantly at each other: nothing physical, but
+        it is hurting morale. Ask what they do.
+      advance_on: [any_reply]
+    - id: questions
+      label: Questions for Ray
+      instruction: >-
+        React to the last answer in a clause. Then ask whether the candidate
+        has any questions for you about the floor, the crew or the shift.
+      follow_up: >-
+        Answer what the candidate asked, plainly, from what you know of the
+        floor. If they asked nothing, say that is fine. Then ask whether
+        there is anything else they want you to know before you wrap up.
+      advance_on: [any_reply]
+      after_replies: 2
+      ends: success
+  show_stages: true
+  success_requires:
+    - move: gave_real_example
+      at_least: 2
+    - showed_reliability
+    - wants_this_job
+  endings:
+    success:
+      label: Name put forward
+      text: Ray is putting your name forward for the lead spot.
+      line:
+        - "All right. I like what I heard. I'm putting your name forward for the lead spot, and HR will call you this week. Thanks for coming in."
+        - "Good. That's what I needed. I'll put your name forward, and you'll hear from HR this week."
+    failure:
+      label: Not the right fit
+      text: Ray closed the interview without putting your name forward.
+      line:
+        - "I appreciate you coming in, and I'll tell you straight: I'm not putting your name forward for the lead spot. HR will follow up with you."
+        - "Thanks for your time. I don't see the fit for this one, and I'd rather say so now. HR will be in touch."
 replay_seed: 17

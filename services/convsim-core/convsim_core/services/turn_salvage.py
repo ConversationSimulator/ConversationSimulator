@@ -29,6 +29,7 @@ from convsim_prompt.turn_output import (
     _enforce_safety_consistency,
     _extract_json,
     _validate,
+    read_player_moves,
 )
 
 logger = logging.getLogger(__name__)
@@ -140,10 +141,15 @@ def salvage_turn_output(
     what the model wrote — used when a later sentence of the line failed the
     output check, where the model's state changes described a line the player
     did not get.
+
+    ``player_moves`` is kept either way. It is the model's reading of the
+    player's line, written before the reply's bookkeeping, and it is as true
+    of that line whether or not the reply that followed was cut short.
     """
     data, whole = _complete_dict(raw_text, structured)
     kept: List[str] = []
     defaulted: Dict[str, str] = {}
+    player_moves = read_player_moves(data.get("player_moves")) if data is not None else []
 
     if whole and not force_defaults and data is not None:
         try:
@@ -238,6 +244,9 @@ def salvage_turn_output(
         rubric_observations=observations,
         safety=safety,
         session_control=control,
+        player_moves=player_moves,
     )
+    if player_moves:
+        kept.append("player_moves")
     _enforce_safety_consistency(output)
     return SalvageResult(output=output, salvaged=True, kept_fields=kept, defaulted=defaulted)

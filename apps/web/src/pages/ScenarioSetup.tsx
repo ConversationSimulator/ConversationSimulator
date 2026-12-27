@@ -45,6 +45,9 @@ import { voiceInstallCardVisible } from '../lib/voiceInstall';
 import { useVoiceInstall } from '../hooks/useVoiceInstall';
 import { readPrivacyPref, PRIVACY_KEYS } from '../privacyPrefs';
 import { languageLabel } from '../lib/languageLabel';
+import { getHandsFreeWaitMs } from '../lib/voicePrefs';
+import { RulesBrief } from '../components/ScenarioRules';
+import { asLogicView } from '../lib/logicView';
 import './ScenarioSetup.css';
 
 const DIFFICULTY_LABELS: Record<ScenarioDifficulty, string> = {
@@ -54,11 +57,15 @@ const DIFFICULTY_LABELS: Record<ScenarioDifficulty, string> = {
   adversarial: 'Adversarial',
 };
 
+// What a level is called and does when a pack describes none of its own. Every
+// scenario that ships describes its levels by its character's name; these are
+// for a pack that does not, in the player's words ("the character", never
+// "the NPC").
 const DIFFICULTY_DESCRIPTIONS: Record<ScenarioDifficulty, string> = {
-  warm:        'The NPC is patient and forthcoming — ideal for first attempts or building confidence.',
-  standard:    'Balanced challenge with realistic NPC behaviour — the author\'s recommended starting point.',
-  hard:        'The NPC is terse, reactive, and discloses little; expect rapid state swings.',
-  adversarial: 'Maximum challenge: very low patience, high state volatility, almost no disclosure, strong time pressure.',
+  warm:        'The character is patient and forthcoming. Good for a first attempt or building confidence.',
+  standard:    'Balanced challenge with realistic behaviour: the author\'s recommended starting point.',
+  hard:        'The character is terse, reactive, and discloses little. Expect the mood to swing quickly.',
+  adversarial: 'Maximum challenge: very little patience, sharp swings, almost nothing volunteered, and the clock is tight.',
 };
 
 /**
@@ -239,7 +246,10 @@ export function ScenarioSetupPage({ scenarioId, onSessionCreated, onBack, onInst
             !castVoiceId && prev.voice_id && voiceList.some((v) => v.voice_id === prev.voice_id)
               ? prev.voice_id
               : defaultVoiceId,
-          input_mode: rt.stt_ready ? 'push-to-talk' : 'text-only',
+          // With speech-to-text ready the conversation is hands-free: the
+          // player talks and listens and touches nothing. Push-to-talk and
+          // typing stay one click away below.
+          input_mode: rt.stt_ready ? 'hands-free' : 'text-only',
           // On by default wherever the scenario permits them (issue #501 §3).
           // Every other field here is derived from the scenario; this one sat
           // at a hardcoded `false`, so a player on default settings started the
@@ -302,13 +312,15 @@ export function ScenarioSetupPage({ scenarioId, onSessionCreated, onBack, onInst
     setForm((prev) => ({
       ...prev,
       input_mode:
-        gainedInput && prev.input_mode === 'text-only' ? 'push-to-talk' : prev.input_mode,
+        gainedInput && prev.input_mode === 'text-only' ? 'hands-free' : prev.input_mode,
       tts_enabled: gainedOutput && voiceSupported ? true : prev.tts_enabled,
     }));
   };
   const voice = useVoiceInstall(() => void refreshVoiceReadiness());
   const voiceInstallable = voice.status?.supported === true;
   const voiceCardVisible = voiceInstallCardVisible(voice);
+  // The wait the player chose in Settings → Voice, said in the option's own words.
+  const handsFreeWaitSeconds = getHandsFreeWaitMs() / 1000;
 
   // A greyed-out voice option was clicked: bring the installer into view, put
   // focus on its button, and light it up for a moment so the eye follows.
@@ -434,6 +446,12 @@ export function ScenarioSetupPage({ scenarioId, onSessionCreated, onBack, onInst
     .filter((goal) => goal !== '');
   const roleBrief = scenario.player_role?.brief?.trim() ?? '';
   const objectiveStandIn = objectives.length === 0 ? roleBrief : '';
+  // How the conversation is decided, as far as the player may know before it
+  // starts: the scenario's rules in a sentence, the facts both sides argue
+  // from, the figure the other side opens at, and what counts. The objective
+  // says what to aim for; this says what the aim is measured against. Null
+  // for a scenario that declares no rules.
+  const rulesView = asLogicView(scenario.logic);
   const hasObjective = objectives.length > 0 || objectiveStandIn !== '';
 
   // The launch bar's two readouts: what is about to start, and whether it can.
@@ -483,6 +501,7 @@ export function ScenarioSetupPage({ scenarioId, onSessionCreated, onBack, onInst
             <p className="brief-pack">{scenario.pack_name}</p>
             <h1 className="brief-title">{scenario.title}</h1>
             <p className="brief-summary">{scenario.summary}</p>
+            {rulesView && <RulesBrief view={rulesView} counterpartName={scenario.npc_name} />}
           </div>
 
           {hasObjective && (
@@ -717,11 +736,21 @@ export function ScenarioSetupPage({ scenarioId, onSessionCreated, onBack, onInst
                   <div className="brief-options" role="radiogroup" aria-label="Input mode">
                     {(
                       [
-                        ['text-only', 'Text only', true],
-                        ['push-to-talk', 'Push-to-talk voice', runtime.stt_ready],
-                        ['hands-free', 'Hands-free voice (VAD)', runtime.stt_ready],
-                      ] as [InputMode, string, boolean][]
-                    ).map(([value, label, available]) => {
+                        ['text-only', 'Text only', 'Type your replies.', true],
+                        [
+                          'hands-free',
+                          'Hands-free voice',
+                          `Just talk. Your mic opens when it is your turn, and your words are sent once you have been quiet for ${handsFreeWaitSeconds} seconds.`,
+                          runtime.stt_ready,
+                        ],
+                        [
+                          'push-to-talk',
+                          'Push-to-talk voice',
+                          'Hold the mic button or Space while you speak.',
+                          runtime.stt_ready,
+                        ],
+                      ] as [InputMode, string, string, boolean][]
+                    ).map(([value, label, description, available]) => {
                       const selected = form.input_mode === value;
                       // A mode that only needs installing gets a way to do it
                       // on its own row, so the click that used to do nothing
@@ -746,12 +775,16 @@ export function ScenarioSetupPage({ scenarioId, onSessionCreated, onBack, onInst
                             <span className="brief-option-text">
                               <span className="brief-option-name">
                                 {label}
+                                {available && value === 'hands-free' && (
+                                  <span className="brief-option-badge">recommended</span>
+                                )}
                                 {!available && value !== 'text-only' && (
                                   <span className="brief-option-note">
                                     {voiceInstallable ? 'Not installed' : 'STT not loaded'}
                                   </span>
                                 )}
                               </span>
+                              <span className="brief-option-desc">{description}</span>
                             </span>
                           </label>
                           {offerInstall && (

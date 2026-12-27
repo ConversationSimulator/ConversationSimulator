@@ -2,7 +2,7 @@
 title: "Pack localization"
 description: "How Conversation Simulator separates UI locale from pack content locale, and how to declare, filter, and author localized packs."
 sidebar:
-  order: 5
+  order: 6
 ---
 
 ## Overview

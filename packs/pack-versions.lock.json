@@ -1,0 +1,32 @@
+{
+  "packs": {
+    "official.dating_confidence_boundaries": {
+      "version": "0.2.0",
+      "fingerprint": "97350d1dbcd546277c1a3d89caa2ba191e2fd90663c9607edf573c3bb9805097"
+    },
+    "official.difficult_conversations": {
+      "version": "0.2.0",
+      "fingerprint": "a47b4fd9c7aa938eb12165bfe53ae278dfdc06b944939158f31f5575a4e0e331"
+    },
+    "official.everyday_negotiation": {
+      "version": "0.2.0",
+      "fingerprint": "73a150b144110a8da32d54e68e1f5695f0fd3fe03b2c4e3158093ed2edf118a6"
+    },
+    "official.job_interview_basic": {
+      "version": "0.3.0",
+      "fingerprint": "b8f9864ceba15b8aab635c855f8c8b88dfd42db6ee54204715a54f34182d73aa"
+    },
+    "official.language_cafe": {
+      "version": "0.2.0",
+      "fingerprint": "57088e2de49bdb4f350cfd70d57f96f20e42ab38e445cf5be1ac0f9208a4ccc4"
+    },
+    "sample.hello_conversation": {
+      "version": "0.2.0",
+      "fingerprint": "078a1382ed894c4f7312252f4b74a7264fe9ab83822631335e92607b1f96d3f7"
+    },
+    "tutorial.first_words": {
+      "version": "1.0.0",
+      "fingerprint": "b916a5cb156bb36a2a770974442d6b7e703fb939f1b57fa41e6cd5d6638412cb"
+    }
+  }
+}

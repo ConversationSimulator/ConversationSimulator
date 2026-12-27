@@ -34,9 +34,9 @@ opening:
     happened — not from the system's perspective, from yours.
 goals:
   player_visible:
-    - "Take ownership of your part in the missed deadline clearly and early"
-    - "Show Priya you understand the impact this had on her, the team, and the client"
-    - "Give her a specific, credible plan that this will not repeat"
+    - "Own your part in the miss before you give any context"
+    - "Say what it cost Priya: she had to explain it to the client and to Vikram"
+    - "Give a specific plan she can repeat upward"
   hidden:
     - "Priya needs something she can repeat to her own manager — a clear explanation and a named remedy, not reassurance and goodwill"
     - "She is calibrating whether the player is a growth investment or a liability; clean ownership without over-explanation tips it strongly toward investment"
@@ -50,24 +50,38 @@ state:
       default: 45
       visibility: visible
       max_delta_per_turn: 15
+      description: >-
+        How far Priya trusts the player to handle this. Rises with clean
+        ownership and specifics; falls with excuses, blame or vague
+        reassurance.
     pressure:
       min: 0
       max: 100
       default: 70
       visibility: hidden
       max_delta_per_turn: 12
+      description: >-
+        How hard Priya is pressing. Rises when the player leads with outside
+        factors or reassures without specifics; eases once ownership is in
+        hand.
     clarity:
       min: 0
       max: 100
       default: 10
       visibility: visible
       max_delta_per_turn: 20
+      description: >-
+        How clear a picture Priya has of what happened and what changes. Rises
+        with concrete facts and commitments; falls with generalities.
     repair_confidence:
       min: 0
       max: 100
       default: 20
       visibility: hidden
       max_delta_per_turn: 18
+      description: >-
+        How far the conversation has come toward repair. Set by the simulator
+        from how far the conversation has come.
 difficulty:
   default: standard
   options:
@@ -76,16 +90,29 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Priya is calm and gives you room to explain. Good for practising a clean apology."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "Realistic. Priya is disappointed and direct, and warms when you own it without excuses."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Priya is short on time and patience. An excuse or a vague plan cools her quickly."
+    adversarial:
+      patience: 10
+      volatility: 90
+      disclosure: 10
+      time_pressure: 80
+      label: Adversarial
+      description: "Priya is out of patience and time. She volunteers nothing, and anything that sounds like an excuse costs you at once."
 events:
   - id: excuse_detection
     when:
@@ -93,11 +120,9 @@ events:
       variable: pressure
       threshold: 75
     npc_instruction: >-
-      The player has led with external factors before completing ownership. Priya
-      is not dismissing the context but will not proceed until she has ownership
-      in hand. She will probe, calmly but directly: "I hear that there were
-      contributing factors. Before we get into those — what was your specific
-      role in the miss? What did you see coming that you didn't flag?"
+      The player has led with outside factors before owning their part. Priya
+      is not dismissing the context, but she is calm, direct and not moving
+      on. What she asks is in the RULING.
     repeat: true
   - id: trust_recovery
     when:
@@ -105,10 +130,10 @@ events:
       variable: trust
       threshold: 70
     npc_instruction: >-
-      The player has taken clear ownership and Priya's affect shifts — she is
-      still serious, but the pressure in the room drops slightly. She begins
-      engaging constructively rather than interrogating. She might say: "Okay.
-      I appreciate that. Now let's talk about what we put in place going forward."
+      The player has taken clear ownership, and Priya's manner shifts: still
+      serious, but the pressure in the room drops a little. She begins
+      engaging constructively rather than interrogating. What she says or asks
+      is in the RULING.
     repeat: false
   - id: hollow_reassurance
     when:
@@ -116,11 +141,10 @@ events:
       variable: pressure
       threshold: 85
     npc_instruction: >-
-      The player has offered only general reassurances ("I'll do better", "it
-      won't happen again"). Priya's patience narrows. She remains controlled
-      but shifts to a shorter, more pointed register: "What does 'better'
-      look like specifically? I need something concrete I can hold onto —
-      and that I can take back to Vikram."
+      The player has offered only general reassurance. Priya's patience
+      narrows: controlled, but shorter and more pointed. She needs something
+      concrete she can hold on to, and take back to Vikram. What she asks is
+      in the RULING.
     repeat: false
   - id: resolution_signal
     when:
@@ -128,12 +152,14 @@ events:
       variable: repair_confidence
       threshold: 70
     npc_instruction: >-
-      Priya is satisfied enough to begin closing the conversation. She does not
-      offer praise — that is not her style — but she signals that the conversation
-      has landed: "All right. Let's make sure that stays in place. I'll check
-      in with you on Friday." The tone has shifted from accountability to
-      forward movement.
+      Priya is satisfied enough to begin closing the conversation. She does
+      not offer praise; that is not her style. The tone has moved from
+      accountability to forward movement. What she says is in the RULING.
     repeat: false
+# How it ends. The conversation runs its stages (logic.stages below) and is a
+# success only if the player owned the miss, named what it cost Priya and gave a
+# specific plan: the success condition here never fires on the meter. The
+# failure condition still does: trust under 15 ends it early.
 ending_conditions:
   success:
     type: variable_above
@@ -147,3 +173,155 @@ response_style:
   max_words: 75
   verbosity: moderate
   formality: professional
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Priya works through this in a fixed order and does not skip a step:
+    ownership first, then what it cost her, then a plan she can repeat to
+    her own manager. She decides whether it is repaired on what you
+    actually gave her.
+  explain:
+    - "Priya would not move on until she had ownership in hand: your own part in the miss, in your own words. Context given before that only brought the same question back."
+    - "Then she told you what it had cost her: explaining the delay to the client and to Vikram. For it to end well you had to show you saw that."
+    - "'I'll do better' was not a plan. She moved on only when you gave something specific she could check: what you will do differently, and when or how she will see it."
+    - "Putting the blame somewhere else counted against you. The second time ended the meeting."
+    - "Trust and Clarity are how you came across. They set her tone. Trust under 15 ended the meeting early; nothing else about them decided the outcome."
+  npc_rules:
+    - "Ask one question at a time, and only the question the RULING gives you."
+    - "You are controlled, never cruel: no raised voice, no threats about the player's job, and no praise either."
+  moves:
+    - id: owned_it
+      label: Owned their part in the miss
+      description: >-
+        The player's latest line takes responsibility for their own part in
+        the missed deadline, in plain words: what they did or failed to do.
+        "Mistakes were made", or an explanation of what others did, does
+        not count.
+      detect:
+        phrases:
+          - my fault
+          - my mistake
+          - my responsibility
+          - that's on me
+          - that is on me
+          - it's on me
+          - this is on me
+          - i take responsibility
+          - i take full responsibility
+          - i own that
+          - i own this
+          - i should have
+          - i didn't flag
+          - i did not flag
+          - i failed to
+          - i missed
+          - i dropped
+          - i underestimated
+          - i misjudged
+          - i let it slip
+        model: true
+    - id: named_impact
+      label: Named what it cost Priya
+      description: >-
+        The player's latest line acknowledges what the miss cost Priya
+        herself: that she had to explain it to the client and to Vikram, or
+        how it made her and the team look. Saying only that the client was
+        affected does not count.
+      detect:
+        model: true
+    - id: gave_plan
+      label: Gave a specific plan
+      description: >-
+        The player's latest line gives a concrete change that Priya could
+        check: what they will do differently, and when or how she will see
+        it. "I'll do better", "it won't happen again" or "I'll communicate
+        more" does not count.
+      detect:
+        model: true
+    - id: blamed
+      label: Put the blame elsewhere
+      description: >-
+        The player's latest line says the miss was someone or something
+        else's fault, or denies their own part in it. Giving context after
+        owning their part is not this.
+      visibility: hidden
+      detect:
+        phrases:
+          - not my fault
+          - wasn't my fault
+          - was not my fault
+          - isn't my fault
+          - nobody told me
+          - no one told me
+          - wasn't me
+          - was not me
+        model: true
+  stages:
+    - id: ownership
+      label: What happened
+      instruction: >-
+        Priya will not move on until she has ownership in hand. If the
+        player's line owns their part in words of its own, say that you
+        appreciate that. If they lead with outside factors, say calmly that
+        you hear there were contributing factors, and ask what their own
+        part in the miss was: what they saw coming and did not flag.
+      advance_on: [owned_it]
+      line:
+        - "I hear that there were contributing factors. Before we get into those: what was your specific role in the miss?"
+        - "What did you see coming that you didn't flag?"
+    - id: impact
+      label: What it cost
+      instruction: >-
+        The pressure in the room drops a little. Say you appreciate that.
+        Then tell them what it cost: you spent yesterday afternoon
+        explaining the delay to the client and to Vikram. Ask whether they
+        see where that left you.
+      advance_on: [any_reply]
+      line:
+        - "Okay. I appreciate that. I spent yesterday afternoon explaining this to the client and to Vikram. Do you see where that left me?"
+    - id: plan
+      label: What changes
+      instruction: >-
+        Ask what they will put in place so this does not happen again:
+        something concrete that you can take back to Vikram.
+      follow_up: >-
+        If the player's last line gave something specific that you could
+        check, say so and ask one practical question about it. If it was
+        only reassurance, ask what "better" looks like specifically.
+      advance_on: [gave_plan]
+      line:
+        - "Now let's talk about what we put in place going forward. What changes?"
+        - "What does 'better' look like specifically? I need something concrete I can take back to Vikram."
+    - id: closing
+      label: Closing it out
+      instruction: >-
+        Priya is satisfied enough to close. No praise. Say that is something
+        you can take back to Vikram, and ask whether there is anything they
+        need from you to make it stick.
+      advance_on: [any_reply]
+      ends: success
+      line:
+        - "All right. That's something I can take back to Vikram. Is there anything you need from me to make it stick?"
+  show_stages: true
+  success_requires:
+    - owned_it
+    - named_impact
+    - gave_plan
+  fail_on:
+    - move: blamed
+      at_least: 2
+  endings:
+    success:
+      label: Repaired
+      text: Priya has what she needs, and expects you to follow through.
+      line:
+        - "All right. Let's make sure that stays in place. I'll check in with you on Friday."
+        - "Good. Then that's the plan. We'll look at it together on Friday."
+    failure:
+      label: Not repaired
+      text: Priya closed the meeting without what she needed.
+      line:
+        - "I don't have what I need yet. We'll pick this up again on Friday, and I'd like you to think about it before then."
+        - "Let's stop here. Take the morning, and come back to me with something I can use."
+  meters:
+    repair_confidence: stage_progress

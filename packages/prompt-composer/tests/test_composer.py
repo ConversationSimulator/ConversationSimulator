@@ -203,10 +203,10 @@ class TestLayerOrdering:
             assert f"LAYER:{name}" in bundle.system_prompt, f"Missing layer: {name}"
 
     def test_only_the_optional_layers_can_be_missing(self):
-        """A scenario with no rubric and no state of its own (the hardcoded
-        catalog) has no RUBRIC or STATE_VARIABLES layer; every other system
-        layer is always there."""
-        assert OPTIONAL_SYSTEM_LAYERS == {"RUBRIC", "STATE_VARIABLES"}
+        """A scenario with no rubric, no state of its own and no logic (the
+        hardcoded catalog) has no RUBRIC, STATE_VARIABLES or SCENARIO_LOGIC
+        layer; every other system layer is always there."""
+        assert OPTIONAL_SYSTEM_LAYERS == {"RUBRIC", "STATE_VARIABLES", "SCENARIO_LOGIC"}
         bundle = compose_turn_prompt(make_interview_input())
         for name in SYSTEM_LAYER_ORDER:
             if name in OPTIONAL_SYSTEM_LAYERS:

@@ -100,9 +100,9 @@ static_assertions:
     path: events[id=breakthrough].repeat
     check: "equals false"
 
-  - description: rapport_warning fires when rapport falls below 25
+  - description: rapport_warning fires when rapport falls below 27, a full turn before the failure at 15
     path: events[id=rapport_warning].when
-    check: "type=variable_below AND variable=rapport AND threshold=25"
+    check: "type=variable_below AND variable=rapport AND threshold=27"
 
   - description: rapport_warning fires only once
     path: events[id=rapport_warning].repeat

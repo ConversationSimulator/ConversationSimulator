@@ -26,7 +26,7 @@ Each path exercises all API-testable stages of the voice flow:
 | `barge_in` | Turn submitted with `barged_in=True` still gets NPC response; `interruption_count` in debrief metrics increments |
 | Text fallback | TTS-disabled sessions still deliver NPC content with no stale audio |
 
-> **Mic capture** and **VAD** are hardware and browser concerns. They cannot be exercised at the HTTP API level. Test them manually using a real microphone and the web UI.
+> **Mic capture** and **hands-free turn-taking** are hardware and browser concerns. They cannot be exercised at the HTTP API level. Test them manually using a real microphone and the web UI: see the [hands-free test script](#hands-free-test-script).
 
 ## CI mode (mocked, no binaries)
 
@@ -137,16 +137,41 @@ successfully.
 The barge-in feature (issue #308) is validated at the API level via
 `TestBargeIn` in `test_voice_smoke.py`.  To run it manually with the web UI:
 
-1. Start a session with TTS enabled and hands-free or push-to-talk mode.
-2. After the NPC begins speaking (TTS audio is playing), press Space or tap
-   the mic button to start recording.
+1. Start a session with TTS enabled and push-to-talk mode.
+2. After the NPC begins speaking (TTS audio is playing), hold Space or the
+   mic button to start recording.
 3. Verify that NPC audio fades out within 200 ms.
-4. Submit the turn and check the debrief: `interruption_count` should be
-   incremented by one.
-5. Repeat with push-to-talk — barge-in applies to both input modes.
+4. Let go to send the turn and check the debrief: `interruption_count`
+   should be incremented by one.
 
 For barge-in to work, the `Barge-in` toggle in **Voice settings** must be on
 (default) and TTS must be enabled.
+
+Barge-in applies to push-to-talk only. In hands-free the microphone is off
+until the NPC has finished speaking, so there is nothing to cut in with; the
+script below checks that.
+
+## Hands-free test script
+
+Hands-free turn-taking runs in the web view and needs a real microphone, so
+it is checked by hand. Run it in the full app and in the demo.
+
+1. Start a session with TTS enabled and **Hands-free voice**, which the brief
+   selects once speech-to-text is ready.
+2. While the NPC's opening line plays, the status area in the reply box names
+   whose turn it is and the microphone button reads **Mic locked**. Talk over
+   the line and press Space: the audio keeps playing and nothing is sent.
+3. When the line ends the status changes to *Your turn* by itself. Say a
+   sentence and stop: a timer appears and counts up to the wait (3 seconds
+   unless another was chosen).
+4. Speak again before it gets there: the timer clears and nothing is sent.
+   The next pause is counted from nothing.
+5. Stay quiet for the whole wait: your words appear in the transcript with
+   nothing pressed, and the microphone is locked until the reply has been
+   written and spoken. Then it is *Your turn* again.
+6. Check the debrief: `interruption_count` is not raised by hands-free turns.
+7. Repeat with TTS off: the microphone opens once the reply's words are
+   complete.
 
 ## Backchannel test script
 
@@ -174,5 +199,6 @@ alongside regular TTS audio.
 - [ ] `python -m pytest tests/test_timing.py -v` passes
 - [ ] Manual real-runtime test with `whisper_cpp` + `kokoro` workers (local only)
 - [ ] Manual test with microphone input via web UI on push-to-talk mode
-- [ ] Manual barge-in test: speak during NPC TTS → audio fades within 200 ms
+- [ ] Manual hands-free test: the wait is visible and starts over on speech; the microphone is locked while the NPC thinks and speaks
+- [ ] Manual barge-in test (push-to-talk): speak during NPC TTS → audio fades within 200 ms
 - [ ] Manual backchannel test (enable in Voice settings first)

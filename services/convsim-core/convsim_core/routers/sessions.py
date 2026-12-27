@@ -71,11 +71,13 @@ from convsim_core.services.turn_timing import (
     persist_turn_timing,
     update_turn_timing_voice,
 )
+from convsim_core.scenario_logic import public_view, report as logic_report
 from convsim_core.services.turn_pipeline import (
     MAX_TURN_CONTENT_CHARS,
     TurnInputError,
     prewarm_next_turn,
     process_turn,
+    session_logic_state,
 )
 
 logger = logging.getLogger(__name__)
@@ -250,6 +252,11 @@ class SessionResponse(BaseModel):
     #: meters. None means "not reported", which the UI treats as "wait for the
     #: next turn" rather than "no meters".
     visible_state: Optional[Dict[str, int]] = None
+    #: Where the scenario's logic stands, as the player may see it: the two
+    #: figures on the table, the objectives met, the outcome once decided
+    #: (``scenario_logic.public_view``). Filled in with ``visible_state``;
+    #: None for a scenario that declares no logic.
+    logic: Optional[Dict[str, Any]] = None
 
 
 class SessionListResponse(BaseModel):
@@ -398,6 +405,12 @@ class DebriefResponse(BaseModel):
     dimension_names: Dict[str, str] = {}
     # Rubric dimension id -> the band the debrief placed it in.
     dimension_bands: Dict[str, str] = {}
+    # How the conversation was decided (``scenario_logic.report``): the rules
+    # in plain words, every ruling turn by turn, the moves counted, and what
+    # was there to be had. It is read from the session's ledger, not written
+    # by the model, and shows what was private during play. None for a
+    # scenario that declares no logic.
+    logic: Optional[Dict[str, Any]] = None
 
 
 class BranchSessionRequest(BaseModel):
@@ -702,6 +715,7 @@ def _schedule_prewarm(request: Request, session_id: str, *, after_turn: Optional
             conn,
             state_variable_overrides=info.state_variable_overrides,
             scenario_events=info.events,
+            logic=info.logic,
         )
         if read:
             logger.info(
@@ -1049,7 +1063,41 @@ async def get_session(session_id: str, request: Request) -> SessionResponse:
     # all — the one thing the tutorial tells them to watch — until they sent
     # another message.
     response.visible_state = session_visible_state(request, row)
+    response.logic = session_logic_view(request, row)
     return response
+
+
+def session_logic_view(connection: HTTPConnection, row: Any) -> Optional[Dict[str, Any]]:
+    """Where the session's logic stands, as the player may see it; None without logic.
+
+    The same view every turn result carries, read from the session row: what
+    a resuming conversation screen draws its ledger and checklist from.
+    ``row`` needs the session's ``scenario_id`` and ``logic_state_json``.
+    """
+    info = _resolve_scenario(connection, row["scenario_id"])
+    if info is None or info.logic is None:
+        return None
+    try:
+        return public_view(info.logic, session_logic_state(info.logic, row))
+    except Exception:  # noqa: BLE001 - the view is never worth a failed request
+        logger.exception("Could not build the logic view for session %s", row["session_id"])
+        return None
+
+
+def session_logic_report(connection: HTTPConnection, row: Any) -> Optional[Dict[str, Any]]:
+    """How the session was decided, for its debrief; None without logic."""
+    info = _resolve_scenario(connection, row["scenario_id"])
+    if info is None or info.logic is None:
+        return None
+    try:
+        return logic_report(
+            info.logic,
+            session_logic_state(info.logic, row),
+            info.scenario_data.npc.display_name,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not build the logic report for session %s", row["session_id"])
+        return None
 
 
 def session_visible_state(connection: HTTPConnection, row: Any) -> Dict[str, int]:
@@ -1146,7 +1194,13 @@ async def start_session(session_id: str, request: Request) -> SessionStartRespon
         event_id=cursor.lastrowid,
         session_id=session_id,
         event_type="npc_opening",
-        payload={"content": opening_text, "visible_state": initial_visible},
+        payload={
+            "content": opening_text,
+            "visible_state": initial_visible,
+            # Where the scenario's logic starts: the figure on the table and
+            # the objectives still to meet. None without logic.
+            "logic": session_logic_view(request, row),
+        },
         created_at=now,
     )
 
@@ -1366,6 +1420,7 @@ async def _run_turn(
             timing=timing,
             streamer=watched,
             config=config,
+            logic=info.logic,
         )
 
     try:
@@ -1441,6 +1496,9 @@ async def _run_turn(
             "emotion": result.npc_emotion,
             "state_delta": result.state_delta,
             "visible_state": result.visible_state,
+            # Where the scenario's logic stands after this turn, as the player
+            # may see it. None without logic.
+            "logic": result.logic_view,
             "event_flags": result.event_flags,
             "triggered_scenario_events": result.triggered_scenario_events,
             "rubric_observations": result.rubric_observations,
@@ -1515,11 +1573,13 @@ async def _run_turn(
             "ending_type": result.ending_type,
             "salvaged": result.salvaged,
             "timing": npc_event.payload.get("timing"),
+            "logic": result.logic_view,
         })
         await bus.broadcast(session_id, "session.state", {
             "state": result.new_flow_state,
             "state_vars": result.visible_state,
             "ending_type": result.ending_type,
+            "logic": result.logic_view,
         })
 
     # The next turn's prompt is known now, all but the player's words: read
@@ -1773,6 +1833,7 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
                 metrics=doc.get("metrics"),
                 dimension_names=doc.get("dimension_names") or {},
                 dimension_bands=doc.get("dimension_bands") or {},
+                logic=session_logic_report(request, row),
             )
         # DebriefReady state with no persisted row — data inconsistency.
         raise HTTPException(
@@ -1848,6 +1909,7 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
         metrics=result.metrics if result.metrics else None,
         dimension_names=result.dimension_names,
         dimension_bands=result.dimension_bands,
+        logic=session_logic_report(request, row),
     )
 
 

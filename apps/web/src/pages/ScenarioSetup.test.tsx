@@ -213,11 +213,59 @@ describe('ScenarioSetupPage', () => {
       expect(screen.getByText(/designed for text/i)).toBeInTheDocument();
     });
 
-    it('sets input mode to push-to-talk when STT is ready', async () => {
+    it('sets input mode to hands-free when STT is ready', async () => {
+      // With speech-to-text ready the conversation is hands-free by default:
+      // the player talks and listens, and never has to press anything.
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      expect(screen.getByRole('radio', { name: /hands-free/i })).toBeChecked();
+      expect(screen.getByRole('radio', { name: /push-to-talk/i })).not.toBeChecked();
+      expect(screen.getByRole('radio', { name: /text only/i })).not.toBeChecked();
+    });
+
+    it('keeps push-to-talk and typing one click away when STT is ready', async () => {
       renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
       const pttRadio = screen.getByRole('radio', { name: /push-to-talk/i });
+      expect(pttRadio).toBeEnabled();
+      fireEvent.click(pttRadio);
       expect(pttRadio).toBeChecked();
+      expect(screen.getByRole('radio', { name: /hands-free/i })).not.toBeChecked();
+      expect(screen.getByRole('radio', { name: /text only/i })).toBeEnabled();
+    });
+
+    it('describes each way of talking in plain words, with hands-free as the recommended one', async () => {
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      const group = screen.getByRole('radiogroup', { name: 'Input mode' });
+      // Text first, then hands-free as the main voice experience, then push-to-talk.
+      expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual([
+        'text-only',
+        'hands-free',
+        'push-to-talk',
+      ]);
+      const handsFree = within(group).getByRole('radio', { name: /hands-free/i });
+      expect(handsFree).toHaveAccessibleName(/recommended/i);
+      expect(handsFree).toHaveAccessibleName(/your mic opens when it is your turn/i);
+      expect(handsFree).toHaveAccessibleName(/quiet for 3 seconds/i);
+      expect(within(group).getByRole('radio', { name: /push-to-talk/i })).toHaveAccessibleName(
+        /hold the mic button or space while you speak/i,
+      );
+      // No engine jargon on the brief.
+      expect(group).not.toHaveTextContent(/VAD/);
+    });
+
+    it('says the wait the player chose in Settings', async () => {
+      localStorage.setItem('convsim.voice.handsFreeWaitMs', '5000');
+      try {
+        renderSetup();
+        await waitFor(() => screen.getByText('Behavioral Interview'));
+        expect(screen.getByRole('radio', { name: /hands-free/i })).toHaveAccessibleName(
+          /quiet for 5 seconds/i,
+        );
+      } finally {
+        localStorage.removeItem('convsim.voice.handsFreeWaitMs');
+      }
     });
 
     it('enables transcript saving by default', async () => {
@@ -501,7 +549,7 @@ describe('ScenarioSetupPage', () => {
           difficulty: 'standard',
           player_role_name: 'Candidate',
           language: 'en',
-          input_mode: 'push-to-talk',
+          input_mode: 'hands-free',
           tts_enabled: true,
           tts_voice_id: 'af_heart',
           show_state_meters: true,
@@ -523,7 +571,7 @@ describe('ScenarioSetupPage', () => {
           difficulty: 'standard',
           player_role_name: 'Candidate',
           language: 'en',
-          input_mode: 'push-to-talk',
+          input_mode: 'hands-free',
           tts_enabled: true,
           tts_voice_id: 'af_heart',
           // On by default wherever the scenario permits them (issue #501 §3).
@@ -1249,7 +1297,7 @@ describe('ScenarioSetupPage', () => {
       renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
       expect(screen.getByTestId('brief-launch-summary')).toHaveTextContent(
-        'Standard · English · Push-to-talk · Voice on',
+        'Standard · English · Hands-free · Voice on',
       );
 
       fireEvent.click(screen.getByRole('radio', { name: /warm-up/i }));

@@ -243,7 +243,17 @@ def build_scenario_brief_layer(scenario: ScenarioData) -> str:
             lines.append(f'Difficulty as described to the player: "{description}"')
         # Each knob maps to a bounded behaviour fragment so that prompts differ
         # measurably between presets while staying within the safety envelope.
-        if ds.patience <= 33:
+        if ds.patience <= 33 and scenario.logic_rules_each_turn:
+            # The scenario's rules decide when this conversation ends, and the
+            # engine ignores an ending the model signals. Told it "may cut the
+            # conversation short", the NPC says goodbye and the conversation
+            # carries on. Impatience is a manner here.
+            lines.append(
+                "NPC patience: low — the NPC grows curt when the player stalls, repeats "
+                "themselves, or fails to make progress: shorter answers, less warmth. "
+                "Impatience shows in manner; it does not end the conversation."
+            )
+        elif ds.patience <= 33:
             lines.append(
                 "NPC patience: low — the NPC may disengage or cut the conversation short "
                 "if the player stalls, repeats themselves, or fails to make progress."
@@ -478,6 +488,128 @@ def build_state_variables_layer(scenario: ScenarioData) -> str:
     ]
     for variable in scenario.state_variables:
         lines.append(_state_variable_line(variable))
+    return "\n".join(lines)
+
+
+def _logic_rows(lines: List[str]) -> List[str]:
+    """Logic lines as prompt rows: one line each, indented, never a frame line.
+
+    The lines come from the scenario logic engine. Most of their words are
+    the engine's own, but a label, a stage instruction or a move definition
+    is authored pack text. Each line is collapsed to one row and indented, so
+    nothing inside it can start a row that reads as a layer tag or a frame's
+    end. A line that opens with "- " is an item under the line before it.
+    """
+    rows: List[str] = []
+    for line in lines:
+        text = _one_line(line)
+        if not text:
+            continue
+        if text.startswith("- "):
+            rows.append(f"    - {text[2:].lstrip()}")
+        else:
+            rows.append(f"  {text}")
+    return rows
+
+
+def build_scenario_logic_layer(scenario: ScenarioData) -> str:
+    """How the conversation is decided: the scenario's fixed logic.
+
+    The facts both sides argue from, the rule that the simulator keeps the
+    numbers and rules on each offer, the stages the conversation moves
+    through, and the definition of each move the model reports. The rules
+    themselves are applied in code (``convsim_core.scenario_logic``); this
+    layer tells the NPC how to work with them, and never holds a private
+    figure or a step still to come.
+
+    It is the same on every turn of a session, so it sits in the system
+    prompt where a prompt cache keeps it (issue #524), late in the untrusted
+    region: these are the rules the reply is held to, and the nearer the
+    end, the better a small model keeps them. Returns "" for a scenario that
+    declares no logic.
+    """
+    rows = _logic_rows(scenario.logic_brief)
+    if not rows:
+        return ""
+    return "\n".join([
+        _tag("SCENARIO_LOGIC"),
+        "How this conversation is decided. These rules are fixed, and the simulator enforces "
+        "them: a reply that breaks one is thrown away.",
+        *rows,
+    ])
+
+
+def build_logic_state_layer(lines: List[str]) -> str:
+    """Where the scenario's logic stands before the player speaks.
+
+    The figure on the table, the player's last offer, the stage being played
+    and the moves made so far. It changes from turn to turn, so it rides in
+    the user turn (issue #524), and all of it is known when the previous
+    turn commits, so the engine can read it ahead (issue #525). Framed as a
+    scenario direction: a stage's instruction is authored text. Returns ""
+    when there is nothing to say.
+    """
+    rows = _logic_rows(lines)
+    if not rows:
+        return ""
+    return "\n".join([
+        _tag("LOGIC_STATE"),
+        "WHERE THINGS STAND, from the simulator. It is private: act on it, never mention it.",
+        SCENARIO_DIRECTION_BEGIN,
+        *rows,
+        SCENARIO_DIRECTION_END,
+    ])
+
+
+def build_logic_ruling_layer(lines: List[str]) -> str:
+    """The engine's ruling on the player's line, just ahead of that line.
+
+    A language model compares numbers badly: it takes a lower offer for a
+    higher one, splits differences nobody proposed, and agrees to a price
+    its character would never take. So it is not asked to. The engine reads
+    the player's line, does the comparison, decides the one move the NPC
+    makes, and says so here in plain words: what was offered, whether it is
+    lower or higher and by how much, the figure to say, and the only figures
+    the reply may contain. The reply is then checked against it.
+
+    The ruling depends on the player's words, so unlike the other user-turn
+    layers it cannot be read ahead; it sits last before PLAYER_UTTERANCE,
+    which stays the final layer, as the line the NPC answers. Returns "" on
+    a turn with no ruling.
+    """
+    rows = _logic_rows(lines)
+    if not rows:
+        return ""
+    return "\n".join([
+        _tag("LOGIC_RULING"),
+        "RULING on the player's line below. The simulator has read that line and done the "
+        "arithmetic. Follow the ruling exactly, in character, and never mention it.",
+        SCENARIO_DIRECTION_BEGIN,
+        *rows,
+        SCENARIO_DIRECTION_END,
+    ])
+
+
+def build_logic_retry_layer(problem: str, must_say: str = "") -> str:
+    """The extra instruction of the logic guard's one retry.
+
+    The reply broke the ruling (a figure the engine did not give, a deal it
+    did not grant, the ruled figure left out), and the engine asks once more,
+    saying what was wrong. ``problem`` and ``must_say`` are the engine's own
+    words, built from formatted figures, never from the model's text or the
+    player's. Returns "" when there is nothing to say.
+    """
+    problem = _one_line(problem)
+    if not problem:
+        return ""
+    lines = [
+        _tag("LOGIC_RETRY"),
+        f"Your last reply was thrown away: {problem}. Write the reply again and follow the "
+        "RULING to the letter.",
+    ]
+    must_say = _one_line(must_say)
+    if must_say:
+        lines.append(must_say)
     return "\n".join(lines)
 
 

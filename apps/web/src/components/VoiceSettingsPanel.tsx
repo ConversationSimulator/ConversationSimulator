@@ -8,6 +8,8 @@ import { VoiceInstallCard } from './VoiceInstallCard'
 import VoiceRemoveRow from './VoiceRemoveRow'
 import { voiceInstallCardVisible } from '../lib/voiceInstall'
 import { useVoiceInstall } from '../hooks/useVoiceInstall'
+import { useTranslation } from '../i18n'
+import TalkingSettings from './TalkingSettings'
 
 export const VOICE_PREF_THINKING_PAUSE = 'convsim.voice.thinkingPauseEnabled'
 export const VOICE_PREF_BACKCHANNEL = 'convsim.voice.backchannelEnabled'
@@ -92,6 +94,7 @@ function formatBytes(bytes: number): string {
 type CacheClearState = 'idle' | 'clearing' | 'done' | 'error'
 
 export default function VoiceSettingsPanel() {
+  const { t } = useTranslation()
   const [voices, setVoices] = useState<VoiceInfo[]>([])
   const [voicesError, setVoicesError] = useState<ApiError | null>(null)
 
@@ -299,7 +302,10 @@ export default function VoiceSettingsPanel() {
             testId="readiness-vad"
             status={vadStatus}
             detail={vadReady === null ? 'checking…' : vadReady ? 'ready' : 'not available'}
-            guidance={!vadReady && vadReady !== null ? 'Hands-free mode uses voice activity detection. VAD is not available in this environment.' : undefined}
+            // A hands-free conversation listens by loudness in the web view
+            // (hooks/useHandsFreeLoop.ts) and works without this model. So
+            // does calibration, which then measures by loudness alone.
+            guidance={!vadReady && vadReady !== null ? t('settings.voice.vadNotNeeded') : undefined}
           />
           <ReadinessCard
             label="TTS"
@@ -359,6 +365,16 @@ export default function VoiceSettingsPanel() {
         )}
       </div>
 
+      {/* Talking: the hands-free wait, and checking the transcript. The same
+          controls are a section of their own in the demo's Settings, which
+          has no voice panel (components/TalkingSettings.tsx). */}
+      <div style={{ marginBottom: '1.25rem' }}>
+        <h3 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#a1a1aa', marginBottom: '0.5rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+          {t('settings.talking.heading')}
+        </h3>
+        <TalkingSettings />
+      </div>
+
       {/* Conversational timing features */}
       <div style={{ marginBottom: '1.25rem' }}>
         <h3 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#a1a1aa', marginBottom: '0.5rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
@@ -391,7 +407,7 @@ export default function VoiceSettingsPanel() {
             <span>
               <span style={{ fontWeight: 500, fontSize: '0.875rem' }}>Backchannels</span>
               <span style={{ display: 'block', fontSize: '0.8rem', color: '#71717a' }}>
-                NPC plays short acknowledgments ("mm-hm", "right") while you speak.{' '}
+                The other person gives short acknowledgments ("mm-hm", "right") while you speak.{' '}
                 <em>Off by default — may add latency on slower hardware.</em>
               </span>
             </span>
@@ -407,7 +423,9 @@ export default function VoiceSettingsPanel() {
             <span>
               <span style={{ fontWeight: 500, fontSize: '0.875rem' }}>Barge-in</span>
               <span style={{ display: 'block', fontSize: '0.8rem', color: '#71717a' }}>
-                Speaking while the NPC is talking stops NPC audio immediately and starts your turn.
+                Push-to-talk only: speaking while the other person is talking stops their voice at
+                once and starts your turn. In a hands-free conversation your mic stays off until they
+                finish, so you cannot cut in.
               </span>
             </span>
           </label>

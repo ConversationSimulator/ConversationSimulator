@@ -14,6 +14,12 @@ export interface UseMicCaptureReturn {
   startRecording: () => void
   stopRecording: () => void
   /**
+   * Stops recording (if active) and throws the audio away: `onAudioReady` is
+   * not called for it. A new recording can be started straight afterwards.
+   * The hands-free loop uses this for everything it records and does not send.
+   */
+  cancelRecording: () => void
+  /**
    * Stops recording (if active) and releases the microphone by stopping all
    * MediaStream tracks, so the browser/OS recording indicator turns off. Used
    * when the player switches to text-only mid-session and voice is no longer
@@ -47,7 +53,10 @@ export function useMicCapture(onAudioReady?: (blob: Blob) => void): UseMicCaptur
 
   const streamRef = useRef<MediaStream | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
-  const chunksRef = useRef<Blob[]>([])
+  // Recorders whose audio is not wanted. A recorder reports that it stopped
+  // some time after it was told to, so "this one was cancelled" has to be
+  // remembered until then.
+  const discardedRef = useRef<WeakSet<MediaRecorder>>(new WeakSet())
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const maxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const onAudioReadyRef = useRef(onAudioReady)
@@ -73,6 +82,15 @@ export function useMicCapture(onAudioReady?: (blob: Blob) => void): UseMicCaptur
     }
   }, [clearTimers])
 
+  const cancelRecording = useCallback(() => {
+    clearTimers()
+    setRecordingSeconds(0)
+    const rec = recorderRef.current
+    if (!rec) return
+    discardedRef.current.add(rec)
+    if (rec.state === 'recording') rec.stop()
+  }, [clearTimers])
+
   const releaseStream = useCallback(() => {
     clearTimers()
     setRecordingSeconds(0)
@@ -84,9 +102,15 @@ export function useMicCapture(onAudioReady?: (blob: Blob) => void): UseMicCaptur
   }, [clearTimers])
 
   const startRecording = useCallback(() => {
-    if (permission !== 'granted' || !streamRef.current || isRecording) return
+    if (permission !== 'granted' || !streamRef.current) return
+    // Asked of the recorder itself, not of `isRecording`: a recording that was
+    // cancelled a moment ago has stopped, but the state that says so has not
+    // been rendered yet, and its replacement must still be allowed to start.
+    if (recorderRef.current?.state === 'recording') return
 
-    chunksRef.current = []
+    // Each recorder keeps its own audio, so one that is still closing cannot
+    // leak into the next.
+    const chunks: Blob[] = []
 
     const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
       ? 'audio/webm;codecs=opus'
@@ -98,12 +122,15 @@ export function useMicCapture(onAudioReady?: (blob: Blob) => void): UseMicCaptur
     recorderRef.current = recorder
 
     recorder.ondataavailable = (e) => {
-      if (e.data.size > 0) chunksRef.current.push(e.data)
+      if (e.data.size > 0) chunks.push(e.data)
     }
 
     recorder.onstop = () => {
-      const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' })
-      setIsRecording(false)
+      // Only the current recorder ends the recording: when one was cancelled
+      // and replaced, the old one reporting in must not mark the new one over.
+      if (recorderRef.current === recorder) setIsRecording(false)
+      if (discardedRef.current.has(recorder)) return
+      const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
       onAudioReadyRef.current?.(blob)
     }
 
@@ -122,7 +149,7 @@ export function useMicCapture(onAudioReady?: (blob: Blob) => void): UseMicCaptur
       const rec = recorderRef.current
       if (rec && rec.state === 'recording') rec.stop()
     }, MAX_RECORDING_SECONDS * 1000)
-  }, [permission, isRecording, clearTimers])
+  }, [permission, clearTimers])
 
   const requestPermission = useCallback(async () => {
     if (!isBrowserSupported()) return
@@ -143,10 +170,17 @@ export function useMicCapture(onAudioReady?: (blob: Blob) => void): UseMicCaptur
   }, [])
 
   useEffect(() => {
+    // One set for the life of the hook: it is never replaced.
+    const discarded = discardedRef.current
     return () => {
       clearTimers()
       const rec = recorderRef.current
-      if (rec && rec.state === 'recording') rec.stop()
+      if (rec) {
+        // Nobody is left to hear it: a recording cut short by the screen going
+        // away must not be handed over to be transcribed and sent.
+        discarded.add(rec)
+        if (rec.state === 'recording') rec.stop()
+      }
       streamRef.current?.getTracks().forEach((t) => t.stop())
     }
   }, [clearTimers])
@@ -160,6 +194,7 @@ export function useMicCapture(onAudioReady?: (blob: Blob) => void): UseMicCaptur
     requestPermission,
     startRecording,
     stopRecording,
+    cancelRecording,
     releaseStream,
   }
 }

@@ -382,6 +382,20 @@ events (`repetition_retry_skipped`). When the player asks for the line again
 is neither held nor retried: there the repeat is the answer, and in the
 language packs asking for it is a repair strategy the rubric rewards.
 
+**A negotiation knows when a reply is whole** (see
+[scenario logic](scenario-logic.md)). The ruling says which figure the reply
+owes the player, and the scenario wrote a line of its own for every ruling.
+So in a negotiation, and only there, two things more are done about a repeat.
+A reply ends before a later sentence that repeats one of the character's last
+two lines once it has stated that figure (`repetition_trimmed`): "My best
+number is $14,600." without the "That's what I'll take for this car with its
+clean records and low miles." the player heard a turn ago. The model's
+bookkeeping after the line is still read. And an unseen reply that still
+repeats after its one retry gives way to the ruling's own line
+(`repetition_line_used`), unless that line would repeat as well. A
+conversation played in stages gets neither: only the model knows what its
+reply is for.
+
 **The character speaks as the line streams** (issue #544). With voice on,
 each sentence released as `npc.token` is also synthesised at once, and
 announced as `tts.audio_chunk`, so the character is heard while the model

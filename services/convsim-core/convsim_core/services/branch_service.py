@@ -70,6 +70,9 @@ def fork_session(
     # Resolve the simulation state at the fork boundary.
     # fork_turn_number=1 → retry turn 1 → no prior NPC turn → initial state ({}).
     # fork_turn_number=N → retry turn N → state after NPC turn N-1.
+    # The scenario's logic state (the figure on the table, the stage reached)
+    # forks with the rest; None is the scenario's opening state.
+    logic_state: Any = None
     if fork_turn_number == 1:
         state_vars: Dict[str, Any] = {}
         fired_events: List[str] = []
@@ -92,6 +95,7 @@ def fork_session(
         snapshot = json.loads(snapshot_row["state_snapshot_json"])
         state_vars = snapshot.get("state_vars", {})
         fired_events = snapshot.get("fired_events", [])
+        logic_state = snapshot.get("logic_state")
 
     # Turns to copy: NPC opening (turn_number=0) through the last NPC turn
     # before the fork (turn_number=2*(fork_turn_number-1)).
@@ -115,13 +119,14 @@ def fork_session(
         conn.execute(
             "INSERT INTO turn_sessions "
             "(session_id, scenario_id, flow_state, state_vars_json, "
-            "fired_events_json, turn_count, setup_json, created_at) "
-            "VALUES (?, ?, 'PlayerTurnListening', ?, ?, ?, ?, ?)",
+            "fired_events_json, logic_state_json, turn_count, setup_json, created_at) "
+            "VALUES (?, ?, 'PlayerTurnListening', ?, ?, ?, ?, ?, ?)",
             (
                 new_session_id,
                 parent_row["scenario_id"],
                 json.dumps(state_vars),
                 json.dumps(fired_events),
+                json.dumps(logic_state) if isinstance(logic_state, dict) else None,
                 fork_turn_number - 1,
                 setup_json,
                 now,

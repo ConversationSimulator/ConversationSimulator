@@ -406,6 +406,15 @@ ALTER TABLE installed_models ADD COLUMN error_code TEXT;
 ALTER TABLE setup_install_jobs ADD COLUMN error_code TEXT;
 """
 
+# Scenario logic: where a session's rules stand (the figure on the table, the
+# offers made, the stage reached, the moves counted), as the engine in
+# convsim_core.scenario_logic keeps it. NULL for a session of a scenario that
+# declares no logic, and for one played before this column existed: both
+# start from the scenario's opening state.
+_SCENARIO_LOGIC_STATE_SQL = """
+ALTER TABLE turn_sessions ADD COLUMN logic_state_json TEXT;
+"""
+
 MIGRATIONS: list[tuple[str, str]] = [
     ("0001_initial_schema", _INITIAL_SCHEMA_SQL),
     ("0002_model_registry_v2", _MODEL_REGISTRY_V2_SQL),
@@ -426,6 +435,7 @@ MIGRATIONS: list[tuple[str, str]] = [
     ("0017_onboarding_outcome", _ONBOARDING_OUTCOME_SQL),
     ("0018_setup_install_jobs", _SETUP_INSTALL_JOBS_SQL),
     ("0019_install_error_code", _INSTALL_ERROR_CODE_SQL),
+    ("0020_scenario_logic_state", _SCENARIO_LOGIC_STATE_SQL),
 ]
 
 

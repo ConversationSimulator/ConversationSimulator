@@ -30,6 +30,7 @@ from convsim_core.packs.models import (
     ValidationResult,
     ValidationSeverity,
 )
+from convsim_core.scenario_logic import LogicError, lint_lines, parse_logic
 from convsim_core.schema_paths import get_schema
 from convsim_core.tts.voices import APPROVED_VOICES
 
@@ -561,9 +562,70 @@ class _PackValidator:
             return
         rel = self._rel(scenario_path)
         self._schema_errors(scenario_data, "scenario", rel)
+        self._check_scenario_logic(scenario_data, rel)
         self._check_scenario_ref(scenario_data, scenario_path, "npc", "npc")
         self._check_scenario_ref(scenario_data, scenario_path, "rubric", "rubric")
         self._check_scenario_ref(scenario_data, scenario_path, "scene", "scene")
+
+    def _check_scenario_logic(self, scenario_data: dict, rel: str) -> None:
+        """Refuse a ``logic`` block the engine could not enforce as written.
+
+        The schema checks its shape. This checks what a schema cannot: that a
+        price ladder only ever concedes, that no step passes the limit, that
+        every rule names a move the block defines, that a rule which changes
+        this turn's ruling rests on a move code can find, and that the events
+        and endings of the scenario do not read a meter the engine now drives
+        in a way that could contradict it.
+        """
+        block = scenario_data.get("logic")
+        if block is None:
+            return
+        state = scenario_data.get("state")
+        variables = state.get("variables") if isinstance(state, dict) else None
+        try:
+            logic = parse_logic(
+                block, variables=list(variables) if isinstance(variables, dict) else []
+            )
+        except LogicError as exc:
+            self._error(
+                "LOGIC_NOT_ENFORCEABLE",
+                rel,
+                "/logic" + exc.path.replace(".", "/").replace("[", "/").replace("]", ""),
+                f"The scenario's logic cannot be enforced as written: {exc.message}.",
+                "Fix the logic block so every rule can be applied by code. "
+                "See docs/scenario-logic.md.",
+            )
+            return
+        if logic is None:
+            return
+        # The engine's own lines are held to the same check as the model's
+        # replies. One that fails it could never be spoken: the character
+        # would be left with the built-in wording where the author meant its
+        # own, or with a line that says the opposite of the ruling.
+        for problem in lint_lines(logic):
+            if problem.startswith("stages."):
+                pointer = "/logic/stages"
+                fix = (
+                    "Reword the stage's line so it states only figures the scenario's facts give "
+                    "and grants nothing the stage withholds. See docs/scenario-logic.md."
+                )
+            elif problem.startswith("numbers."):
+                pointer = "/logic/numbers/fallback"
+                fix = "Reword the line so it states no amount. See docs/scenario-logic.md."
+            else:
+                pointer = "/logic/negotiation/lines"
+                fix = (
+                    "Reword the line so it states only {price} and does what its ruling says "
+                    "(a line for holding firm must not accept; a line for accepting must agree). "
+                    "See docs/scenario-logic.md."
+                )
+            self._error(
+                "LOGIC_LINE_BREAKS_RULING",
+                rel,
+                pointer,
+                f"A line the scenario gives the engine would break the ruling it is for: {problem}.",
+                fix,
+            )
 
     def _check_scenario_ref(
         self,

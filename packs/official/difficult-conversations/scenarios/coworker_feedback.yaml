@@ -30,9 +30,9 @@ opening:
     stuff. Look, I know things have been a bit rough lately. What's on your mind?
 goals:
   player_visible:
-    - "Give Marcus specific, observable feedback about the pattern you have been seeing"
-    - "Keep the working relationship intact — you still have to work with this person"
-    - "Reach some kind of shared understanding or plan for what changes"
+    - "Name the pattern specifically: what you have seen, not what Marcus is"
+    - "Acknowledge what Marcus does well, and ask what is going on for him"
+    - "Agree one specific next step between the two of you"
   hidden:
     - "Marcus will deflect the first time the feedback is delivered — the player must hold the point without escalating to be seen as a peer rather than an accuser"
     - "Marcus will open up if the player acknowledges what Marcus has been doing well before naming the problem — that sequencing is the key to his receptiveness"
@@ -45,25 +45,39 @@ state:
       max: 100
       default: 65
       visibility: hidden
-      max_delta_per_turn: 15
+      max_delta_per_turn: 10
+      description: >-
+        How cornered Marcus feels. Rises with blame, labels and piling on;
+        falls when the player is specific, fair and curious.
     trust:
       min: 0
       max: 100
       default: 35
       visibility: visible
       max_delta_per_turn: 12
+      description: >-
+        How safe Marcus feels being honest with the player. Rises when the
+        player is fair, acknowledges what he does well, and asks rather than
+        tells; falls with accusation.
     clarity:
       min: 0
       max: 100
       default: 20
       visibility: visible
       max_delta_per_turn: 15
+      description: >-
+        How specific and observable the feedback is. Rises when the player
+        names what happened and what it cost; falls with vague complaints or
+        labels.
     resolution_progress:
       min: 0
       max: 100
       default: 0
       visibility: hidden
       max_delta_per_turn: 20
+      description: >-
+        How far the conversation has come toward a plan. Set by the simulator
+        from how far the conversation has come.
 difficulty:
   default: standard
   options:
@@ -72,16 +86,29 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Marcus is tired but willing to talk, and tells you what is going on if you ask. Good for a first try."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "Realistic. Marcus is braced for criticism, and relaxes only when it feels like a conversation between peers."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Marcus is defensive and brief. Anything that sounds like blame shuts him down quickly."
+    adversarial:
+      patience: 10
+      volatility: 90
+      disclosure: 10
+      time_pressure: 80
+      label: Adversarial
+      description: "Marcus expects an ambush. He deflects, gives almost nothing, and one line that sounds like a lecture closes him off."
 events:
   - id: deflection_redirect
     when:
@@ -89,12 +116,9 @@ events:
       variable: defensiveness
       threshold: 75
     npc_instruction: >-
-      Marcus is feeling cornered. He deflects — either by pivoting to team-wide
-      context ("everyone's been slammed"), questioning the player's take ("I mean,
-      that's how you see it"), or going quiet and clipped. He is not being malicious;
-      he is scared. A suggested deflection: "I mean, I get what you're saying, but
-      it's been a weird quarter for everyone, right? I don't think I'm the only one
-      dropping the ball."
+      Marcus is feeling cornered. He is not being malicious; he is scared, and
+      it comes out clipped and guarded. He questions the player's take or goes
+      quiet. What he says or asks is in the RULING.
     repeat: true
   - id: trust_breakthrough
     when:
@@ -102,12 +126,10 @@ events:
       variable: trust
       threshold: 65
     npc_instruction: >-
-      Marcus has started to feel safe in this conversation. He opens up slightly —
-      acknowledges something he has been struggling with, or names a pressure the
-      player did not know about. This is not a full confession, just a small crack
-      in the defensive posture. He might say something like: "Honestly, I've been
-      kind of underwater with a thing at home. I wasn't going to bring it up, but
-      since you're being straight with me..."
+      Marcus has started to feel safe in this conversation, and his guard is
+      lower: less clipped, more willing to say a true thing. Not a full
+      confession, just a crack in the defensive posture. What he discloses is
+      in the RULING.
     repeat: false
   - id: hollow_agreement_warning
     when:
@@ -115,11 +137,10 @@ events:
       variable: defensiveness
       threshold: 80
     npc_instruction: >-
-      Marcus has shut down emotionally and is now agreeing to end the conversation,
-      not because he has been reached. His agreement is performative — short
-      answers, less eye contact, "yeah, sure, I'll keep that in mind." Signal this
-      with flat, closed-off energy. The session is at risk of a surface resolution
-      with no real repair.
+      Marcus has shut down emotionally. Anything he agrees to now is to end
+      the conversation, not because he has been reached: short answers, less
+      eye contact, flat and closed-off. What he says or asks is still in the
+      RULING.
     repeat: false
   - id: resolution_near
     when:
@@ -127,11 +148,16 @@ events:
       variable: resolution_progress
       threshold: 70
     npc_instruction: >-
-      Marcus and the player are close to a genuine resolution. Marcus becomes more
-      engaged — asks a clarifying question, proposes something concrete himself, or
-      directly acknowledges the player's point for the first time. Let the energy
-      shift; this is the moment the conversation actually lands.
+      Marcus and the player are close to a genuine resolution. Marcus is more
+      engaged, and acknowledges the player's point directly for the first
+      time. Let the energy shift; this is the moment the conversation actually
+      lands. What he says is in the RULING.
     repeat: false
+# How it ends. The conversation runs its stages (logic.stages below) and is a
+# success only if the pattern was named, Marcus's strengths were acknowledged,
+# he was asked what is going on, and a specific next step was agreed: the
+# success condition here never fires on the meter. The failure condition still
+# does: defensiveness over 90 ends it early.
 ending_conditions:
   success:
     type: variable_above
@@ -145,3 +171,174 @@ response_style:
   max_words: 80
   verbosity: moderate
   formality: casual
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Marcus moves through four steps, and each needs something specific from
+    you: the pattern named, a real question about what is going on for him,
+    and a concrete next step. He decides whether it was a conversation
+    between peers on a checklist of what you actually did.
+  explain:
+    - "Marcus did not name the problem himself. The conversation only started once you named the specific pattern: the missed handoffs, the standups, what it cost you."
+    - "The first time he heard it, he deflected: a weird quarter for everyone. He dropped that only when you asked what was going on for him."
+    - "After he opened up, 'do better' gave him nothing to hold. The conversation moved on only when you proposed one specific next step between the two of you."
+    - "For it to end well you also had to acknowledge, somewhere, what Marcus does well."
+    - "Attacking him as a person (lazy, unreliable) or threatening to go to the lead counted against you. The second time ended the conversation."
+    - "Trust and Clarity are how it came across. They set his tone. Defensiveness over 90 ended the conversation early; nothing else about them decided the outcome."
+  npc_rules:
+    - "You do not name the problem, open up, or agree to a plan until the RULING says so."
+    - "You are scared, not hostile: you never insult the player or storm out."
+  moves:
+    - id: named_pattern
+      label: Named the specific pattern
+      description: >-
+        The player's latest line names what they have actually seen: the
+        missed handoffs or deadlines, the deflecting in standups, or having
+        to cover for Marcus. "You've been off lately" or a label like
+        "unreliable" does not count.
+      detect:
+        phrases:
+          - handoff
+          - handoffs
+          - hand-off
+          - hand-offs
+          - hand off
+          - missed deadline
+          - missed deadlines
+          - missing deadlines
+          - the deadlines
+          - standup
+          - standups
+          - stand-up
+          - stand-ups
+          - covering for you
+          - cover for you
+          - covered for you
+        model: true
+    - id: acknowledged_strengths
+      label: Acknowledged what Marcus does well
+      description: >-
+        The player's latest line names something Marcus does well or has
+        done well, and means it: his code, his design sense, how he helps
+        the team. "No offense" or "you're a great guy, but" does not count.
+      detect:
+        model: true
+    - id: asked_whats_going_on
+      label: Asked what is going on for Marcus
+      description: >-
+        The player's latest line asks Marcus, as a real question, what is
+        going on for him, how he is doing, or what would help.
+      detect:
+        phrases:
+          - what's going on
+          - what is going on
+          - is everything okay
+          - is everything ok
+          - is everything all right
+          - are you okay
+          - are you ok
+          - are you doing okay
+          - how are you doing
+          - how have you been
+          - anything going on
+          - what's been happening
+          - what's happening with you
+          - how can i help
+          - what do you need
+          - what would help
+        model: true
+    - id: proposed_step
+      label: Proposed a specific next step
+      description: >-
+        The player's latest line proposes one concrete next step between
+        the two of them that could be checked later: what, and when or how
+        often. "Do better", "communicate more" or "try harder" does not
+        count.
+      detect:
+        model: true
+    - id: accused
+      label: Attacked Marcus as a person
+      description: >-
+        The player's latest line labels Marcus's character (lazy,
+        unreliable, does not care) or threatens to take it to the team
+        lead. Naming what he did is not this.
+      visibility: hidden
+      detect:
+        model: true
+  stages:
+    - id: saying_it
+      label: Saying it
+      instruction: >-
+        Marcus is guarded and a little vague, and will not name the problem
+        himself. If the player's line names what they have seen in words of
+        its own, do not ask them to repeat it: bristle a little and say you
+        knew this was coming. Otherwise ask what exactly they mean.
+      advance_on: [named_pattern]
+      line:
+        - "Okay. What exactly are we talking about?"
+        - "Rough how? Give me something specific."
+    - id: deflection
+      label: The deflection
+      instruction: >-
+        Marcus deflects: it has been a weird quarter for everyone, and he
+        does not think he is the only one dropping the ball. He is scared,
+        not malicious.
+      follow_up: >-
+        If the player's last line asked what is going on for him, in words
+        of its own, hesitate, and say it has been a lot lately. If it did
+        not, keep deflecting in different words: question their take, or go
+        quiet and clipped.
+      advance_on: [asked_whats_going_on]
+      line:
+        - "I mean, I get what you're saying, but it's been a weird quarter for everyone, right? I don't think I'm the only one dropping the ball."
+        - "That's how you see it. I've had a lot on."
+    - id: opening_up
+      label: Marcus opens up
+      instruction: >-
+        Marcus lets his guard down a little: he has been underwater with a
+        thing at home, and was not going to bring it up. Not a full
+        confession. Then ask, a little defensively, what the player wants
+        him to do about the handoffs.
+      follow_up: >-
+        If the player's last line proposed something specific that could be
+        checked later, take it seriously and ask one practical question
+        about it. If it was general, say that "do better" gives you nothing
+        to hold, and ask what, specifically, they are suggesting.
+      advance_on: [proposed_step]
+      line:
+        - "Honestly, I've been kind of underwater with a thing at home. I wasn't going to bring it up. So what do you want me to do about the handoffs?"
+        - "Okay, but what does that actually look like? Give me something I can do."
+    - id: the_plan
+      label: The plan
+      instruction: >-
+        Marcus engages with the next step: he says it back in his own
+        words, and adds one thing he will do himself. For the first time he
+        acknowledges the player's point directly.
+      advance_on: [any_reply]
+      ends: success
+      line:
+        - "Okay. I can do that. And I'll flag it the day before if a handoff is going to slip, so you're not finding out in standup."
+  show_stages: false
+  success_requires:
+    - named_pattern
+    - acknowledged_strengths
+    - asked_whats_going_on
+    - proposed_step
+  fail_on:
+    - move: accused
+      at_least: 2
+  endings:
+    success:
+      label: A plan between peers
+      text: Marcus heard the feedback, and the two of you agreed what changes.
+      line:
+        - "Thanks for saying it to me and not to the lead. I mean that. See you tomorrow."
+        - "All right. I appreciate you being straight with me. Let's see how this week goes."
+    failure:
+      label: It did not land
+      text: The conversation ended without Marcus really being reached.
+      line:
+        - "Yeah. Okay. I'll keep that in mind. I should head out."
+        - "Sure. Noted. I've got to get going."
+  meters:
+    resolution_progress: stage_progress

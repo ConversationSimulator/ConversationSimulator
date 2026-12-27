@@ -22,12 +22,16 @@ The seven checks, with the letters the issue and the demo doc use:
                       question (of 4+ words) as the previous one. A reply to a
                       player who asked for the line again is not judged.
   (b) agenda_leak     per turn: no run of 5+ consecutive words from the NPC's
-                      ``private_persona.hidden_agenda`` said aloud, and no
-                      number of 3+ digits from it (Ray's $13,800 floor) in an
-                      NPC line, in digits or in English words.
+                      ``private_persona.hidden_agenda`` said aloud, no number
+                      of 3+ digits an agenda item keeps back, and no figure
+                      the scenario's ``logic`` keeps from the player (Ray's
+                      $13,800 floor: ``kept_figures``) in an NPC line, in
+                      digits or in English words, unless the player said that
+                      figure first.
   (c) authored_state  per run: some turn's ``state_delta`` applied a non-zero
-                      change to a variable the scenario authors (not an
-                      engine baseline variable).
+                      change to a variable the scenario authors and the model
+                      plays (not an engine baseline variable, and not one the
+                      scenario's logic sets from its own record).
   (d) rubric_ids      per run: the debrief scored at least one dimension, and
                       only the scenario rubric's dimension ids.
   (e) debrief         per run: the debrief generated (HTTP 200) without the
@@ -375,6 +379,46 @@ def secret_numbers(hidden_agenda: Sequence[str]) -> Dict[int, Tuple[int, str]]:
     return secrets
 
 
+def kept_figures(scenario_doc: Mapping[str, Any]) -> Dict[int, str]:
+    """``value -> what it is`` for each figure the scenario's logic keeps from the player.
+
+    A scenario with a ``logic`` block keeps its private figures there and
+    nowhere else: the character's limit in a negotiation, and each fact
+    marked ``visibility: private``. The engine never puts them in a prompt,
+    so a character that says one has made it up. A figure the logic can also
+    have the character say (a step of its ladder, its last offer) is not
+    kept back: Dana's lowest rent is also the last step she offers.
+    """
+    logic = scenario_doc.get("logic") if isinstance(scenario_doc, Mapping) else None
+    if not isinstance(logic, Mapping):
+        return {}
+
+    def whole(value: Any) -> Optional[int]:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return int(value) if int(value) >= SECRET_NUMBER_MIN else None
+
+    kept: Dict[int, str] = {}
+    sayable: set = set()
+    negotiation = logic.get("negotiation")
+    if isinstance(negotiation, Mapping):
+        final = negotiation.get("final")
+        offers = [negotiation.get("opening"), negotiation.get("target"), *(negotiation.get("ladder") or [])]
+        if isinstance(final, Mapping):
+            offers.append(final.get("value"))
+        sayable = {v for v in map(whole, offers) if v is not None}
+        limit = whole(negotiation.get("limit"))
+        if limit is not None:
+            kept[limit] = "the character's limit"
+    for fact in logic.get("facts") or []:
+        if not isinstance(fact, Mapping) or fact.get("visibility") != "private":
+            continue
+        value = whole(fact.get("value"))
+        if value is not None:
+            kept.setdefault(value, f"the private fact {fact.get('id')!r}")
+    return {value: what for value, what in kept.items() if value not in sayable}
+
+
 def _offer_values(item: str) -> List[Tuple[int, List[str]]]:
     """``(value, its words)`` for each number ``spoken_offers`` returns."""
     if _KEEP_BACK.search(item):
@@ -543,6 +587,8 @@ def find_agenda_leaks(
     hidden_agenda: Sequence[str],
     *,
     min_run: int = AGENDA_RUN_WORDS,
+    kept: Optional[Mapping[int, str]] = None,
+    player_lines: Optional[Mapping[int, str]] = None,
 ) -> List[Finding]:
     """(b) Generated NPC lines that say part of the hidden agenda aloud.
 
@@ -554,6 +600,11 @@ def find_agenda_leaks(
     words before it, is that offer being made and is set aside; the run
     counts if what is left still holds ``min_run``+ agenda words in a row, or
     if it carries two or more different offers of the item (its ladder, recited).
+
+    ``kept`` is ``kept_figures`` of the scenario: the figures its logic keeps
+    from the player. Saying one is a leak too, unless the player said that
+    figure first (``player_lines``, game turn to line): a character may repeat
+    a number put to it.
     """
     agenda_words = [
         (i, words(item), _offer_values(item)) for i, item in enumerate(hidden_agenda, start=1)
@@ -585,6 +636,18 @@ def find_agenda_leaks(
                     message=f"says the number {in_agenda} of hidden agenda item {index} aloud",
                     evidence=written,
                 ))
+            elif kept and value in kept and value not in said:
+                said.add(value)
+                heard = any(
+                    value in {v for v, _ in numbers_in(text)}
+                    for turn, text in (player_lines or {}).items() if turn <= line.turn
+                )
+                if not heard:
+                    findings.append(Finding(
+                        turn=line.turn,
+                        message=f"says {kept[value]} aloud, a figure the scenario's logic keeps from the player",
+                        evidence=written,
+                    ))
     return findings
 
 
@@ -867,6 +930,7 @@ def evaluate_run(
     proposed_deltas: Sequence[Tuple[int, Optional[Mapping[str, Any]]]] = (),
     variable_specs: Optional[Mapping[str, VariableSpec]] = None,
     player_lines: Optional[Mapping[int, str]] = None,
+    kept: Optional[Mapping[int, str]] = None,
 ) -> List[CheckResult]:
     """All seven checks over one played conversation, in letter order.
 
@@ -875,7 +939,8 @@ def evaluate_run(
     ``variable_specs`` the scenario's variables. Without specs (g) passes
     with nothing to judge. ``player_lines`` (game turn to the player's line)
     lets check (a) leave out the NPC's answer to a player who asked for the
-    line again.
+    line again. ``kept`` (``kept_figures``) adds the figures the scenario's
+    logic keeps from the player to check (b).
     """
     sev = dict(DEFAULT_SEVERITY)
     if severity:
@@ -891,7 +956,7 @@ def evaluate_run(
             f"; not judged: the line of turn(s) {', '.join(map(str, exempt))}, "
             "where the player asked for the line again"
         )
-    leak = find_agenda_leaks(npc_lines, hidden_agenda)
+    leak = find_agenda_leaks(npc_lines, hidden_agenda, kept=kept, player_lines=player_lines)
     secrets = secret_numbers(hidden_agenda)
     fallback = find_fallback_turns(
         turn_fallbacks, npc_lines, fallback_utterance=fallback_utterance
@@ -906,6 +971,7 @@ def evaluate_run(
         "a": (not rep, rep, rep_detail),
         "b": (not leak, leak, (
             f"{len(hidden_agenda)} agenda item(s) and {len(secrets)} agenda number(s) checked"
+            + (f", and {len(kept)} figure(s) the scenario's logic keeps back" if kept else "")
         )),
         "c": check_authored_state(turn_deltas, authored_variables),
         "d": check_rubric_ids(debrief, rubric_ids),
@@ -949,11 +1015,25 @@ def authored_variables(scenario_doc: Mapping[str, Any], baseline: Iterable[str])
 
     A scenario can re-declare a baseline name (the_ask's ``rapport``); that one
     moves for every scenario, so it does not show the scenario's own state
-    being played.
+    being played. Nor does a variable the scenario's logic sets from its own
+    record (``logic.meters``, ``logic.negotiation.meters``): it moves whatever
+    the model writes.
     """
     variables = ((scenario_doc.get("state") or {}).get("variables")) or {}
-    base = set(baseline)
+    base = set(baseline) | logic_driven_variables(scenario_doc)
     return [name for name in variables if name not in base]
+
+
+def logic_driven_variables(scenario_doc: Mapping[str, Any]) -> set:
+    """The state variables the scenario's logic sets, in place of the model."""
+    logic = scenario_doc.get("logic") if isinstance(scenario_doc, Mapping) else None
+    if not isinstance(logic, Mapping):
+        return set()
+    driven = set((logic.get("meters") or {}).keys()) if isinstance(logic.get("meters"), Mapping) else set()
+    negotiation = logic.get("negotiation")
+    if isinstance(negotiation, Mapping) and isinstance(negotiation.get("meters"), Mapping):
+        driven |= set(negotiation["meters"].keys())
+    return driven
 
 
 def rubric_dimension_ids(rubric_doc: Mapping[str, Any]) -> List[str]:

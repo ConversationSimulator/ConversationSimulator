@@ -2,7 +2,7 @@
 title: "Pack validation"
 description: "What convsim validate-pack and test-pack check, how to run them in CI, and how to fix common validation errors."
 sidebar:
-  order: 3
+  order: 4
 ---
 
 This document describes what `convsim validate-pack` and `convsim test-pack`

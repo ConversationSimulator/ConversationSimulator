@@ -399,9 +399,557 @@
           "description": "Optional explicit timeout condition (turn-count-based timeout is always enforced via duration.max_turns)."
         }
       }
+    },
+    "logic": {
+      "type": "object",
+      "description": "The scenario's discrete logic: what the conversation turns on, in terms code enforces. The engine (convsim_core.scenario_logic) reads the player's figures and moves, rules on each offer by arithmetic, counts stages, and decides the ending; the model plays the character and never keeps the score. See docs/scenario-logic.md. The pack validator checks the rules the schema cannot (a ladder that goes the wrong way, a step past the limit, a rule naming a move nobody defined).",
+      "required": ["summary"],
+      "additionalProperties": false,
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "One sentence on how the conversation is decided. Shown to the player on the brief, so it must give away nothing private."
+        },
+        "explain": {
+          "type": "array",
+          "description": "The rules in plain words, shown to the player in the debrief once the conversation is over. May name private figures. Never sent to the model.",
+          "maxItems": 10,
+          "items": { "type": "string", "minLength": 1, "maxLength": 400 }
+        },
+        "npc_rules": {
+          "type": "array",
+          "description": "Standing instructions the NPC holds to on every turn.",
+          "maxItems": 8,
+          "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+        },
+        "facts": {
+          "type": "array",
+          "description": "The figures and fixed points both sides argue from. Public facts are shown on the brief and may be said by either side; a private fact stays in the engine and is never put in a prompt unless sayable is true.",
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "required": ["id", "label", "value"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "$ref": "#/$defs/LogicId" },
+              "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+              "value": { "type": ["number", "string"] },
+              "unit": { "$ref": "#/$defs/LogicUnit" },
+              "visibility": { "type": "string", "enum": ["public", "private"] },
+              "sayable": {
+                "type": "boolean",
+                "description": "Whether the NPC may say it. Defaults to true for a public fact and false for a private one."
+              }
+            }
+          }
+        },
+        "moves": {
+          "type": "array",
+          "description": "The discrete things a player can do that count. Code finds a move when it can (detect.phrases, detect.number); the model reports it against the written description when code cannot (detect.model).",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": ["id", "label", "detect"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "$ref": "#/$defs/LogicId" },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80,
+                "description": "The move in the past tense, as the checklist shows it: 'Cited comparable listings'."
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 300,
+                "description": "The definition the model judges by. Required when detect.model is true."
+              },
+              "detect": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "properties": {
+                  "phrases": {
+                    "type": "array",
+                    "description": "Whole-word phrases, matched without regard to case or Latin accents.",
+                    "minItems": 1,
+                    "maxItems": 40,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+                  },
+                  "with": {
+                    "type": "array",
+                    "description": "With phrases: the same sentence must also say one of these. An invitation is a frame ('would you want to') and a plan ('coffee'); either alone is small talk.",
+                    "minItems": 1,
+                    "maxItems": 40,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+                  },
+                  "number": {
+                    "type": "string",
+                    "enum": ["money", "percent", "money_or_percent", "any"],
+                    "description": "The move is made by naming a figure of this kind. money_or_percent is an ask: a sum, or a percentage however it is put."
+                  },
+                  "both": {
+                    "type": "boolean",
+                    "description": "The line must say one of phrases and name a figure of the kind in number: 'comps' alone cites nothing. Needs phrases and number."
+                  },
+                  "model": {
+                    "type": "boolean",
+                    "description": "The model reports the move each turn, as a true/false in player_moves."
+                  },
+                  "unless_negated": {
+                    "type": "boolean",
+                    "description": "A phrase after 'not' or 'don't' in its clause does not count. For a phrase that announces an intention ('walk away'), never for one that is itself the act ('gracias')."
+                  },
+                  "unless_asked": {
+                    "type": "boolean",
+                    "description": "A phrase inside a question does not count: 'is the replacement the same model?' chooses nothing. For a move that is a decision."
+                  },
+                  "question": {
+                    "type": "boolean",
+                    "description": "The move is made by a line that asks a question: a sentence that ends in a question mark or, in Japanese, with か."
+                  },
+                  "order": {
+                    "type": "boolean",
+                    "description": "The move is made when an item that names it (order.items[].counts_as) is put on the bill."
+                  }
+                }
+              },
+              "visibility": {
+                "type": "string",
+                "enum": ["public", "hidden"],
+                "description": "A public move is on the player's checklist during the conversation. A hidden one is shown only in the debrief."
+              }
+            }
+          }
+        },
+        "stages": {
+          "type": "array",
+          "description": "Counted steps the conversation moves through, in order. The scenario's opening line plays the first. A stage is completed by a line the player says after the NPC has played it: one of its advance_on moves, or any line at all for any_reply (after after_replies replies of the NPC). When code finds the move, the reply to that line is already played from the next stage; when only the model can judge it, the reply after that one is. Completing the last stage ends the conversation if it has ends. Cannot be combined with negotiation.",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "required": ["id", "label", "instruction", "advance_on"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "$ref": "#/$defs/LogicId" },
+              "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+              "instruction": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "description": "What the NPC does in its replies while the conversation is in this stage."
+              },
+              "follow_up": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "description": "What the NPC does in the stage's replies after its first, in place of instruction: 'ask the question' then 'probe the answer'. The scenario's opening line is the first stage's first reply."
+              },
+              "advance_on": {
+                "type": "array",
+                "description": "The ids of the moves that complete the stage, and/or any_reply: the stage lasts one reply of the NPC (or after_replies of them), and the player's next line completes it whatever it says.",
+                "minItems": 1,
+                "items": { "$ref": "#/$defs/LogicId" }
+              },
+              "after_replies": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 6,
+                "description": "With any_reply: how many replies the NPC gives in the stage before the player's next line completes it. Default 1."
+              },
+              "ends": {
+                "type": "string",
+                "enum": ["success", "failure"],
+                "description": "On the last stage only: completing it ends the conversation this way."
+              },
+              "counts_earlier": {
+                "type": "boolean",
+                "description": "A move made before the stage was reached also completes it, so the stage is skipped. For a checklist item ('gave the order number'), not for a count ('held the line once more')."
+              },
+              "needs": {
+                "type": "array",
+                "description": "Moves the player must have made, on any turn so far, before the stage can be completed: asking counts only once it has been earned. With any_reply, the stage is replayed until they have been made.",
+                "items": { "$ref": "#/$defs/LogicRequirement" }
+              },
+              "unmet": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "description": "What the NPC does when the player makes an advance_on move without what the stage needs. Only with needs."
+              },
+              "unmet_line": {
+                "$ref": "#/$defs/LogicLine",
+                "description": "A line in the NPC's voice for that moment, used in place of a reply to it that had to be thrown away. One line, or a list the engine rotates through. Only with needs."
+              },
+              "withhold": {
+                "type": "array",
+                "description": "What the NPC does not grant while the conversation is in this stage, as whole-word phrases ('refund', 'store credit'). Every reply is checked: one that says a phrase other than to refuse it, ask about it or repeat the player's request is not shown. Requires line.",
+                "minItems": 1,
+                "maxItems": 12,
+                "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+              },
+              "line": {
+                "$ref": "#/$defs/LogicLine",
+                "description": "A line in the NPC's voice that plays this stage, used in place of a reply that granted what the stage withholds. One line, or a list of wordings the engine rotates through. Must not itself grant anything in withhold."
+              }
+            }
+          }
+        },
+        "show_stages": {
+          "type": "boolean",
+          "description": "Show the player which stage the conversation is in while it is played ('Question 2 of 4'). Off by default: the stages are then shown only in the debrief."
+        },
+        "fail_on": {
+          "type": "array",
+          "description": "Moves that end the conversation as a failure: the turn they are made, or the turn they have been made at_least times.",
+          "items": { "$ref": "#/$defs/LogicRequirement" }
+        },
+        "success_requires": {
+          "type": "array",
+          "description": "Moves without which the conversation cannot end as a success, whatever its meters say. On stages whose last one ends in success this is the verdict: completing the last stage ends the conversation, as a success only if these were made. Not with negotiation.",
+          "items": { "$ref": "#/$defs/LogicRequirement" }
+        },
+        "endings": {
+          "type": "object",
+          "description": "What an ending decided by the stages or by fail_on is called, for the player. A negotiation names its own in negotiation.outcomes.",
+          "additionalProperties": false,
+          "properties": {
+            "success": { "$ref": "#/$defs/LogicEnding" },
+            "failure": { "$ref": "#/$defs/LogicEnding" }
+          }
+        },
+        "negotiation": {
+          "type": "object",
+          "description": "One figure being bargained over. The engine reads the player's figure, compares it with the NPC's, and rules: accept, hold, call it a lowball, concede the next step, or make the final offer.",
+          "required": ["player_wants", "plausible", "opening"],
+          "additionalProperties": false,
+          "properties": {
+            "quantity": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40,
+                  "description": "What is being negotiated, as a noun: 'price', 'rent', 'fee'."
+                },
+                "unit": { "$ref": "#/$defs/LogicUnit" },
+                "scale": {
+                  "type": "string",
+                  "enum": ["none", "hundreds", "thousands"],
+                  "description": "How short spoken forms are read: under 'thousands', 'thirteen five' is 13,500 and '14' is 14,000; under 'hundreds', 'fifteen forty' is 1,540."
+                },
+                "percent_of": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "The amount a percentage is counted from (the current rent, the current salary). With it, '7 percent' in a line is read as the figure that much above it, worked out by the engine and rounded to round_to, and the NPC is held to the same arithmetic."
+                }
+              }
+            },
+            "player_wants": {
+              "type": "string",
+              "enum": ["lower", "higher"],
+              "description": "Whether a lower or a higher figure is better for the player."
+            },
+            "player_party": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "description": "How the ruling names the player to the NPC: 'the buyer', 'the tenant'."
+            },
+            "plausible": {
+              "type": "array",
+              "description": "[lowest, highest]: the range in which a number is taken to be this figure. Numbers outside it (a mileage, a year) are ignored.",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": { "type": "number" }
+            },
+            "opening": { "type": "number", "description": "The NPC's figure when the conversation starts." },
+            "ladder": {
+              "type": "array",
+              "description": "The figures the NPC concedes, in order, one per earned step.",
+              "maxItems": 8,
+              "items": { "type": "number" }
+            },
+            "concede_on": {
+              "type": "array",
+              "description": "What earns a ladder step: 'offer' (a first serious offer, or one that improves on the player's best by min_raise) and the ids of moves code can find, each good for one step.",
+              "items": { "type": "string" }
+            },
+            "min_raise": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "How far an offer must improve on the player's last counted offer to earn a step."
+            },
+            "lowball": {
+              "type": "number",
+              "description": "An offer past this figure earns nothing and is called what it is."
+            },
+            "final": {
+              "type": "object",
+              "description": "The last offer, made once the ladder is spent.",
+              "required": ["value"],
+              "additionalProperties": false,
+              "properties": {
+                "value": { "type": "number" },
+                "note": {
+                  "type": "string",
+                  "maxLength": 120,
+                  "description": "What comes with it: 'with four new tires, out the door'."
+                },
+                "concede_on": {
+                  "type": "array",
+                  "description": "What brings it out once the ladder is spent: 'offer' and/or the ids of moves code can find, as on the ladder. Default: offer.",
+                  "items": { "type": "string" }
+                },
+                "conditional": {
+                  "type": "boolean",
+                  "description": "The last offer comes with terms (its note, which is then required): 'on an 18-month lease'. The NPC does not take that figure before making the offer, because the terms are what buy it."
+                }
+              }
+            },
+            "limit": {
+              "type": "number",
+              "description": "The figure the NPC never crosses. Private: it is checked against the ladder and never put in a prompt."
+            },
+            "target": {
+              "type": "number",
+              "description": "The player's stated goal, shown beside the two figures on the table."
+            },
+            "range": {
+              "type": "object",
+              "description": "The range both sides argue from, as the ids of two facts: what comparable cars sell for, what comparable units rent for. Both must be figures in the negotiation's unit that the NPC may say. The engine tells the NPC where its figure stands against the range (above it, within it, at its top) and refuses a reply that puts a figure anywhere else: 'still within the range', said of a price above it.",
+              "required": ["low", "high"],
+              "additionalProperties": false,
+              "properties": {
+                "low": { "$ref": "#/$defs/LogicId" },
+                "high": { "$ref": "#/$defs/LogicId" }
+              }
+            },
+            "round_to": { "type": "number", "exclusiveMinimum": 0 },
+            "lines": {
+              "type": "object",
+              "description": "Lines in the NPC's voice that obey each ruling, used where the model's reply does not: to finish a reply that left the figure out, or in place of one that broke the ruling. Each is one line or a list of wordings the engine rotates through, and each must contain {price}, the NPC's figure. {offer} is the player's figure, {label} the quantity, {note} the final offer's note.",
+              "additionalProperties": false,
+              "properties": {
+                "hold": { "$ref": "#/$defs/LogicLine" },
+                "lowball": { "$ref": "#/$defs/LogicLine" },
+                "counter": { "$ref": "#/$defs/LogicLine" },
+                "final": { "$ref": "#/$defs/LogicLine" },
+                "hold_final": { "$ref": "#/$defs/LogicLine" },
+                "accept": { "$ref": "#/$defs/LogicLine" },
+                "choice": {
+                  "$ref": "#/$defs/LogicLine",
+                  "description": "With final.conditional: the line that states both standing offers, the final one ({price}{note}) and the figure that holds without its terms ({plain}). Must contain {plain}."
+                },
+                "nothing": {
+                  "$ref": "#/$defs/LogicLine",
+                  "description": "With opening: 0: what the NPC says while it has offered nothing. Takes nothing in braces."
+                }
+              }
+            },
+            "outcomes": {
+              "type": "array",
+              "description": "How a deal is judged by its figure, best first. Only the last may leave out at_or_better.",
+              "maxItems": 6,
+              "items": {
+                "type": "object",
+                "required": ["id", "label"],
+                "additionalProperties": false,
+                "properties": {
+                  "id": { "$ref": "#/$defs/LogicId" },
+                  "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+                  "text": { "type": "string", "maxLength": 300 },
+                  "ending": { "type": "string", "enum": ["success", "failure"] },
+                  "at_or_better": { "type": "number" }
+                }
+              }
+            },
+            "meters": {
+              "type": "object",
+              "description": "State variables the engine sets from the ledger instead of the model: gap_closed (how much of the distance between the two sides has gone) or conceded (how far down its ladder the NPC has come).",
+              "additionalProperties": { "type": "string", "enum": ["gap_closed", "conceded"] }
+            }
+          }
+        },
+        "meters": {
+          "type": "object",
+          "description": "For a conversation with no negotiation: state variables the engine sets from its own record instead of the model. stage_progress is the share of the stages completed; requirements_met the share of success_requires done; {stages: [...]} the share of the named stages completed; {move, of} how often a move has been made, out of a count, as a share of 100; {count} how often a move has been made, as a plain tally. A negotiation names its meters in negotiation.meters.",
+          "additionalProperties": {
+            "oneOf": [
+              { "type": "string", "enum": ["stage_progress", "requirements_met"] },
+              {
+                "type": "object",
+                "required": ["stages"],
+                "additionalProperties": false,
+                "properties": {
+                  "stages": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/LogicId" } }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["move"],
+                "additionalProperties": false,
+                "properties": {
+                  "move": { "$ref": "#/$defs/LogicId" },
+                  "of": { "type": "integer", "minimum": 1 }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["count"],
+                "additionalProperties": false,
+                "properties": {
+                  "count": { "$ref": "#/$defs/LogicId" }
+                }
+              }
+            ]
+          }
+        },
+        "order": {
+          "type": "object",
+          "description": "A bill the engine keeps (a café, a shop). The NPC takes the order in its own words; which items are on the bill, and what it comes to, are code's. An item is ordered by a sentence that names it with a quantity ('un cortado', 'two croissants') or with one of frames; a question orders only with both; a sentence that asks about an item orders nothing. Every price the NPC says must be an item's or the bill's total.",
+          "required": ["items"],
+          "additionalProperties": false,
+          "properties": {
+            "unit": { "$ref": "#/$defs/LogicUnit" },
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 40,
+              "items": {
+                "type": "object",
+                "required": ["id", "label", "price", "phrases"],
+                "additionalProperties": false,
+                "properties": {
+                  "id": { "$ref": "#/$defs/LogicId" },
+                  "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+                  "price": { "type": "number", "exclusiveMinimum": 0 },
+                  "phrases": {
+                    "type": "array",
+                    "description": "How the item is named in the player's line, plural forms included. Matched without regard to case or Latin accents; the longest name wins where two overlap.",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+                  },
+                  "counts_as": {
+                    "$ref": "#/$defs/LogicId",
+                    "description": "A move, declared with detect.order: true, made when the item is put on the bill."
+                  }
+                }
+              }
+            },
+            "frames": {
+              "type": "array",
+              "description": "Words that make a sentence an order when it names an item without a quantity: 'quisiera', 'por favor'. A frame that is itself a question ('もらえますか') also orders in a question without a quantity.",
+              "maxItems": 40,
+              "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+            },
+            "asking": {
+              "type": "array",
+              "description": "Words that make a sentence a question about an item, which orders nothing, beyond the built-in ones ('how much is', 'cuánto cuesta', 'tienen').",
+              "maxItems": 40,
+              "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+            },
+            "bill_on": {
+              "$ref": "#/$defs/LogicId",
+              "description": "The move that asks for the total. The reply to it must state the total the engine added up."
+            },
+            "lines": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "bill": {
+                  "$ref": "#/$defs/LogicLine",
+                  "description": "A line in the NPC's voice that gives the bill, with {total}. Required with bill_on."
+                }
+              }
+            }
+          }
+        },
+        "numbers": {
+          "type": "object",
+          "description": "For a scenario with fixed amounts and no negotiation: which figures in the NPC's lines the engine checks. A checked figure must be a sayable fact or one the player has said.",
+          "additionalProperties": false,
+          "properties": {
+            "unit": { "$ref": "#/$defs/LogicUnit" },
+            "check": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": { "type": "number" }
+            },
+            "strict_money": {
+              "type": "boolean",
+              "description": "Check every amount written as money, whatever its size."
+            },
+            "percent": {
+              "type": "boolean",
+              "description": "Check every percentage too ('a 12% raise'), where the unit is money."
+            },
+            "scale": { "type": "string", "enum": ["none", "hundreds", "thousands"] },
+            "fallback": {
+              "$ref": "#/$defs/LogicLine",
+              "description": "A line in the NPC's voice that states no amount, used in place of a reply that stated one it may not. One line, or a list of wordings the engine rotates through."
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {
+    "LogicId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "LogicUnit": {
+      "type": "string",
+      "enum": ["usd", "usd_per_month", "usd_per_hour", "eur", "jpy", "percent", "number"]
+    },
+    "LogicEnding": {
+      "type": "object",
+      "required": ["label"],
+      "additionalProperties": false,
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "text": { "type": "string", "maxLength": 300 },
+        "line": {
+          "$ref": "#/$defs/LogicLine",
+          "description": "The NPC's own last line for this ending: said when the conversation is decided on the player's final line, and in place of a closing line of the model's that could not be used. With one on both endings, a verdict that turns on a move only the model can judge waits for the player's last line. One line, or a list of wordings."
+        }
+      }
+    },
+    "LogicRequirement": {
+      "description": "A move, or a move and how many times it must have been made.",
+      "oneOf": [
+        { "$ref": "#/$defs/LogicId" },
+        {
+          "type": "object",
+          "required": ["move"],
+          "additionalProperties": false,
+          "properties": {
+            "move": { "$ref": "#/$defs/LogicId" },
+            "at_least": { "type": "integer", "minimum": 1 }
+          }
+        }
+      ]
+    },
+    "LogicLine": {
+      "description": "One line in the NPC's voice, or several wordings of it.",
+      "oneOf": [
+        { "type": "string", "minLength": 1, "maxLength": 240 },
+        {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "items": { "type": "string", "minLength": 1, "maxLength": 240 }
+        }
+      ]
+    },
     "DifficultyPreset": {
       "type": "object",
       "additionalProperties": false,

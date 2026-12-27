@@ -104,6 +104,26 @@ objective**: the scenario's goals as a numbered list. Under them a row of facts
 gives **You play**, **Estimated length**, **Turn limit**, **Content rating** and
 **Voice**.
 
+Under the situation, **How this is decided** states the scenario's rules. A
+conversation here is not decided by the character's mood: each scenario
+declares rules, and the app plays them and keeps the score while the model
+plays the character. The brief shows as much of them as you are meant to know
+going in:
+
+- the rules in a sentence or two;
+- **Where it starts**, in a negotiation: the figure the other person opens at
+  (or **Nothing yet**), and **Your target**;
+- **What you know going in**: the facts both sides argue from, such as the list
+  price and what comparable cars sell for;
+- **How it runs**, where the conversation moves through steps, and **On the
+  menu**, with prices, where it keeps a bill;
+- **What counts**: the things the rules look for. One marked **needed** has to
+  happen for a good ending, and one marked *2 times* has to happen twice.
+
+What the scenario keeps back is not here: the other person's limit, the steps
+they have to give, and anything that would end the conversation against you.
+You find those by talking, and the debrief shows them afterwards.
+
 Next come the two decisions that change the conversation:
 
 - **Difficulty**: how the character will behave. Each level says what it does
@@ -114,7 +134,11 @@ Next come the two decisions that change the conversation:
 
 **Session setup** groups the mechanical settings in one quieter card: **Input
 mode**, **Audio output**, **Language**, **Privacy** and an optional **Variation
-seed**. Under **Privacy**, **Save transcript locally** keeps the transcript for
+seed**. Once voice is installed, **Hands-free voice** is the input mode chosen
+for you and is marked **recommended**; **Push-to-talk voice** and **Text only**
+are the other two. Until then the voice modes read **Not installed**, each with
+a button that installs voice from the brief. Under **Privacy**, **Save
+transcript locally** keeps the transcript for
 the debrief, and **Show the conversation meters** is on wherever the scenario
 allows meters. Beside the cards, **Runtime readiness** shows whether the model
 and the voice services are loaded, followed by **What this practises** and the
@@ -142,6 +166,9 @@ The conversation screen shows, from the top:
   any: one bar per meter on a scale of 0 to 100, each marked with how far the
   last turn moved it, for example *▲ +5 this turn*. The panel notes that the
   meters are not moods.
+- **What decides this**, in every scenario that has rules: where the rules
+  stand, kept by the app turn by turn. See
+  [What decides this](#what-decides-this) below.
 - The transcript. The character's first line is labelled **Opening**, because
   it comes before the first exchange. After that each exchange is labelled
   **Turn N**: one turn is your message plus the reply to it, so both carry the
@@ -180,6 +207,68 @@ message until the scene has updated. Either way the screen says **Session
 ended.** with the outcome, and offers **Generate debrief** and **Back to
 library** (**Back to home** in the demo).
 
+### What decides this
+
+The **What decides this** panel is the app's own record, not the model's. It
+sits beside the conversation, under the name of the person you are talking to
+(above the transcript in a narrow window), and stays in view while the page
+scrolls. It is brought up to date with every reply, and it shows only what has
+been said out loud:
+
+- **On the table**, in a negotiation: the other person's figure, **Your
+  offer** (**None yet** until you make one) and **Your target**. A last offer
+  is marked **Final offer**, and once you agree the panel shows **Agreed**
+  with the figure. The app reads the amounts and does the comparing: an offer
+  of $12,000 against a price of $15,500 is $3,500 lower, whatever the model
+  would have made of it, and the character is told so before they answer.
+- **The bill**, where you order things: each item, its amount and the
+  **Total**, added up by the app from the scenario's price list.
+- **Where you are**, where the conversation runs in steps: *Step 2 of 4* with
+  the step's name, and the list of steps with the current one marked.
+- **What counts**: each thing the rules look for, ticked when you have done it
+  and lit for a moment on the turn that earned it. Something needed more than
+  once shows *1 of 2*.
+- **Show the rules** opens the rules in a sentence, the facts you went in
+  knowing and, in a scenario with a bill, the menu.
+
+When the rules reach a verdict the panel states it in the scenario's own
+words, for example **A fair deal**, with what ended the conversation or what
+was still missing if it went against you. The panel is shown whether or not
+the meters are: the meters are how the character feels, and this is how the
+conversation is decided.
+
+### Talking instead of typing
+
+With **Hands-free voice** you press nothing. The status area in the reply box
+stays at the bottom of the window, so it is on screen wherever the page is
+scrolled to, and it says whose turn it is:
+
+- **Your turn**: your microphone is on. Just talk. The first time, the app asks
+  you to turn the microphone on; after that it opens by itself.
+- While you speak it reads **Hearing you**. When you stop, a ring and a timer
+  count the quiet up to the wait, for example *1.4 s / 3 s*. Speak again and
+  the count starts over, so a pause to think does not send half a sentence.
+  When it fills, your words are sent. **Send now** (or **Enter**) sends at once
+  and **Start over** discards what you said.
+- From then until the other person has finished thinking and speaking, the
+  status names whose turn it is (for example *Ray's turn*) and the microphone
+  button reads **Mic locked**. Your microphone is off, so you cannot talk over
+  the reply by accident, and it opens by itself when they finish.
+
+The wait is 3 seconds unless you choose another (2, 3, 4 or 5 seconds) under
+**Listening settings** in the reply box, or in Settings (**Voice output →
+Talking**; **Talking** in the demo). **Check my words before sending**, in the
+same place in Settings, shows what was heard and sends it only when you say
+so. Typing still works at any time: listening pauses while there is text in
+the reply box.
+
+With **Push-to-talk voice** you hold the microphone button, or **Space** when
+you are not typing, speak, and let go; your words are sent as soon as they are
+transcribed. It is the only mode in which you can cut in while the other
+person is speaking. See
+[Troubleshooting](troubleshooting.md#voice-unavailable) if the microphone does
+not behave as you expect.
+
 ### Leaving and coming back
 
 You do not have to finish a conversation in one sitting. While a conversation
@@ -214,6 +303,15 @@ debrief…**, then the **Session Debrief** shows:
 - The scenario, the number of turns, an overall score where the scenario's
   rubric gives one, and the outcome.
 - **Summary**.
+- **How this was decided**, in every scenario that has rules: the record the
+  app kept while you talked. It gives the verdict in the scenario's words; the
+  rules in plain language; **Turn by turn**, what each of your turns put
+  forward and what it earned; **What the rules were looking for**, with the
+  turn each thing was found on and whether fixed rules or the model recognised
+  it; and, in a negotiation, **The figures**, including the ones marked *kept
+  back until now*: the steps there were to give, the last offer there was, the
+  figure the other person would never go past, and what a deal left on the
+  table.
 - **Scorecard**: a score out of 100 for each rubric dimension, where the
   scenario defines them.
 - **Telemetry**: talk ratio, words per turn and questions asked, and

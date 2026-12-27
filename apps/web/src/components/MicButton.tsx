@@ -8,7 +8,11 @@ interface MicButtonProps {
   recordingSeconds: number
   isSubmitting: boolean
   disabled?: boolean
-  /** When true, button triggers start only; VAD drives the stop. */
+  /**
+   * When true, button triggers start only and something else drives the stop.
+   * The composer no longer records this way: in hands-free it shows this
+   * button only to switch the microphone on, and HandsFreeStatus after that.
+   */
   isHandsFree?: boolean
   onRequestPermission: () => void
   onRecordStart: () => void
@@ -51,7 +55,11 @@ export default function MicButton({
       <button
         type="button"
         onClick={onRequestPermission}
-        aria-label="Enable microphone access for push-to-talk"
+        aria-label={
+          isHandsFree
+            ? 'Enable microphone access to talk hands-free'
+            : 'Enable microphone access for push-to-talk'
+        }
         style={idleStyle}
       >
         Enable mic

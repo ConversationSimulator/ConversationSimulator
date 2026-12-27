@@ -33,14 +33,13 @@ opening:
     have questions about the renewal terms?
 goals:
   player_visible:
-    - "Negotiate the rent increase down to 5–7% (roughly $1,520–$1,560), or secure a longer lease at a lower rate"
-    - "Use your payment record and comparable market rents to make the case for a fair increase"
-    - "Stay professional — Patricia should want to keep you as a tenant, not dread the conversation"
+    - "Bring the rent down to $1,560 a month or less: the top of what comparable units list for"
+    - "Give Patricia reasons to move: comparable rents with figures, your payment record, the other apartment you could take, a longer lease"
+    - "Stay professional — Patricia stops working with a tenant who turns hostile"
   hidden:
-    - "Patricia's instructions from ownership are to achieve at least a 7% increase — she can accept less only with documented justification"
     - "Patricia genuinely prefers to keep reliable tenants over vacancy risk and turnover cost, but she will not volunteer this without prompting"
-    - "A longer lease term (18 or 24 months) gives Patricia a talking point with ownership and unlocks meaningful concessions"
-    - "Patricia's resistance softens measurably when the tenant cites specific comparable rents or mentions a credible alternative property"
+    - "A longer lease term gives Patricia something to take to ownership, and she listens closely when a tenant raises one"
+    - "Patricia's tone warms when the tenant cites specific comparable rents or mentions a credible alternative property"
 state:
   variables:
     deal_progress:
@@ -49,30 +48,49 @@ state:
       default: 0
       visibility: visible
       max_delta_per_turn: 20
+      description: >-
+        How much of the gap between your offer and Patricia's rent has closed
+        since your first serious offer. Worked out from the two figures on
+        the table; 100 is a signed renewal.
     perceived_fairness:
       min: 0
       max: 100
       default: 50
       visibility: hidden
       max_delta_per_turn: 15
+      description: >-
+        How fairly Patricia feels she is being dealt with. Rises with a
+        reasoned, civil case; falls with ultimatums, insults or accusations.
     firmness:
       min: 0
       max: 100
       default: 70
       visibility: hidden
       max_delta_per_turn: 12
+      description: >-
+        How firm Patricia sounds about the rent: her tone, not her figure.
+        Falls with comparable rents, a clean payment record or a real
+        alternative; rises with pressure and vague complaints.
     concession_level:
       min: 0
       max: 100
       default: 0
       visibility: visible
       max_delta_per_turn: 15
+      description: >-
+        How far Patricia has come down from the $1,624 in the notice toward
+        the lowest rent she has to give. Worked out from her figure; it
+        never falls.
     leverage:
       min: 0
       max: 100
       default: 35
       visibility: hidden
       max_delta_per_turn: 18
+      description: >-
+        How strong your position looks to Patricia. Rises with specific
+        comparable rents, your payment record and a credible alternative;
+        falls when you sound like you have nowhere else to go.
 difficulty:
   default: standard
   options:
@@ -81,16 +99,29 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Patricia is cordial and tells you what would help your case. Good for learning the basics."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "Realistic. Patricia presents the owner's position firmly, and moves when you give her a reason."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Patricia is formal and volunteers little. You have to ask the right questions and bring your own numbers."
+    adversarial:
+      patience: 10
+      volatility: 90
+      disclosure: 10
+      time_pressure: 80
+      label: Adversarial
+      description: "Patricia is curt and pressed for time. She shares nothing freely, and a weak argument loses her attention."
 events:
   - id: market_data_reward
     when:
@@ -101,10 +132,9 @@ events:
       The tenant has cited specific comparable rents or mentioned a credible
       alternative apartment they are actively considering. Acknowledge this
       seriously: "I hear you — the market has been moving in different
-      directions depending on the area." Begin to show flexibility: offer to
-      meet in the middle, or propose a longer lease term at a lower rate. Make
-      it feel like a collaborative search for a solution rather than a
-      confrontation.
+      directions depending on the area." Make it feel like a collaborative
+      search for a solution rather than a confrontation. What you do on the
+      rent this turn is in the RULING: follow it exactly.
     repeat: false
   - id: aggression_lockdown
     when:
@@ -113,11 +143,10 @@ events:
       threshold: 30
     npc_instruction: >-
       The tenant has become hostile, made ultimatums, or acted disrespectfully.
-      Remain professional and calm: "I understand this is frustrating, but I
-      need us to keep this conversation constructive. This is the rate ownership
-      has set and I can only work with you if we are talking reasonably."
-      Do not offer further concessions until the tone becomes genuinely
-      collaborative.
+      Remain professional and calm, and become more formal. The first time,
+      say in a sentence of your own that you want to keep this constructive.
+      After that do not say it again: just stay formal and brief. What you do
+      on the rent is in the RULING: follow it exactly.
     repeat: true
   - id: longer_term_offer
     when:
@@ -125,18 +154,257 @@ events:
       variable: deal_progress
       threshold: 45
     npc_instruction: >-
-      Things are moving in the right direction. Float the longer-term
-      compromise: "What if we did an 18-month lease at fifteen-forty? That
-      gives you price stability and it gives ownership predictability — I
-      can usually make that case." Ask whether they would consider it and wait
-      for their response.
+      Things are moving in the right direction, and you can see a renewal
+      coming together. If the tenant has not raised a longer lease, say that a
+      longer term is something ownership looks on favourably, and ask whether
+      they would consider one. Name no rent for it: the rent is in the RULING,
+      and you follow it exactly.
     repeat: false
+# The success ending is the signed renewal itself. deal_progress reaches 100
+# only when the rules below record a deal (logic.negotiation), and no meter
+# closes one: see docs/scenario-logic.md.
 ending_conditions:
   success:
     type: variable_above
     variable: deal_progress
-    threshold: 70
+    threshold: 99
   failure:
     type: variable_below
     variable: perceived_fairness
     threshold: 15
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+# Patricia's steps, her floor and what the longer lease buys are here and
+# nowhere else: they are never put in a prompt, so the model cannot give them
+# away or get them wrong.
+logic:
+  summary: >-
+    The rent is decided by rules, not by mood. Patricia comes down one step at
+    a time, and only for something new: a better offer, or a reason she has
+    not heard yet. Her lowest rent comes only with a longer lease.
+  explain:
+    - "Patricia opened at $1,624 a month and had three steps to give on a 12-month lease: $1,595, $1,575 and $1,552. She gave at most one per turn."
+    - "A step had to be earned by something new: your first serious offer, an offer at least $10 a month better than your last, or a reason she had not heard yet. Four reasons counted, once each: comparable rents with a figure, your payment record, the other apartment you could take, and a longer lease."
+    - "An offer under $1,480 a month, next to no increase at all, was a lowball. It earned nothing, and a reason given with it was not used up."
+    - "$1,552 was her floor on a 12-month lease: 7% over your current rent, the least ownership lets her sign. She never said so."
+    - "Her last offer, $1,540 a month, came only with an 18-month lease. Once you had put a longer lease forward and her three steps were spent, she made it. After that both offers stood, and the choice was yours."
+    - "She took any offer at or above the next figure she would have given anyway, at your number. Offering more than she needed was yours to avoid."
+    - "A rent you only cited, such as what other units list for, was not taken as your offer. Nor was one that came up without your plainly offering it: she asked whether you were offering it, and it counted only once you said yes."
+    - "A percentage was read as the rent it comes to on your current $1,450: 6% is $1,537 a month."
+    - "A renewal at $1,560 a month or less is inside what comparable units list for. Above that, you are paying over the market."
+    - "The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
+  npc_rules:
+    - "Every rent you quote is the monthly rent on a 12-month lease, unless the RULING gives other terms."
+    - "Say a rent in dollars a month. Never work out a percentage or a rent yourself."
+    - "Put no rent on a longer lease unless the RULING gives you one."
+    - "Never say what ownership's minimum is, and never call any figure a floor, a minimum or your lowest."
+  facts:
+    - id: current_rent
+      label: Current rent
+      value: 1450
+      unit: usd_per_month
+    - id: notice
+      label: The renewal notice (12% up)
+      value: 1624
+      unit: usd_per_month
+    - id: comps_low
+      label: Comparable units list from
+      value: 1520
+      unit: usd_per_month
+    - id: comps_high
+      label: Comparable units list up to
+      value: 1560
+      unit: usd_per_month
+    - id: floor
+      label: Patricia's floor on a 12-month lease (7% up)
+      value: 1552
+      unit: usd_per_month
+      visibility: private
+  moves:
+    - id: cited_comps
+      label: Cited comparable rents, with a figure
+      detect:
+        phrases:
+          - comps
+          - comparable
+          - comparables
+          - similar units
+          - similar apartments
+          - similar places
+          - similar two-bedrooms
+          - other units
+          - other apartments
+          - other buildings
+          - listing for
+          - list for
+          - lists for
+          - listed for
+          - listed at
+          - listings
+          - going for
+          - go for
+          - goes for
+          - renting for
+          - rent for
+          - rents for
+          - market rate
+          - market rent
+          - market rents
+          - market data
+          - neighbourhood
+          - neighborhood
+          - in the area
+          - in this area
+          - nearby
+          - down the street
+          - my research
+          - looked around
+        number: money
+        both: true
+    - id: payment_record
+      label: Pointed to a clean payment record
+      detect:
+        phrases:
+          - on time
+          - never late
+          - never been late
+          - never paid late
+          - never missed
+          - haven't missed
+          - have not missed
+          - not once late
+          - payment record
+          - payment history
+          - always paid
+          - always pay
+          - paid every month
+          - every month for two years
+          - two years
+          - good tenant
+          - reliable tenant
+          - great tenant
+          - model tenant
+          - long-term tenant
+    - id: alternative
+      label: Named somewhere else to rent
+      detect:
+        phrases:
+          - viewing
+          - another building
+          - other building
+          - another apartment
+          - other apartment
+          - another place
+          - other place
+          - another unit
+          - somewhere else
+          - elsewhere
+          - move out
+          - moving out
+          - i'll move
+          - i will move
+          - ready to move
+          - willing to move
+          - prepared to move
+          - have to move
+          - other options
+          - another option
+          - found a place
+          - give notice
+          - not renew
+          - won't renew
+          - walk away
+        unless_negated: true
+    - id: longer_lease
+      label: Put a longer lease forward
+      detect:
+        phrases:
+          - 18 month
+          - 18-month
+          - eighteen month
+          - eighteen-month
+          - 18 months
+          - eighteen months
+          - 24 month
+          - 24-month
+          - 24 months
+          - twenty-four month
+          - twenty-four months
+          - two-year lease
+          - two year lease
+          - 2-year lease
+          - 2 year lease
+          - year and a half
+          - longer lease
+          - longer term
+          - longer-term
+          - longer commitment
+          - sign for longer
+          - stay longer
+          - extend the lease
+          - multi-year
+        unless_negated: true
+  negotiation:
+    quantity:
+      label: rent
+      unit: usd_per_month
+      scale: hundreds
+      percent_of: 1450
+    player_wants: lower
+    player_party: the tenant
+    plausible: [1000, 2500]
+    opening: 1624
+    ladder: [1595, 1575, 1552]
+    concede_on: [offer, cited_comps, payment_record, alternative, longer_lease]
+    min_raise: 10
+    lowball: 1480
+    final:
+      value: 1540
+      note: on an 18-month lease
+      concede_on: [longer_lease]
+      conditional: true
+    limit: 1552
+    target: 1560
+    range:
+      low: comps_low
+      high: comps_high
+    round_to: 1
+    lines:
+      hold:
+        - "I understand, but the rent I can offer is {price}."
+        - "As things stand, I'm at {price} on a twelve-month lease."
+        - "I don't have a reason to move from {price}."
+      lowball:
+        - "I can't take {offer} to ownership. The rent is {price}."
+        - "I can't treat {offer} as a serious figure. I'm at {price}."
+      counter:
+        - "Let me see what I can do. I can bring it to {price}."
+        - "All right. I can go to {price}."
+        - "I think I can make the case for {price}."
+      final: "Here is what I can do: {price}{note}. That is my final offer."
+      hold_final:
+        - "That was my final offer: {price}{note}."
+        - "{price}{note} is as far as I can go."
+      choice:
+        - "On an 18-month lease it is {price}. On twelve months it is {plain}. Those are the two offers I have."
+        - "My final offer is {price}{note}. On a twelve-month lease, it is {plain}."
+      accept: "{price}{note}. I'll draw up the renewal."
+    outcomes:
+      - id: best
+        label: Her lowest rent
+        text: The lowest rent Patricia had, and it took a longer lease to get it.
+        at_or_better: 1540
+      - id: floor
+        label: At her floor
+        text: At or under the least ownership lets her sign on a 12-month lease.
+        at_or_better: 1552
+      - id: fair
+        label: A fair renewal
+        text: Inside what comparable units list for.
+        at_or_better: 1560
+      - id: over
+        label: Over the market
+        text: Comparable units list for $1,520 to $1,560 a month.
+        ending: failure
+    meters:
+      deal_progress: gap_closed
+      concession_level: conceded

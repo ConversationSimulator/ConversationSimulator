@@ -69,20 +69,50 @@ function toMono(audio: AudioBuffer): Float32Array {
   return mono
 }
 
+/** The part of a recording to keep, in milliseconds from its start. */
+export interface RecordingTrim {
+  startMs: number
+  /** Null keeps everything to the end. */
+  endMs: number | null
+}
+
+// A cut that would leave less than this is not applied. The cut points come
+// from a clock that is not the recorder's; when the two disagree badly the
+// whole recording is worth more than a sliver of it.
+const MIN_TRIMMED_SECONDS = 0.2
+
 /**
- * Decode a recording and re-encode it as 16 kHz mono WAV.
+ * Cut samples to the part `trim` names.
+ *
+ * The hands-free loop records from the moment the microphone opens until the
+ * wait after the player's last word has run out, so what it holds is the
+ * utterance with silence on both sides. Sending only the utterance keeps the
+ * upload small and gives speech-to-text nothing to mishear in the silence.
+ */
+export function trimSamples(samples: Float32Array, sampleRate: number, trim: RecordingTrim): Float32Array {
+  const clamp = (index: number) => Math.max(0, Math.min(samples.length, index))
+  const start = clamp(Math.floor((trim.startMs / 1000) * sampleRate))
+  const end = trim.endMs === null ? samples.length : clamp(Math.ceil((trim.endMs / 1000) * sampleRate))
+  if (end - start < MIN_TRIMMED_SECONDS * sampleRate) return samples
+  return samples.subarray(start, end)
+}
+
+/**
+ * Decode a recording and re-encode it as 16 kHz mono WAV, cut to `trim` when
+ * one is given.
  *
  * Rejects when this webview cannot decode the recording. An offline context
  * is used because decoding into one resamples to its rate, and because it
  * needs no audio device and no user gesture.
  */
-export async function toWavBlob(recording: Blob): Promise<Blob> {
+export async function toWavBlob(recording: Blob, trim?: RecordingTrim): Promise<Blob> {
   const Ctor = offlineContextCtor()
   if (Ctor == null) throw new Error('This webview has no audio decoder.')
   const context = new Ctor(1, 1, WAV_SAMPLE_RATE)
   const decoded = await context.decodeAudioData(await recording.arrayBuffer())
   if (decoded.length === 0) throw new Error('The recording is empty.')
-  return encodeWav(toMono(decoded), decoded.sampleRate)
+  const mono = toMono(decoded)
+  return encodeWav(trim ? trimSamples(mono, decoded.sampleRate, trim) : mono, decoded.sampleRate)
 }
 
 /**
@@ -90,11 +120,14 @@ export async function toWavBlob(recording: Blob): Promise<Blob> {
  * as it is when it cannot. Never rejects. A recording that could not be
  * converted is still worth sending, because a whisper.cpp setup with ffmpeg
  * reads it, and the engine's own refusal is clearer than a silent drop.
+ *
+ * `trim` cuts the WAV to part of the recording. A recording that could not be
+ * converted is sent whole.
  */
-export async function recordingForUpload(recording: Blob): Promise<Blob> {
+export async function recordingForUpload(recording: Blob, trim?: RecordingTrim): Promise<Blob> {
   if (recording.type.includes('wav')) return recording
   try {
-    return await toWavBlob(recording)
+    return await toWavBlob(recording, trim)
   } catch {
     return recording
   }

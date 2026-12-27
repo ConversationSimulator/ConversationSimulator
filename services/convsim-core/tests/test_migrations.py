@@ -393,3 +393,56 @@ def test_0019_adds_error_code_to_an_existing_database(tmp_path):
         assert get_job(conn, job_id)["error_code"] == "NETWORK"
     finally:
         db.close()
+
+
+def test_0020_gives_an_existing_session_room_for_its_logic_state(tmp_path):
+    """Migration 0020 applies to a database that already holds sessions: the
+    rows survive, gain a logic_state_json column that reads NULL (a session
+    played before its scenario had logic starts from the scenario's opening
+    state), and the turn pipeline's reader takes the migrated row."""
+    import json
+    import sqlite3
+
+    from convsim_core.scenario_logic import parse_logic
+    from convsim_core.services.turn_pipeline import session_logic_state
+    from convsim_core.storage.database import _DB_FILENAME
+
+    db_dir = tmp_path / "db"
+    db_dir.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_dir / _DB_FILENAME))
+    conn.row_factory = sqlite3.Row
+
+    _apply_migrations_before(conn, "0020_scenario_logic_state")
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(turn_sessions)")}
+    assert "logic_state_json" not in columns
+    conn.execute(
+        "INSERT INTO turn_sessions (session_id, scenario_id, flow_state, state_vars_json, "
+        "fired_events_json, turn_count, setup_json) "
+        "VALUES ('old', 'used_car_negotiation', 'PlayerTurnListening', '{}', '[]', 3, '{}')"
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database.open(str(db_dir))
+    try:
+        assert db.migrations_applied == len(MIGRATIONS)
+        conn = db.connection()
+        row = conn.execute("SELECT * FROM turn_sessions WHERE session_id = 'old'").fetchone()
+        assert row["turn_count"] == 3
+        assert row["logic_state_json"] is None
+
+        logic = parse_logic({
+            "summary": "One figure.",
+            "negotiation": {"player_wants": "lower", "plausible": [1, 100], "opening": 50, "ladder": [40]},
+        })
+        assert session_logic_state(logic, row).position == 50
+
+        conn.execute(
+            "UPDATE turn_sessions SET logic_state_json = ? WHERE session_id = 'old'",
+            (json.dumps({"position": 40, "steps": 1}),),
+        )
+        row = conn.execute("SELECT * FROM turn_sessions WHERE session_id = 'old'").fetchone()
+        state = session_logic_state(logic, row)
+        assert (state.position, state.steps) == (40, 1)
+    finally:
+        db.close()

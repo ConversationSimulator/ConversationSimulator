@@ -26,6 +26,7 @@ from convsim_prompt.types import (
     StateVariable,
     StateVariableCue,
 )
+from convsim_core.scenario_logic import LogicError, ScenarioLogic, brief_lines, parse_logic
 from convsim_core.scenario_state import (
     BASELINE_DESCRIPTIONS,
     ScenarioEvent,
@@ -40,8 +41,14 @@ def prompt_state_variables(
     overrides: Optional[Dict[str, Any]],
     events: Optional[List[ScenarioEvent]],
     ending_conditions: Optional[Dict[str, Any]],
+    exclude: Optional[List[str]] = None,
 ) -> List[StateVariable]:
     """The state variables a scenario's turn prompt and turn schema name (issue #580).
+
+    ``exclude`` names variables the scenario's logic drives (a negotiation's
+    "gap closed" meter). They are still played and still shown; the model is
+    not told about them and its turn schema has no place to move them, since
+    the engine sets them from the ledger.
 
     The variables ``played_variable_names`` picks, in its order, each with its
     range, per-turn clamp and meaning: the description the scenario authored,
@@ -52,7 +59,10 @@ def prompt_state_variables(
     """
     defs = build_variable_defs(overrides)
     variables: List[StateVariable] = []
+    driven = set(exclude or ())
     for name in played_variable_names(overrides, events, ending_conditions):
+        if name in driven:
+            continue
         definition = defs[name]
         description = definition.description
         cues: List[StateVariableCue] = []
@@ -95,6 +105,9 @@ class ScenarioInfo:
     state_variable_overrides: Optional[Dict[str, Any]] = None
     events: Optional[List[ScenarioEvent]] = None
     ending_conditions: Optional[Dict[str, Any]] = None
+    # The scenario's discrete logic (its ``logic`` block), which the turn
+    # pipeline enforces; None for a scenario that declares none.
+    logic: Optional[ScenarioLogic] = None
 
     def get_scenario_data(self, difficulty: str) -> ScenarioData:
         """Return a ScenarioData with difficulty settings and the played state applied."""
@@ -114,29 +127,37 @@ class ScenarioInfo:
             opening_npc_says=self.opening_npc_says,
             player_visible_goals=self.scenario_data.player_visible_goals,
             rubric=self.scenario_data.rubric,
-            state_variables=self._prompt_state_variables(),
+            state_variables=self._prompt_state_variables(model_only=True),
             summary=self.scenario_data.summary,
+            logic_brief=brief_lines(self.logic) if self.logic is not None else [],
+            logic_moves=[move.id for move in self.logic.model_moves] if self.logic is not None else [],
+            logic_rules_each_turn=self.logic is not None and self.logic.rules_each_turn,
         )
 
     def played_variables(self) -> List[str]:
         """The variables this scenario plays (``played_variable_names``), in order.
 
-        The ones its turn schema takes and its meters may show (issue #580);
-        [] for a scenario with no state of its own, and for a state block it
-        cannot read, whose turns are then sent the open schema.
+        The ones its meters may show (issue #580), the ones its logic drives
+        included; [] for a scenario with no state of its own, and for a state
+        block it cannot read, whose turns are then sent the open schema.
         """
         return [variable.name for variable in self._prompt_state_variables()]
 
-    def _prompt_state_variables(self) -> List[StateVariable]:
+    def _prompt_state_variables(self, *, model_only: bool = False) -> List[StateVariable]:
         """``prompt_state_variables`` of this scenario; [] for a state block it cannot read.
+
+        With ``model_only``, without the variables the scenario's logic
+        drives: the ones the model is told about and its turn schema takes.
 
         A workbench draft need not validate. Its turns fail on a malformed
         variable as they always have (``build_variable_defs`` in the turn
         pipeline); resolving the scenario for its debrief must not.
         """
+        exclude = self.logic.derived_variables if (model_only and self.logic is not None) else None
         try:
             return prompt_state_variables(
                 self.state_variable_overrides, self.events, self.ending_conditions,
+                exclude=exclude,
             )
         except (TypeError, ValueError, AttributeError) as exc:
             logger.warning("State variables of %s could not be read: %s", self.scenario_data.scenario_id, exc)
@@ -634,6 +655,45 @@ def _events_from_yaml(raw: Dict[str, Any]) -> Optional[List[ScenarioEvent]]:
     return events or None
 
 
+def _response_style_from_yaml(raw: Dict[str, Any]) -> Optional[ResponseStyleOverrides]:
+    """A scenario's authored ``response_style.max_words``, or None for none.
+
+    Before this the pack loader never read the block, so every pack scenario
+    played at the 90-word default whatever its author wrote: Kenji at the
+    convenience store, authored at 40 words for a beginner, spoke in 90. The
+    reply-speed setting scales "the scenario's authored cap"; it now has one.
+    ``scenario.schema.json`` allows 10 to 500; a value outside that, or not a
+    whole number, is ignored.
+    """
+    section = raw.get("response_style")
+    if not isinstance(section, dict):
+        return None
+    max_words = section.get("max_words")
+    if isinstance(max_words, bool) or not isinstance(max_words, int) or not 10 <= max_words <= 500:
+        return None
+    return ResponseStyleOverrides(max_words=max_words)
+
+
+def logic_from_yaml(raw: Dict[str, Any], source: str = "") -> Optional[ScenarioLogic]:
+    """A scenario's ``logic`` block as the engine plays it, or None.
+
+    None for a scenario with no block, and for a block that cannot be
+    enforced as written: the pack validator refuses such a pack on import,
+    and a workbench draft plays without logic and says why in the log, as it
+    does for a rubric it cannot read.
+    """
+    block = raw.get("logic")
+    if block is None:
+        return None
+    state_section = raw.get("state") if isinstance(raw.get("state"), dict) else {}
+    variables = state_section.get("variables") if isinstance(state_section, dict) else None
+    try:
+        return parse_logic(block, variables=list(variables) if isinstance(variables, dict) else [])
+    except LogicError as exc:
+        logger.warning("Logic of %s cannot be enforced and is ignored: %s", source or "scenario", exc)
+        return None
+
+
 # The id pattern rubric.schema.json gives a dimension. The ids become a JSON
 # schema enum and prompt text, so a dimension whose id breaks it is left out.
 _RUBRIC_DIMENSION_ID = re.compile(r"^[a-z0-9_]+$")
@@ -725,9 +785,9 @@ def load_scenario_info_from_pack(
     """Load a ScenarioInfo by reading scenario (and NPC) YAML files from a pack directory.
 
     Parses the full engine surface — difficulty presets, scenario events,
-    ending conditions, state-variable overrides and the rubric — so pack
-    scenarios play with the same mechanics as built-in ones (not just a
-    neutral "standard" preset). Raises ``ValueError`` or ``OSError`` if the
+    ending conditions, state-variable overrides, the rubric, the authored
+    reply length and the scenario's logic — so pack scenarios play with the
+    same mechanics as built-in ones (not just a neutral "standard" preset). Raises ``ValueError`` or ``OSError`` if the
     scenario or NPC files cannot be read or parsed; a rubric that cannot be
     read leaves the scenario without one instead (``_load_rubric``).
     """
@@ -783,6 +843,7 @@ def load_scenario_info_from_pack(
         player_role_label=player_role.get("label") or "Player",
         player_role_brief=player_role.get("brief") or "",
         npc=npc,
+        response_style=_response_style_from_yaml(raw),
         player_visible_goals=player_visible_goals,
         rubric=_load_rubric(pack_dir, scenario_file, raw),
         summary=str(raw.get("summary") or "").strip(),
@@ -797,6 +858,7 @@ def load_scenario_info_from_pack(
         state_variable_overrides=state_variable_overrides,
         events=_events_from_yaml(raw),
         ending_conditions=ending_conditions,
+        logic=logic_from_yaml(raw, scenario_rel_path),
     )
 
 

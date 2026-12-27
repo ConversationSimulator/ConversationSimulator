@@ -574,12 +574,15 @@ Where the app shows that voice is not installed:
 - The Home screen's **Voice input** and **Voice output** rows read **Not
   installed** (full app; the demo's Home has no voice rows).
 - On the Conversation Brief, the **Session setup** card opens with **Add
-  voice**. **Push-to-talk voice** and **Hands-free voice (VAD)** are marked
-  **Not installed**, each with an **Install voice** button, and **NPC voice
-  (TTS)** reads **— not installed**. Those buttons bring the card's **Install
-  voice** button into view; only that button starts the download.
+  voice**. **Hands-free voice** and **Push-to-talk voice** are marked **Not
+  installed**, each with an **Install voice** button, and **NPC voice (TTS)**
+  reads **— not installed**. Those buttons bring the card's **Install voice**
+  button into view; only that button starts the download.
 - **Settings → Voice output** lists **Voice readiness** for the microphone,
-  STT, VAD and TTS, each with what is missing.
+  STT, VAD and TTS, each with what is missing. A hands-free conversation
+  needs the microphone and STT only: it listens by loudness, and **VAD: not
+  available** does not stop it. The microphone's noise calibration works
+  without VAD too.
 
 If the install does not finish, the card says why and offers **Try again**:
 
@@ -600,6 +603,37 @@ English, Spanish, French, Italian, Portuguese and Hindi, and in any other
 language the reply stays text (the brief says so). If your speech is not
 transcribed, the conversation shows *Speech could not be transcribed* and the
 typed box still works.
+
+In a **hands-free** conversation you press nothing: the status area in the
+reply box says whose turn it is, and a timer counts the quiet after you stop
+talking (3 seconds unless you chose another wait) before your words are sent.
+If it does not behave as you expect:
+
+- **It stays on *Your turn* while you talk.** Your voice is under the speech
+  level. Open **Listening settings** in the reply box and run the noise
+  calibration, or move the **Silence threshold** slider toward *quieter*.
+- **It sends before you have finished.** Choose a longer wait, up to 5
+  seconds, in **Listening settings** or in Settings (**Voice output →
+  Talking**; **Talking** in the demo). Speaking again while the timer counts
+  always starts it over.
+- **The microphone is locked.** It is the other person's turn. The microphone
+  stays off until they have finished thinking and speaking, and opens by
+  itself. Only push-to-talk can cut in.
+- **It says *Listening is paused*.** Press Space or **Resume listening**.
+  Listening pauses itself while there is text in the reply box, after two
+  recordings in a row could not be transcribed, and when a turn failed while
+  your next words were waiting: those words are put in the reply box, not
+  sent, for you to send or clear.
+- **It says the voice stopped before the reply was finished.** The character's
+  voice stalled, so the app stopped it and gave you the turn. The whole reply
+  is in the transcript, and the next reply is spoken as usual.
+- **It says it uses push-to-talk.** The app could not measure the microphone's
+  loudness, or the microphone went away. Hold the microphone button or Space
+  to speak.
+
+The repository's
+[voice setup reference](https://github.com/ConversationSimulator/ConversationSimulator/blob/main/docs/voice-setup.md#talking-in-a-conversation)
+describes each step of a hands-free turn.
 
 If the microphone is the problem, **Voice readiness** shows *permission
 denied* with *Allow microphone access in your browser or OS settings to use

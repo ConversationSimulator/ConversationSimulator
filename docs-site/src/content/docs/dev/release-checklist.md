@@ -260,6 +260,10 @@ python -m pytest tests/test_voice_smoke.py -v
 - [ ] STT returns a non-empty transcript for a real audio recording
 - [ ] TTS returns audio chunks with a non-null `cache_path`
 - [ ] Push-to-talk voice input works via the web UI (manual, requires microphone)
+- [ ] Hands-free voice holds a whole conversation with a real microphone, once on
+      speakers and once on a headset ([test script](/dev/voice-smoke-tests/#hands-free-test-script)):
+      nothing is pressed, the first word of each answer is heard, and the other
+      person's voice is never taken for the player's
 
 ### B.11 Steam Cloud sync verification
 
@@ -483,7 +487,7 @@ adapter) after the model has been downloaded and verified, then start a session.
 
 - [ ] Session starts and runs normally with no network connection
 - [ ] No error or network-related warning appears in the UI
-- [ ] Push-to-talk (if voice is enabled) still functions locally
+- [ ] Hands-free voice and push-to-talk (if voice is enabled) still function locally
 - [ ] Reconnecting the network does not trigger any sync or phone-home behavior
 
 ### E.9 Privacy controls

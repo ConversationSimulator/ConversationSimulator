@@ -175,6 +175,9 @@ it is checked by hand. Run it in the full app and in the demo.
 8. Unplug the microphone in the middle of a sentence: the reply box says it
    was disconnected and nothing is sent. Plug it in again: the status is
    *Your turn* without a press.
+9. Play one conversation on loudspeakers and one on a headset, and answer the
+   moment the NPC stops: the first word of the answer is in the transcript,
+   and the end of the NPC's voice is never taken for yours.
 9. Talk for two minutes: the last twenty seconds are counted down, and the
    turn is sent at the first pause after them, not in the middle of a
    sentence.

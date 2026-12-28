@@ -62,14 +62,9 @@ export const en = {
       heading: 'Your five conversations',
       subheading:
         'Each one is a real character with their own agenda. Play them in any order, as often as you like.',
-      loading: 'Loading conversations…',
       error: 'Could not load the conversations. Restart the app and try again.',
       empty: 'No conversations are available yet. Finish setup to unlock them.',
       ordinal: 'Conversation {{n}}',
-      role: 'You play: {{role}}',
-      language: 'in {{language}}',
-      start: 'Start',
-      startLabel: 'Start {{title}}',
     },
     upsell: {
       eyebrow: 'This is the demo',
@@ -95,6 +90,8 @@ export const en = {
         'Downloads the demo\'s AI model ({{size}} GB, {{license}}). Works offline afterwards.',
       setMeUpBundledDescription:
         'The demo\'s AI model ({{size}} GB, {{license}}) is included. Checks it and starts it. Works offline.',
+      choose: 'The demo uses one AI model. It downloads once and then runs entirely on your computer.',
+      chooseBundled: 'The demo uses one AI model. It came with the demo and runs entirely on your computer.',
       badge: 'Demo',
     },
     settings: {
@@ -221,6 +218,9 @@ export const en = {
       sending: 'Your mic is off while your words are sent.',
       reviewing: 'Nothing is sent until you choose to send it.',
       paused: 'Your mic is off. Resume to carry on by voice, or type your reply.',
+      // The last seconds of a turn that is nearly as long as a turn can be.
+      limitLeft: 'This turn has {{seconds}} s left. After that it is sent at your next pause.',
+      limitReached: 'This turn is at its limit. It is sent at your next pause.',
     },
     // The visible count of quiet, e.g. "1.4 s / 3 s".
     timer: {
@@ -229,6 +229,7 @@ export const en = {
     },
     notice: {
       notHeard: 'Didn’t catch that. Say it again.',
+      micLost: 'The microphone was disconnected, so what you were saying was not sent. Say it again.',
       sttUnavailable: 'Speech-to-text is not installed, so listening is paused. Type your reply instead.',
       // The turn the player was answering failed (the error is shown above the
       // transcript), so what they said was put in the reply box, not sent.
@@ -245,12 +246,14 @@ export const en = {
     },
     sendNow: 'Send now',
     startOver: 'Start over',
-    // Read out by a screen reader when whose turn it is changes. Nothing is
-    // read out while the player is speaking.
+    // Read out by a screen reader when the turn passes to the other person,
+    // and for the states in which the microphone is off. Nothing is read out
+    // while the microphone is open: the screen reader's voice would be
+    // recorded as the player's words. So the line for the other person's turn
+    // says ahead of time that the microphone opens by itself.
     announce: {
-      lockedNamed: '{{name}}’s turn. Your microphone is off.',
-      lockedUnnamed: 'Their turn. Your microphone is off.',
-      listening: 'Your turn. Your microphone is on.',
+      lockedNamed: '{{name}}’s turn. Your microphone is off, and opens by itself when they finish.',
+      lockedUnnamed: 'Their turn. Your microphone is off, and opens by itself when they finish.',
       sending: 'Sending what you said.',
       reviewing: 'Check your words before they are sent.',
       paused: 'Listening is paused. Your microphone is off.',
@@ -260,6 +263,29 @@ export const en = {
       detail: 'After that it opens by itself whenever it is your turn.',
     },
     unavailable: 'Hands-free listening does not work in this window, so this conversation uses push-to-talk.',
+    // The controls around the text box.
+    controls: {
+      typeInstead: 'Or type your response…',
+      enableLabel: 'Enable microphone access to talk hands-free',
+      toPushToTalk: 'Hands-free is on. Activate to switch to push-to-talk.',
+      toHandsFree: 'Push-to-talk is on. Activate to switch to hands-free.',
+      settings: 'Listening settings',
+      settingsLabel: 'Listening settings: quiet time and microphone level',
+      waitHint: 'Longer gives you more room to think. Speaking again always starts the count over.',
+    },
+  },
+  // The reply box's microphone, whichever way the player talks
+  // (components/VoiceInput.tsx).
+  voiceInput: {
+    denied: 'Microphone access denied. Allow it in your system’s privacy settings and try again, or type your response below.',
+    tryAgain: 'Try again',
+    // It was unplugged, or the system took it back. The app asks for one again
+    // by itself, at once and whenever a device is plugged in.
+    lost: {
+      title: 'The microphone was disconnected.',
+      notSent: 'What you were saying was not sent.',
+      detail: 'It is switched on again by itself when there is one to use. You can also type your reply.',
+    },
   },
   // A scenario's rules, as the brief, the conversation and the debrief show
   // them (components/ScenarioRules.tsx, components/RulesReport.tsx). The
@@ -381,6 +407,24 @@ export const en = {
     tagline: 'Practice interviews, negotiations, language, and difficult conversations.',
     primaryActions: 'Primary actions',
     resumeScenario: 'Resume your conversation',
+    // The cards Home opens on. Both editions use them; the demo has its own
+    // heading (demo.conversations).
+    featured: {
+      heading: 'Start a conversation',
+      subheading: 'Good ones to begin with. Each is a real character with their own agenda.',
+      loading: 'Loading conversations…',
+      role: 'You play: {{role}}',
+      language: 'in {{language}}',
+      start: 'Start',
+      startLabel: 'Start {{title}}',
+      seeAll: 'See all {{count}} conversations →',
+    },
+    // The model came with the install: one press, no download, nothing to choose.
+    includedModel: {
+      heading: 'One step and you\'re in',
+      description: 'The AI model is already on your computer. It needs a quick check before first use.',
+      action: 'Get it ready →',
+    },
     yourTraining: 'Your training',
     training: {
       loading: 'Loading…',
@@ -427,6 +471,8 @@ export const en = {
       ready: 'Ready',
       unavailable: 'Unavailable',
       notInstalled: 'Not installed',
+      // The model is there; the engine that runs it is not.
+      notRunning: 'Not running',
       yes: 'Yes',
       no: 'No',
       noneInstalled: 'None installed',
@@ -444,7 +490,7 @@ export const en = {
     portConflict: {
       title: 'Another app is using a required port',
       message:
-        'Close the conflicting app and restart Conversation Simulator. Port 7355 must be free.',
+        'Close the conflicting app and restart Conversation Simulator. Ports 7355 and 7356 must be free.',
       details: 'Details: {{error}}',
       portTroubleshooting: 'Port conflict guide',
       reportIssue: 'Report an issue',
@@ -452,6 +498,13 @@ export const en = {
     lastError: {
       message: 'Last error: {{error}}',
       reportIssue: 'Report an issue',
+    },
+    // The engine that runs the model could not start, or has died. Shown
+    // above the conversations, with what the engine says about it.
+    engineFailed: {
+      title: 'The AI engine is not running',
+      start: 'Start it again',
+      starting: 'Starting…',
     },
     recovery: {
       restartEngine: 'Restart conversation engine',
@@ -757,7 +810,8 @@ export const en = {
         bundledDescription: 'The AI model ({{size}} GB, {{license}}) is included. Checks it and starts it. Works offline.',
         title: 'Set me up',
         description: 'Downloads the AI model ({{size}} GB, {{license}}). Works offline afterwards.',
-        descriptionLoading: 'Downloads the recommended AI model. Works offline afterwards.',
+        // Until the app knows whether the model came with the install.
+        descriptionLoading: 'Gets the AI model ready. Works offline afterwards.',
         badge: 'Recommended',
       },
       // Voice offered with the first download, so the first conversation can
@@ -789,6 +843,18 @@ export const en = {
       heading: 'Getting things ready',
       oneIssue: 'One thing needs your attention before setup can continue.',
       manyIssues: '{{count}} things need your attention before setup can continue.',
+    },
+    choose: {
+      // The recommended model in a store build: on the computer since the install.
+      included: {
+        heading: 'Use the model that came with the app',
+        description: 'It is already on your computer. Nothing is downloaded: the app checks the file and starts it.',
+        action: 'Get it ready',
+      },
+      inUse: {
+        heading: 'Recommended model',
+        status: 'Installed and ready',
+      },
     },
     confirmInstall: {
       bundled: 'This model came with the app. Nothing is downloaded: the app checks the file and starts it.',

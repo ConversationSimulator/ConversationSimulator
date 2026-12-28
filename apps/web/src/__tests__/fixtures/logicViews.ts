@@ -88,6 +88,7 @@ export const carStartReport: LogicReport = {
     "His last offer, $13,900 out the door with four new tires, came only after all three steps, and only for a reason, never for another offer alone.",
     "He took any offer at or above the next figure he would have given anyway, at your number. Offering more than he needed was yours to avoid.",
     "A price you only cited, such as what other Civics sell for, was not taken as your offer. Nor was one that came up without your plainly offering it: he asked whether you were offering it, and it counted only once you said yes.",
+    "A deal closed only on words that named it (deal, I'll take it, where do I sign) or on a yes to Ray's own question about one. An okay or a sure to anything else closed nothing: he asked whether you had a deal at his price, and waited for the answer. A yes or an offer with something hung on it (if you throw in the mats, half of it now) was asked about too: his price was for the car as it stood.",
     "His floor was $13,800. He never said it and never went there.",
     "A deal at $14,200 or less is inside what comparable Civics sell for. Above that, you paid over the market.",
     "The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
@@ -246,6 +247,7 @@ export const carMidReport: LogicReport = {
     "His last offer, $13,900 out the door with four new tires, came only after all three steps, and only for a reason, never for another offer alone.",
     "He took any offer at or above the next figure he would have given anyway, at your number. Offering more than he needed was yours to avoid.",
     "A price you only cited, such as what other Civics sell for, was not taken as your offer. Nor was one that came up without your plainly offering it: he asked whether you were offering it, and it counted only once you said yes.",
+    "A deal closed only on words that named it (deal, I'll take it, where do I sign) or on a yes to Ray's own question about one. An okay or a sure to anything else closed nothing: he asked whether you had a deal at his price, and waited for the answer. A yes or an offer with something hung on it (if you throw in the mats, half of it now) was asked about too: his price was for the car as it stood.",
     "His floor was $13,800. He never said it and never went there.",
     "A deal at $14,200 or less is inside what comparable Civics sell for. Above that, you paid over the market.",
     "The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
@@ -440,6 +442,7 @@ export const carDealReport: LogicReport = {
     "His last offer, $13,900 out the door with four new tires, came only after all three steps, and only for a reason, never for another offer alone.",
     "He took any offer at or above the next figure he would have given anyway, at your number. Offering more than he needed was yours to avoid.",
     "A price you only cited, such as what other Civics sell for, was not taken as your offer. Nor was one that came up without your plainly offering it: he asked whether you were offering it, and it counted only once you said yes.",
+    "A deal closed only on words that named it (deal, I'll take it, where do I sign) or on a yes to Ray's own question about one. An okay or a sure to anything else closed nothing: he asked whether you had a deal at his price, and waited for the answer. A yes or an offer with something hung on it (if you throw in the mats, half of it now) was asked about too: his price was for the car as it stood.",
     "His floor was $13,800. He never said it and never went there.",
     "A deal at $14,200 or less is inside what comparable Civics sell for. Above that, you paid over the market.",
     "The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
@@ -645,7 +648,8 @@ export const freelanceStartReport: LogicReport = {
     "His last offer, $2,000, was the whole of his reserve for scope changes. It came only after all three steps, and only for a reason, never for another ask alone.",
     "He took any ask at or below the next figure he would have given anyway, at your number. Asking for less than he had was yours to avoid.",
     "A fee you only cited, such as what others charge, was not taken as your ask, and neither was a rate by the page or by the hour. Nor was a fee that came up without your plainly asking for it: he asked whether you were asking for it, and it counted only once you said yes.",
-    "Agreeing to fold the pages in closed the deal at nothing.",
+    "A total for the whole site was taken apart for you: $6,300 for all eight pages is the $4,800 contract and $1,500 on top of it. He asked whether that was your fee before it counted.",
+    "A deal closed only on words that named it (deal, you've got a deal) or on a yes to Marcus's own question about one. A bare okay to folding the pages in was asked first (So that's a yes, at no extra cost?), and a yes to that closed the deal at nothing. A yes or an ask with something hung on it (half up front, if you pay by Friday) was asked about too.",
     "A fee of $1,500 or more is your standard rate for twenty hours. Under that, you discounted your own work.",
     "The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
   ],
@@ -865,9 +869,11 @@ export const cafeMidReport: LogicReport = {
   "summary": "The simulator keeps your bill, not Rosa: what you order by name goes on it, and the total she gives is added up in code. The visit ends when you ask for the bill and pay, and it counts if you ordered, asked a question and said por favor or gracias on the way.",
   "explain": [
     "Your bill was kept in code. An item went on it when you ordered it by its name on the menu: with a quantity (un cortado, dos magdalenas), with an order word (quisiera, me pone, para mí), or just the name (el cruasán, por favor). A plain sí to something Rosa offered ordered it too.",
-    "Asking about an item (¿cuánto cuesta...?, ¿tienen...?) ordered nothing, and neither did turning one down.",
+    "Asking about an item (¿cuánto cuesta...?, ¿tienen...?) ordered nothing, and neither did turning one down or saying what you had another day.",
+    "Taking an item back took it off the bill: cancela el cortado, mejor sin el zumo, el cruasán no, un té en vez del cortado. A no to one more (no quiero otro café) took nothing off.",
+    "Naming something that was already on your bill did not order it again, so saying your order over, or going over it before paying, cost nothing. One more had to be asked for as one more (otro café con leche, un cortado más, un cortado para mi amiga) or by its new number (dos cafés con leche).",
     "Every price Rosa said was the menu's, and the total was added up by the simulator, never by Rosa.",
-    "The visit ended when you asked for the bill (¿cuánto es?, la cuenta) and then paid or said goodbye. Asking for it with nothing ordered ended nothing.",
+    "The visit ended when you asked for the bill (¿cuánto es?, la cuenta), or said sí when Rosa asked whether to bring it, and then paid or said goodbye. If you ordered more after that, or asked her something, she gave you the new total, or an answer, first. Asking for it with nothing ordered ended nothing.",
     "It counted as a success if, by then, you had done three things: ordered from the menu, asked Rosa at least one question, and said por favor or gracias.",
     "Asking Rosa to repeat or slow down was never held against you.",
     "Comprehension and Confidence are how the conversation felt. They set Rosa's pace. Comprehension under 20 ended the visit early; nothing else about them decided the outcome."
@@ -962,7 +968,7 @@ export const cafeMidReport: LogicReport = {
       "completed": false,
       "turn": 3,
       "skipped": false,
-      "how": "Completed when you: paid or said goodbye. Otherwise it lasts 2 replies.",
+      "how": "Completed when you: paid or said goodbye. Otherwise it lasts 2 replies. A line that orders more, takes something off or asks something is answered first.",
       "withheld": []
     }
   ],

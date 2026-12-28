@@ -122,6 +122,7 @@ events:
   # default. When Elena asks about the gap, and whether she still needs to,
   # is now decided by the stages in the logic block below.
   - id: gap_probing
+    label: Elena wants to talk about the gap in your experience
     when:
       type: max_turns
       value: 3
@@ -132,6 +133,7 @@ events:
       it. Which question she asks is in the RULING.
     repeat: false
   - id: evidence_boost
+    label: Elena is impressed
     when:
       type: variable_above
       variable: stretch_potential
@@ -143,6 +145,7 @@ events:
       in the RULING.
     repeat: false
   - id: hesitation_signal
+    label: Elena is not sure you are ready
     when:
       type: variable_below
       variable: conviction
@@ -153,6 +156,7 @@ events:
       convinced. Which question she asks is in the RULING.
     repeat: false
   - id: preparation_challenge
+    label: Elena finds your answers too general
     when:
       type: variable_below
       variable: preparation_score

@@ -115,6 +115,7 @@ difficulty:
       description: "Victor at his worst. No courtesy, no hints, the clock is running, and backing down once is hard to recover from."
 events:
   - id: credibility_challenge
+    label: Victor does not believe that yet
     when:
       type: variable_below
       variable: credibility
@@ -125,6 +126,7 @@ events:
       RULING.
     repeat: true
   - id: escalate_pressure
+    label: Victor is turning up the pressure
     when:
       type: variable_above
       variable: pressure_level
@@ -135,6 +137,7 @@ events:
       is in the RULING.
     repeat: false
   - id: first_capitulation
+    label: Victor noticed you backing down
     when:
       type: variable_above
       variable: capitulation_count
@@ -146,6 +149,7 @@ events:
       wants to hear. Which question he asks is in the RULING.
     repeat: false
   - id: grudging_respect
+    label: "Victor is impressed, and will not say so"
     when:
       type: variable_above
       variable: credibility

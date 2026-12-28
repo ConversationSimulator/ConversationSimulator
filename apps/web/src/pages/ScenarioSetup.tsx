@@ -50,6 +50,9 @@ import { RulesBrief } from '../components/ScenarioRules';
 import { asLogicView } from '../lib/logicView';
 import './ScenarioSetup.css';
 
+/** Ties the start button, which stands outside the form, to it. */
+const BRIEF_FORM_ID = 'brief-form';
+
 const DIFFICULTY_LABELS: Record<ScenarioDifficulty, string> = {
   warm:        'Warm-up',
   standard:    'Standard',
@@ -317,6 +320,17 @@ export function ScenarioSetupPage({ scenarioId, onSessionCreated, onBack, onInst
     }));
   };
   const voice = useVoiceInstall(() => void refreshVoiceReadiness());
+
+  // An engine that could not start, or that died: the model is there, and what
+  // it takes is another try. It answers when the engine does, or when that has
+  // failed too, and the readiness read afterwards says which.
+  const [engineStarting, setEngineStarting] = useState(false);
+  const startEngine = async () => {
+    setEngineStarting(true);
+    await api.startEngine();
+    await refreshVoiceReadiness();
+    setEngineStarting(false);
+  };
   const voiceInstallable = voice.status?.supported === true;
   const voiceCardVisible = voiceInstallCardVisible(voice);
   // The wait the player chose in Settings → Voice, said in the option's own words.
@@ -584,7 +598,7 @@ export function ScenarioSetupPage({ scenarioId, onSessionCreated, onBack, onInst
         </ul>
       </header>
 
-      <form className="brief-body" onSubmit={handleSubmit} noValidate>
+      <form id={BRIEF_FORM_ID} className="brief-body" onSubmit={handleSubmit} noValidate>
         <div className="brief-layout">
           <div className="brief-main">
             {formLevelErrors.length > 0 && (
@@ -596,9 +610,20 @@ export function ScenarioSetupPage({ scenarioId, onSessionCreated, onBack, onInst
                 {/* A button into the Model Manager, not prose about Settings: the
                     demo edition hides the model section of Settings, and
                     /model-manager is the one repair path every edition has
-                    (issue #495). */}
+                    (issue #495). An engine that is down needs no model, only
+                    another start, and gets it here. */}
                 <p className="brief-alert-hint">
-                  {onInstallModel ? (
+                  {runtime.engine_failed ? (
+                    <button
+                      type="button"
+                      className="brief-alert-link"
+                      onClick={() => void startEngine()}
+                      disabled={engineStarting}
+                      data-testid="start-engine"
+                    >
+                      {engineStarting ? 'Starting the AI engine…' : 'Start the AI engine'}
+                    </button>
+                  ) : onInstallModel ? (
                     <button
                       type="button"
                       className="brief-alert-link"
@@ -609,8 +634,8 @@ export function ScenarioSetupPage({ scenarioId, onSessionCreated, onBack, onInst
                     </button>
                   ) : (
                     <strong>Open the Model Manager</strong>
-                  )}{' '}
-                  to install a model, then return here to start the conversation.
+                  )}
+                  {!runtime.engine_failed && ' to set one up, then return here to start the conversation.'}
                 </p>
               </div>
             )}
@@ -1027,7 +1052,9 @@ export function ScenarioSetupPage({ scenarioId, onSessionCreated, onBack, onInst
                     LLM:{' '}
                     {runtime.llm_ready
                       ? runtime.llm_model_name ?? 'ready'
-                      : 'not loaded'}
+                      : runtime.engine_failed
+                        ? 'engine not running'
+                        : 'not loaded'}
                   </span>
                 </li>
                 <li>
@@ -1093,41 +1120,46 @@ export function ScenarioSetupPage({ scenarioId, onSessionCreated, onBack, onInst
             </div>
           </aside>
         </div>
-
-        {/* The launch bar. Sticky to the bottom of the viewport so the primary
-            action is on screen at every scroll position — issue #486 started
-            with a player who could not find the start button at all. */}
-        <div className="brief-launch" data-testid="brief-launch">
-          {/* A failed start belongs to the button that failed. The bar is
-              pinned, so the player can press Start from any scroll position —
-              an error rendered at the end of the page would be off-screen and
-              the press would look like it did nothing at all. */}
-          {submitError && (
-            <div className="brief-submit-error">
-              <ApiErrorView error={submitError} compact context="ScenarioSetup-Submit" />
-            </div>
-          )}
-          <span className="brief-launch-status" role="status">
-            <span
-              aria-hidden="true"
-              className={`brief-dot ${launchReady ? 'ready' : 'not-ready'}`}
-            />
-            {launchStatus}
-          </span>
-          <span className="brief-launch-summary" data-testid="brief-launch-summary">
-            {launchSummary}
-          </span>
-          <button
-            type="submit"
-            className="brief-start"
-            disabled={!validationResult.valid || submitting}
-            aria-busy={submitting}
-          >
-            {submitting ? 'Starting…' : 'Start conversation'}
-            <span className="brief-start-arrow" aria-hidden="true">→</span>
-          </button>
-        </div>
       </form>
+
+      {/* The launch bar. Sticky to the bottom of the viewport so the primary
+          action is on screen at every scroll position — issue #486 started
+          with a player who could not find the start button at all.
+          It is the form's button and stands outside the form: a sticky element
+          never leaves the box it is laid out in, so inside the form the bar
+          could not rise above the form's top, which a hero as tall as the
+          window puts below the fold. */}
+      <div className="brief-launch" data-testid="brief-launch">
+        {/* A failed start belongs to the button that failed. The bar is
+            pinned, so the player can press Start from any scroll position —
+            an error rendered at the end of the page would be off-screen and
+            the press would look like it did nothing at all. */}
+        {submitError && (
+          <div className="brief-submit-error">
+            <ApiErrorView error={submitError} compact context="ScenarioSetup-Submit" />
+          </div>
+        )}
+        <span className="brief-launch-status" role="status">
+          <span
+            aria-hidden="true"
+            className={`brief-dot ${launchReady ? 'ready' : 'not-ready'}`}
+          />
+          {launchStatus}
+        </span>
+        <span className="brief-launch-summary" data-testid="brief-launch-summary">
+          {launchSummary}
+        </span>
+        <button
+          type="submit"
+          form={BRIEF_FORM_ID}
+          className="brief-start"
+          disabled={!validationResult.valid || submitting}
+          aria-busy={submitting}
+        >
+          {submitting ? 'Starting…' : 'Start conversation'}
+          <span className="brief-start-arrow" aria-hidden="true">→</span>
+        </button>
+      </div>
     </div>
   );
 }

@@ -406,7 +406,7 @@ Requirements:
 | Default mode      | Hands-free when STT is ready; push-to-talk and typing stay one click away |
 | Speech onset      | Sound counts as speech once it has stayed above the speech level for 150 ms |
 | The wait          | A visible timer counts the quiet after the player stops talking, up to 3 seconds (2 to 5, chosen by the player). Speaking again starts it over, so a pause to think does not end the turn |
-| Sending           | When the wait runs out the recording is transcribed and sent with nothing pressed. A recording with no words in it is not sent |
+| Sending           | When the wait runs out the recording is transcribed and sent with nothing pressed. A recording with no words in it is not sent. In a negotiation, a price said short ("thirteen eight") is written in full ("13,800") before it is sent |
 | The NPC's turn    | From the moment a turn is sent until the reply has been written and spoken, the microphone is off and its control is locked. There is no barge-in in this mode |
 | Speech level      | Lowered by itself in a quiet room; a 3-second noise calibration or a slider sets it per user |
 | Visual indicator  | One status area: whose turn it is, whether the microphone is on, and the count of quiet. A screen reader is told each change of turn |
@@ -1098,7 +1098,8 @@ Settings / Model Manager
 
 Must show:
 
-* “Start a scenario”
+* “Start a conversation”: a few to begin with, each one press from its brief, and the way to all of them
+* The step that is missing, before anything else, when no model is ready
 * “Create/edit a scenario”
 * “Install model”
 * “Import pack”
@@ -1805,7 +1806,7 @@ Served by `convsim-core`. Every message is an envelope
 { "type": "turn.progress",        "payload": { "stage": "reading", "prompt": { "processed": 512, "total": 2034, "cached": 0 }, "output_tokens": 0, "elapsed_ms": 3100 } }
 { "type": "npc.token",            "payload": { "text": "That's insightful." } }
 { "type": "npc.final",            "payload": { "content": "That's insightful. You've done your homework." } }
-{ "type": "scenario.state_delta", "payload": { "delta": { "trust": 4 }, "state_vars": { "trust": 54 }, "turn_number": 3, "emotion": "impressed", "event_flags": [], "triggered_scenario_events": [], "ending_type": null, "salvaged": false, "timing": { "...": "..." } } }
+{ "type": "scenario.state_delta", "payload": { "delta": { "trust": 4 }, "state_vars": { "trust": 54 }, "turn_number": 3, "emotion": "impressed", "event_flags": [], "triggered_scenario_events": [], "scenario_event_labels": {}, "ending_type": null, "salvaged": false, "timing": { "...": "..." } } }
 { "type": "scenario.event",       "payload": { "flags": ["rambling_warning"] } }
 { "type": "safety.redirect",      "payload": { "reason": "..." } }
 { "type": "error",                "payload": { "code": "SESSION_NOT_FOUND", "message": "..." } }

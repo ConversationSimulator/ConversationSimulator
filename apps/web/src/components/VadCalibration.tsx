@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, useEffect, useRef, useCallback } from 'react'
 import type { UseVadReturn, VadSettings } from '../hooks/useVad'
+import { useTranslation } from '../i18n'
 import { HANDS_FREE_WAIT_CHOICES_MS } from '../lib/voicePrefs'
 
 interface VadCalibrationProps {
@@ -20,6 +21,7 @@ type Phase = 'ready' | 'countdown' | 'recording' | 'done' | 'error'
 const CALIBRATION_SECONDS = 3
 
 export default function VadCalibration({ vad, stream, onDone, waitMs, onWaitMsChange }: VadCalibrationProps) {
+  const { t } = useTranslation()
   const [phase, setPhase] = useState<Phase>('ready')
   const [countdown, setCountdown] = useState(CALIBRATION_SECONDS)
   const [settings, setLocalSettings] = useState<VadSettings>(vad.settings)
@@ -105,9 +107,9 @@ export default function VadCalibration({ vad, stream, onDone, waitMs, onWaitMsCh
   }, [stream])
 
   const handleThresholdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const t = Number(e.target.value)
-    setLocalSettings((s) => ({ ...s, threshold: t }))
-    vad.setThreshold(t)
+    const threshold = Number(e.target.value)
+    setLocalSettings((s) => ({ ...s, threshold }))
+    vad.setThreshold(threshold)
   }
 
   return (
@@ -115,7 +117,7 @@ export default function VadCalibration({ vad, stream, onDone, waitMs, onWaitMsCh
       {waitMs !== undefined && onWaitMsChange && (
         <>
           <label style={labelStyle}>
-            Quiet time before your words are sent
+            {t('settings.talking.waitLabel')}
             <select
               value={waitMs}
               onChange={(e) => onWaitMsChange(Number(e.target.value))}
@@ -124,13 +126,11 @@ export default function VadCalibration({ vad, stream, onDone, waitMs, onWaitMsCh
             >
               {HANDS_FREE_WAIT_CHOICES_MS.map((ms) => (
                 <option key={ms} value={ms}>
-                  {ms / 1000} seconds
+                  {t('settings.talking.waitOption', { seconds: ms / 1000 })}
                 </option>
               ))}
             </select>
-            <span style={sliderHintStyle}>
-              Longer gives you more room to think. Speaking again always starts the count over.
-            </span>
+            <span style={sliderHintStyle}>{t('handsFree.controls.waitHint')}</span>
           </label>
           <hr style={dividerStyle} />
         </>

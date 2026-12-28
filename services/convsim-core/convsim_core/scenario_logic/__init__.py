@@ -9,13 +9,21 @@ rules that give the same answer every time.
 
 ``model``    the block, parsed and checked (``parse_logic``, ``ScenarioLogic``)
 ``amounts``  figures read out of text (``find_amounts``, ``format_amount``)
+``heard``    a price as speech-to-text writes it, put back the way it was
+             said (``heard_figures``)
 ``reading``  what a line does: the offer in it, the moves, a deal accepted
+``bill``     what a line orders and takes back, and what the character asks
+             about it (``read_bill``, ``read_asked``)
 ``engine``   the turn: ``begin_turn`` rules, ``check_reply`` verifies,
              ``finish_turn`` commits. A negotiation is ruled figure by figure;
              a staged conversation step by step.
 ``views``    what the model, the player and the debrief are each told
 """
 from .amounts import Amount, find_amounts, format_amount
+from .bill import (
+    BillRead, item_counting, item_dropping, item_offered, items_checked, read_asked, read_bill, read_cancelled,
+    read_kept, read_order,
+)
 from .engine import (
     ACCEPT,
     COUNTER,
@@ -30,12 +38,15 @@ from .engine import (
     TurnLogic,
     begin_turn,
     check_reply,
+    closing_note,
     closing_words,
     decides_success,
     derived_variables,
     find_problem,
     finish_turn,
+    goes_on_with,
     initial_state,
+    keep_closing,
     keep_obedient,
     lint_lines,
     load_state,
@@ -44,6 +55,8 @@ from .engine import (
     states_figure,
     success_allowed,
 )
+from .heard import heard_figures
+from .heard_order import heard_order
 from .model import (
     ANY_REPLY,
     Fact,
@@ -56,18 +69,19 @@ from .model import (
     parse_logic,
 )
 from .reading import (
-    Offer, asks_again, find_moves, item_offered, player_accepts, read_offer, read_order,
+    Offer, asks_again, find_moves, player_accepts, read_offer,
 )
 from .views import brief_lines, position_lines, public_facts, public_view, report
 
 __all__ = [
     "ACCEPT", "ANY_REPLY", "COUNTER", "FINAL", "HOLD", "HOLD_FINAL", "LOWBALL", "NONE",
-    "Amount", "Fact", "LogicError", "LogicState", "Move", "Negotiation", "Offer", "Order", "Problem",
+    "Amount", "BillRead", "Fact", "LogicError", "LogicState", "Move", "Negotiation", "Offer", "Order", "Problem",
     "Ruling", "ScenarioLogic", "Stage", "TurnLogic",
-    "asks_again", "begin_turn", "brief_lines", "check_reply", "closing_words", "decides_success",
-    "derived_variables", "find_amounts", "find_moves", "find_problem", "finish_turn", "format_amount",
-    "initial_state", "item_offered", "keep_obedient", "lint_lines", "load_state",
+    "asks_again", "begin_turn", "brief_lines", "check_reply", "closing_note", "closing_words", "decides_success",
+    "derived_variables", "find_amounts", "find_moves", "find_problem", "finish_turn", "format_amount", "goes_on_with",
+    "heard_figures", "heard_order", "initial_state", "item_counting", "item_dropping", "item_offered", "items_checked", "keep_closing", "keep_obedient",
+    "lint_lines", "load_state",
     "missing_requirements", "parse_logic", "player_accepts", "position_lines", "public_facts",
-    "public_view", "read_offer", "read_order", "repair_reply", "report", "states_figure",
-    "success_allowed",
+    "public_view", "read_asked", "read_bill", "read_cancelled", "read_kept", "read_offer", "read_order",
+    "repair_reply", "report", "states_figure", "success_allowed",
 ]

@@ -78,9 +78,9 @@ state:
       visibility: visible
       max_delta_per_turn: 15
       description: >-
-        How far Patricia has come down from the $1,624 in the notice toward
-        the lowest rent she has to give. Worked out from her figure; it
-        never falls.
+        How many of the steps Patricia has to give she has given since the
+        $1,624 in the notice. Worked out from her figure, in steps and not
+        dollars; it never falls.
     leverage:
       min: 0
       max: 100
@@ -124,6 +124,7 @@ difficulty:
       description: "Patricia is curt and pressed for time. She shares nothing freely, and a weak argument loses her attention."
 events:
   - id: market_data_reward
+    label: Patricia is taking your research seriously
     when:
       type: variable_above
       variable: leverage
@@ -137,6 +138,7 @@ events:
       rent this turn is in the RULING: follow it exactly.
     repeat: false
   - id: aggression_lockdown
+    label: Patricia has become more formal
     when:
       type: variable_below
       variable: perceived_fairness
@@ -149,6 +151,7 @@ events:
       on the rent is in the RULING: follow it exactly.
     repeat: true
   - id: longer_term_offer
+    label: Patricia can see a renewal coming together
     when:
       type: variable_above
       variable: deal_progress
@@ -186,12 +189,12 @@ logic:
     - "A step had to be earned by something new: your first serious offer, an offer at least $10 a month better than your last, or a reason she had not heard yet. Four reasons counted, once each: comparable rents with a figure, your payment record, the other apartment you could take, and a longer lease."
     - "An offer under $1,480 a month, next to no increase at all, was a lowball. It earned nothing, and a reason given with it was not used up."
     - "$1,552 was her floor on a 12-month lease: 7% over your current rent, the least ownership lets her sign. She never said so."
-    - "Her last offer, $1,540 a month, came only with an 18-month lease. Once you had put a longer lease forward and her three steps were spent, she made it. After that both offers stood, and the choice was yours."
+    - "Her last offer, $1,540 a month, came only with an 18-month lease. Once you had put a longer lease forward and her three steps were spent, she made it. After that both offers stood, and either could be taken by its rent or by its lease: I'll take the 18-month lease."
     - "She took any offer at or above the next figure she would have given anyway, at your number. Offering more than she needed was yours to avoid."
     - "A rent you only cited, such as what other units list for, was not taken as your offer. Nor was one that came up without your plainly offering it: she asked whether you were offering it, and it counted only once you said yes."
     - "A percentage was read as the rent it comes to on your current $1,450: 6% is $1,537 a month."
-    - "A renewal at $1,560 a month or less is inside what comparable units list for. Above that, you are paying over the market."
-    - "The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
+    - "A deal closed only on words that named it (deal, I'll take it) or on a yes to Patricia's own question about one. An okay to anything else closed nothing, and $1,540 was never agreed without the 18 months it came with. A yes or an offer with something hung on it (if the parking is free) was asked about first: the rent was all she had to give."
+    - "A renewal at $1,560 a month or less is inside what comparable units list for. Above that, you are paying over the market. The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
   npc_rules:
     - "Every rent you quote is the monthly rent on a 12-month lease, unless the RULING gives other terms."
     - "Say a rent in dollars a month. Never work out a percentage or a rent yourself."
@@ -271,19 +274,38 @@ logic:
           - never missed
           - haven't missed
           - have not missed
+          - haven't been late
+          - have not been late
           - not once late
+          - not once been late
+          - without a late payment
+          - without missing
+          - no late payments
+          - no missed payments
           - payment record
           - payment history
           - always paid
           - always pay
           - paid every month
           - every month for two years
-          - two years
           - good tenant
           - reliable tenant
           - great tenant
           - model tenant
           - long-term tenant
+        # "I haven't always paid on time" points to no clean record, and a
+        # repair done on time to none at all.
+        unless_negated: true
+        unless_asked: facts
+        without:
+          - repair
+          - repairs
+          - fixed
+          - maintenance
+          - done
+          - finished
+          - might
+          - try
     - id: alternative
       label: Named somewhere else to rent
       detect:
@@ -293,6 +315,10 @@ logic:
           - other building
           - another apartment
           - other apartment
+          - other apartments
+          - other buildings
+          - other places
+          - other units
           - another place
           - other place
           - another unit
@@ -306,14 +332,25 @@ logic:
           - willing to move
           - prepared to move
           - have to move
-          - other options
-          - another option
+          - rather move
+          - have other options
+          - got other options
+          - have another option
+          - got another option
           - found a place
           - give notice
           - not renew
           - won't renew
           - walk away
         unless_negated: true
+        # Asking about the building, or where somebody else lives, names nowhere to go.
+        unless_asked: facts
+        without:
+          - lives in
+          - live in
+          - rather not
+          - isn't an option
+          - is not an option
     - id: longer_lease
       label: Put a longer lease forward
       detect:
@@ -339,10 +376,27 @@ logic:
           - longer-term
           - longer commitment
           - sign for longer
+          - sign for two years
+          - sign for 2 years
+          - sign for eighteen
+          - sign for 18
+          - two-year
+          - 2-year
           - stay longer
           - extend the lease
           - multi-year
         unless_negated: true
+        # "I've lived here for eighteen months" is how long it has been.
+        without:
+          - lived
+          - living here
+          - been here
+          - been living
+          - been a tenant
+          - last lease
+          - first lease
+          - old lease
+          - ago
   negotiation:
     quantity:
       label: rent
@@ -362,6 +416,25 @@ logic:
       note: on an 18-month lease
       concede_on: [longer_lease]
       conditional: true
+      # What each offer is called. The tenant can take either one by these
+      # words, and Patricia's reply has to say the 18 months whenever it
+      # says the $1,540, and may not put them on the other rent.
+      terms:
+        - 18 month
+        - 18 months
+        - eighteen month
+        - eighteen months
+        - year and a half
+        - longer lease
+      without_terms:
+        - 12 month
+        - 12 months
+        - twelve month
+        - twelve months
+        - one year
+        - 1 year
+        - shorter lease
+        - current lease
     limit: 1552
     target: 1560
     range:

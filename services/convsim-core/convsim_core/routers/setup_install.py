@@ -31,11 +31,11 @@ from convsim_core.edition import (
 )
 from convsim_core.errors import ConvsimError
 from convsim_core.packs.seeder import seed_official_packs
-from convsim_core.runtime.active import MODEL_FREE_RUNTIME_IDS, player_gpu_layers
+from convsim_core.runtime.active import MODEL_FREE_RUNTIME_IDS, load_model, player_gpu_layers
 from convsim_core.runtime.engine_variant import find_engine_builds, start_engine
 from convsim_core.runtime.launch import resolve_launch_config
 from convsim_core.runtime.llama_cpp_download import DownloadProgress, download_binary
-from convsim_core.runtime.sidecar import LlamaCppSidecar, SidecarState, find_executable
+from convsim_core.runtime.sidecar import LlamaCppSidecar, find_executable
 from convsim_core.services.model_download_service import (
     classify_download_error,
     execute_download,
@@ -62,8 +62,9 @@ from convsim_core.services.setup_install_service import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# Strong references to in-flight pipeline tasks (asyncio keeps only weak refs).
-_pipeline_tasks: set[asyncio.Task[None]] = set()
+# The in-flight pipeline tasks, by job. (Also what keeps them alive: asyncio
+# itself holds only weak references.)
+_pipeline_tasks: dict[int, asyncio.Task[None]] = {}
 
 _WARMUP_PORT = 7356
 _WARMUP_PROMPT = "Hello"
@@ -486,37 +487,35 @@ async def _run_pipeline(
     stages[3].state = "running"
     _save()
 
+    async def _start() -> None:
+        exe = find_executable()
+        if exe is None:
+            raise RuntimeError("llama-server binary not found after the engine stage completed")
+        # Same launch configuration as the autostart and the sidecar API
+        # (issue #523): the model's registry context size, one slot, small
+        # batches. The install record was marked ready above, so the path
+        # maps back to its registry row. Which build starts, and the fall
+        # back from the graphics card to the processor, is the same
+        # decision every start site makes (issue #531).
+        await start_engine(
+            app,
+            sidecar,
+            model_path=model_file_path,
+            launch=resolve_launch_config(model_file_path, conn),
+            conn=conn,
+            startup_timeout=120.0,
+            gpu_layers=player_gpu_layers(conn),
+            builds=find_engine_builds(exe),
+        )
+
     try:
-        if sidecar.state == SidecarState.RUNNING:
-            logger.info("setup-install(%d): sidecar already running, skipping start", job_id)
+        # An engine that is running another model is stopped and started again
+        # on this one. It used to be left as it was, and the player who
+        # switched back to the included model went on talking to the other.
+        if not await load_model(app, sidecar, model_file_path, _start):
+            logger.info("setup-install(%d): the engine has this model loaded already", job_id)
             stages[3].state = "skipped"
         else:
-            if sidecar.state not in (SidecarState.STOPPED,):
-                await sidecar.stop()
-
-            exe = find_executable()
-            if exe is None:
-                _fail("warmup", "llama-server binary not found after the engine stage completed.")
-                return
-
-            # Same launch configuration as the autostart and the sidecar API
-            # (issue #523): the model's registry context size, one slot, small
-            # batches. The install record was marked ready above, so the path
-            # maps back to its registry row. Which build starts, and the fall
-            # back from the graphics card to the processor, is the same
-            # decision every start site makes (issue #531).
-            async with sidecar.start_lock:
-                await start_engine(
-                    app,
-                    sidecar,
-                    model_path=model_file_path,
-                    launch=resolve_launch_config(model_file_path, conn),
-                    conn=conn,
-                    startup_timeout=120.0,
-                    gpu_layers=player_gpu_layers(conn),
-                    builds=find_engine_builds(exe),
-                )
-
             # Quick 1-token probe to verify the model can generate output.
             try:
                 async with httpx.AsyncClient(timeout=_WARMUP_TIMEOUT) as client:
@@ -604,12 +603,19 @@ async def _run_pipeline(
 
 
 def _launch_pipeline_task(
-    *, app: Any, job_id: int, registry_id: str, model_label: str
+    *,
+    app: Any,
+    job_id: int,
+    registry_id: str,
+    model_label: str,
+    after: Optional[asyncio.Task[None]] = None,
 ) -> None:
     """Spawn the background pipeline task for *job_id* and track a strong ref.
 
     Shared by the POST endpoint and the startup restart-recovery path so both
     wire the cancel event, error handling, and task bookkeeping identically.
+    *after* is a cancelled job's task that has yet to notice: this one starts
+    when that one has let go of the files.
     """
     conn = app.state.db.connection()
     config = app.state.service_config
@@ -622,6 +628,11 @@ def _launch_pipeline_task(
 
     async def _run() -> None:
         try:
+            if after is not None:
+                await asyncio.wait([after])
+                if cancel_event.is_set():
+                    update_job_status(conn, job_id, "cancelled", "Cancelled by user.")
+                    return
             await _run_pipeline(
                 job_id=job_id,
                 registry_id=registry_id,
@@ -642,8 +653,13 @@ def _launch_pipeline_task(
             setup_cancel_events.pop(job_id, None)
 
     task = asyncio.create_task(_run())
-    _pipeline_tasks.add(task)
-    task.add_done_callback(_pipeline_tasks.discard)
+    _pipeline_tasks[job_id] = task
+
+    def _forget(done: asyncio.Task[None]) -> None:
+        if _pipeline_tasks.get(job_id) is done:
+            del _pipeline_tasks[job_id]
+
+    task.add_done_callback(_forget)
 
 
 def resume_orphaned_jobs(app: Any) -> None:
@@ -738,10 +754,18 @@ async def start_setup_install(
         "ORDER BY id DESC LIMIT 1",
         (body.registry_id,),
     ).fetchone()
+    ending: Optional[asyncio.Task[None]] = None
     if existing:
-        job = get_job(conn, existing["id"])
-        if job:
-            return _job_to_response(job)
+        # Unless it was cancelled and has yet to notice (a checksum cannot be
+        # cut short): asked for again, that is a new job, not one that ends
+        # with "Cancelled by user." a moment later.
+        event = request.app.state.setup_install_cancel_events.get(existing["id"])
+        if event is not None and event.is_set():
+            ending = _pipeline_tasks.get(existing["id"])
+        else:
+            job = get_job(conn, existing["id"])
+            if job:
+                return _job_to_response(job)
 
     job_id = create_job(conn, registry_id=body.registry_id, model_label=model_label)
     _launch_pipeline_task(
@@ -749,6 +773,7 @@ async def start_setup_install(
         job_id=job_id,
         registry_id=body.registry_id,
         model_label=model_label,
+        after=ending,
     )
 
     job = get_job(conn, job_id)

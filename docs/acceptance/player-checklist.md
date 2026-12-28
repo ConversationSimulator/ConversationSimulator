@@ -56,7 +56,7 @@ cd ConversationSimulator
 ```
 
 - [ ] Home screen loads; no console errors; no "Failed to fetch" in network tab
-- [ ] Service status indicators show correct state (fake runtime expected on fresh install)
+- [ ] Service status indicators show correct state (**AI model** reads **Not installed** until one is set up)
 - [ ] Model manager screen shows no automatic download
 
 ### P-M3 — Install or select real model (optional — requires adequate hardware)

@@ -94,7 +94,13 @@ def _how_found(move: Any) -> str:
     if move.phrases:
         shown = ", ".join(f'"{p}"' for p in move.phrases[:6])
         more = f" and {len(move.phrases) - 6} more" if len(move.phrases) > 6 else ""
-        parts.append(f"code: says {shown}{more}" + (" (not after a 'not')" if move.unless_negated else ""))
+        guards = " (not after a 'not')" if move.unless_negated else ""
+        if move.unless_followed:
+            guards += " (only as the last words of the line)"
+        if move.without:
+            rest = f" and {len(move.without) - 4} more" if len(move.without) > 4 else ""
+            guards += f" (not with: {', '.join(move.without[:4])}{rest})"
+        parts.append(f"code: says {shown}{more}{guards}")
     if move.number:
         parts.append(f"code: names a figure ({move.number})")
     if move.by_model:

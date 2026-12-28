@@ -29,59 +29,73 @@ flags. The other two answers, or no answer, keep plain wording. You can change
 it at any time under **Settings → Wording**, and in the full app the debrief of
 the **First Words** tutorial asks the question once more.
 
-Click **Set me up**. The card shows the model's download size and license
-before you click. The app first checks that it can write to its data folder and
-that the disk has room for the model; if either needs your attention it shows
-**Getting things ready**, otherwise the download starts. The **Setting up your
-AI** screen lists each installation stage under an overall progress bar, and
-while the model downloads it explains how to play and previews your first
-missions. **Cancel and go home** stops the install.
+Click **Set me up**. The card shows the model's size and license before you
+click, and says whether the model is included or downloads. The app first checks
+that it can write to its data folder and that the disk has room for the model;
+if either needs your attention it shows **Getting things ready**, otherwise
+setup starts: it downloads the model, or, where the model came with the app,
+checks the file and starts it. The **Setting up your AI** screen lists each
+installation stage under an overall progress bar, and meanwhile explains how to
+play and previews your first missions. **Cancel and go home** stops the install;
+Home then offers the step that is missing.
 
-When every stage is done, the app opens the **Scenario Library**. The demo
-opens its Home screen instead.
+When every stage is done, the app opens **Home**, which starts with
+conversations to pick from.
 
 The recommended model is **Qwen3 4B Instruct 2507 Q4_K_M** (2.5 GB, Apache-2.0). The
 model registry gives 4 GB of GPU memory as its minimum, and it also runs on the
-CPU alone, more slowly. No internet connection is needed after this one-time
-download. To use Ollama or your own GGUF file instead, expand **Advanced: use
-Ollama or a local GGUF file** on the welcome screen, or see
+CPU alone, more slowly. Store builds include it. A build from source downloads
+it once, and needs no internet connection after that. To use Ollama or your own
+GGUF file instead, expand **Advanced: use Ollama or a local GGUF file** on the
+welcome screen, or see
 [Choosing how to run the AI](/play/ai-engine/). The demo installs its one model
 and has no **Advanced** option.
 
 ### The Home screen
 
+Home opens on **Start a conversation**: five conversations that are good ones to
+begin with. Each has a **Start** button that opens its brief, and a last tile
+opens the whole Scenario Library. The demo opens on the same five, as **Your
+five conversations**.
+
+If no model is ready, for example because you left setup with **Cancel and go
+home**, Home asks for the missing step first. Where the model came with the app
+that is **One step and you're in**: **Get it ready →** checks the file, starts
+the model and brings you back to Home. Where it did not, it is **No model
+configured**, with a choice between a downloaded model and Ollama; the demo says
+**One download and you're in** and offers **Install the demo model →**.
+
 Home's **Status** panel lists the **AI engine** and the **AI model**. Each shows
 a green badge once it is ready, and the AI model badge shows the model's name.
 If Home cannot reach the engine it shows **The conversation engine is not
-responding** with a **Restart the app** button; if the engine reported an error
-it shows the error with **Restart conversation engine**. See
-[Troubleshooting](/start/troubleshooting/#engine-startup-failure) if the problem
-persists.
+responding** with a **Restart the app** button. If the AI engine could not
+start or has stopped, **The AI engine is not running** appears above the
+conversations, with the reason and **Start it again**. Any other error is shown
+with **Restart conversation engine**. See
+[Troubleshooting](/start/troubleshooting/#engine-startup-failure) if the
+problem persists.
 
 ---
 
 ## 2. Choose a scenario
 
-The Scenario Library lists each installed pack with its scenarios, under a
-search box and filters. You can also reach it from Home with **Start a
-scenario**, or with **Scenarios** in the header. Click **Launch** on a scenario
-to open its brief.
-
-Some scenarios to get started:
+Click **Start** on one of the five conversations on Home:
 
 | Pack | Scenario | What it practices |
 |---|---|---|
 | Job Interview Basics | The Behavioral Interview | Specific, structured answers using the STAR method |
 | Everyday Negotiation | The Used Car Deal | Anchoring early, citing your research, closing a fair deal |
+| Difficult Conversations | Making the Case | Asking for a raise with a result, a number and what the number is based on |
+| Dating — Confidence & Boundaries | The Coffee Cart | Getting a real conversation going before you ask someone out |
 | Language Café | Coffee at Café Sol | Ordering and small talk in Spanish |
-| Difficult Conversations | The Feedback Conversation | Honest, specific feedback to a peer that keeps the working relationship intact |
 
-**In the demo** there is no library. Home lists **Your five conversations**:
-The Behavioral Interview, The Used Car Deal, Making the Case (Difficult
-Conversations), The Coffee Cart and Coffee at Café Sol. Each card has a
-**Start** button that opens the brief. If the demo's model is not installed
-yet, Home first shows **One download and you're in** with **Install the demo
-model →**.
+The **Scenario Library** has all of them. Open it with the last tile on Home or
+with **Scenarios** in the header. It lists each installed pack with its
+scenarios, under a search box and filters; **Launch** on a scenario opens its
+brief.
+
+**In the demo** there is no library: the five conversations on Home are all of
+it.
 
 ---
 

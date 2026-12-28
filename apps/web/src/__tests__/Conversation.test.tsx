@@ -998,6 +998,44 @@ describe('Conversation screen', () => {
       )
     })
 
+    it("says what an event changed in the scenario author's words, and names one without any by its id", async () => {
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      mockApi.submitTurn.mockResolvedValue({
+        ok: true,
+        data: {
+          ...turnResponse,
+          events: [
+            turnResponse.events[0],
+            {
+              ...turnResponse.events[1],
+              payload: {
+                ...turnResponse.events[1].payload,
+                triggered_scenario_events: ['research_anchor_reward', 'close_the_gap'],
+                scenario_event_labels: {
+                  research_anchor_reward: 'Ray respects how well prepared you are',
+                },
+              },
+            },
+          ],
+        },
+      })
+      renderConversation()
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).toBeInTheDocument(),
+      )
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'Comparable cars sell for less.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      await waitFor(() =>
+        expect(screen.getByTestId('banner-event')).toHaveTextContent(
+          'Something changed: Ray respects how well prepared you are · Close the gap',
+        ),
+      )
+      expect(screen.getByTestId('banner-event')).not.toHaveTextContent(/anchor/i)
+    })
+
     it('keeps the raw event flags in the banner at the technical level', async () => {
       localStorage.setItem('convsim.ui.languageLevel', 'technical')
       let wsCallback: ((event: WsEvent) => void) | null = null
@@ -2724,6 +2762,7 @@ describe('Conversation screen', () => {
       await waitFor(() =>
         expect(screen.getByRole('button', { name: /generate debrief/i })).toBeInTheDocument(),
       )
+      expect(screen.getByText('Session ended. Outcome: time ran out.')).toBeInTheDocument()
     })
 
     // A turn that lands after the player ended the session (from the

@@ -4,8 +4,9 @@
 The demo is the same build narrowed to one curated model and five curated
 conversations, selected with ``CONVSIM_EDITION=demo``. These tests pin three
 things: the curated list points at real official-pack content, the full app is
-byte-for-byte unaffected apart from the new ``edition`` health field, and every
-API surface the demo hides in the UI is also refused server-side.
+unaffected apart from what health says of the edition and of the conversations
+Home opens on, and every API surface the demo hides in the UI is also refused
+server-side.
 """
 from __future__ import annotations
 
@@ -157,7 +158,7 @@ def test_filter_demo_scenarios_keeps_curated_order():
     assert kept[0]["pack_id"] == "official.job_interview_basic"
 
 
-# ── Full edition: unchanged apart from the new health field ───────────────────
+# ── Full edition: unchanged apart from the health fields ──────────────────────
 
 
 def test_full_edition_health_reports_full(full_client):
@@ -165,6 +166,14 @@ def test_full_edition_health_reports_full(full_client):
     body = client.get("/api/health").json()
     assert body["edition"] == "full"
     assert body["demo"] is None
+
+
+def test_both_editions_name_the_same_conversations_to_open_home_on(full_client, demo_client):
+    """What a new owner of the full app meets first is no less than the demo."""
+    full, demo = (client.get("/api/health").json() for client, _ in (full_client, demo_client))
+    assert full["featured_scenario_ids"] == demo["featured_scenario_ids"] == demo["demo"]["scenario_ids"]
+    client, _ = full_client
+    assert set(full["featured_scenario_ids"]) <= {s["scenario_id"] for s in client.get("/api/scenarios").json()}
 
 
 def test_full_edition_serves_whole_library(full_client):
@@ -753,6 +762,19 @@ def test_demo_reports_its_model_missing_when_only_the_earlier_starter_is_install
     with TestClient(full) as client:
         assert client.get("/api/setup/status").json()["kind"] == "ready"
         assert client.get("/api/health").json()["runtime"]["llm_ready"] is True
+
+
+def test_a_demo_with_nothing_set_up_says_so(tmp_path):
+    """A player who backs out of setup is on the canned runtime the app boots
+    on. The demo does not start a conversation there, so it does not call it a
+    model that is ready either."""
+    demo = create_app(_config(tmp_path, edition="demo"))
+    with TestClient(demo) as client:
+        assert client.post("/api/setup/outcome", json={"outcome": "completed-with-model"}).status_code == 204
+        status = client.get("/api/setup/status").json()
+        assert status["kind"] == "incomplete" and "llm-present" in status["missing"]
+        rt = client.get("/api/health").json()["runtime"]
+        assert (rt["llm_ready"], rt["llm_model_name"], rt["last_error"]) == (False, None, None)
 
 
 def test_demo_plays_its_own_install_when_another_model_is_selected(earlier_starter_root):

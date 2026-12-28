@@ -408,9 +408,9 @@ ALTER TABLE setup_install_jobs ADD COLUMN error_code TEXT;
 
 # Scenario logic: where a session's rules stand (the figure on the table, the
 # offers made, the stage reached, the moves counted), as the engine in
-# convsim_core.scenario_logic keeps it. NULL for a session of a scenario that
-# declares no logic, and for one played before this column existed: both
-# start from the scenario's opening state.
+# convsim_core.scenario_logic keeps it. NULL before a session's first turn, for
+# a scenario that declares no logic, and for a session played before this
+# column existed, which goes on without its scenario's rules.
 _SCENARIO_LOGIC_STATE_SQL = """
 ALTER TABLE turn_sessions ADD COLUMN logic_state_json TEXT;
 """

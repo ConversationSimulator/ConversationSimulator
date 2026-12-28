@@ -76,8 +76,9 @@ state:
       visibility: visible
       max_delta_per_turn: 15
       description: >-
-        How far Ray has come down from the $15,500 list toward the least he
-        would take. Worked out from his price; it never falls.
+        How many of the steps Ray has to give he has given since the $15,500
+        list. Worked out from his price, in steps and not dollars; it never
+        falls.
     leverage:
       min: 0
       max: 100
@@ -120,6 +121,7 @@ difficulty:
       description: Ray is impatient, shares nothing freely, and every misstep hits the deal hard.
 events:
   - id: research_anchor_reward
+    label: Ray respects how well prepared you are
     when:
       type: variable_above
       variable: leverage
@@ -132,6 +134,7 @@ events:
       RULING: follow it exactly, and offer no extras it does not name.
     repeat: false
   - id: aggression_pushback
+    label: Ray does not like your tone
     when:
       type: variable_below
       variable: perceived_fairness
@@ -146,6 +149,7 @@ events:
   # deal_progress is set by the rules below (logic.negotiation.meters), from
   # the two figures on the table. Past 50, more than half the gap has closed.
   - id: close_the_gap
+    label: Ray can see a deal coming
     when:
       type: variable_above
       variable: deal_progress
@@ -183,6 +187,7 @@ logic:
     - "His last offer, $13,900 out the door with four new tires, came only after all three steps, and only for a reason, never for another offer alone."
     - "He took any offer at or above the next figure he would have given anyway, at your number. Offering more than he needed was yours to avoid."
     - "A price you only cited, such as what other Civics sell for, was not taken as your offer. Nor was one that came up without your plainly offering it: he asked whether you were offering it, and it counted only once you said yes."
+    - "A deal closed only on words that named it (deal, I'll take it, where do I sign) or on a yes to Ray's own question about one. An okay or a sure to anything else closed nothing: he asked whether you had a deal at his price, and waited for the answer. A yes or an offer with something hung on it (if you throw in the mats, half of it now) was asked about too: his price was for the car as it stood."
     - "His floor was $13,800. He never said it and never went there."
     - "A deal at $14,200 or less is inside what comparable Civics sell for. Above that, you paid over the market."
     - "The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
@@ -242,6 +247,19 @@ logic:
           - another dealer has
         number: money
         both: true
+        # "It's listed at 15,500" is Ray's own ad, not a comparable.
+        without:
+          - your ad
+          - the ad
+          - your listing
+          - your website
+          - your site
+          - you listed
+          - you've listed
+          - you have it
+          - you've got it
+          - it's listed
+          - it is listed
     - id: cash_today
       label: Offered cash, today
       detect:
@@ -255,8 +273,30 @@ logic:
           - close today
           - drive it home today
           - no financing
+          - without financing
           - cashier's check
           - certified check
+        # "I can't pay cash today" offers nothing, and neither does "cash is
+        # tight this month".
+        unless_negated: true
+        without:
+          - tight
+          - short on
+          - short of
+          - low on
+          - strapped
+          - out of cash
+          - cash machine
+          - cash together
+          - wish
+          - save cash
+          - get cash
+          - problem
+          - issue
+          - cash back
+          - cash flow
+          - what time
+          - when do you
     - id: walk_away
       label: Brought up walking away
       detect:
@@ -276,6 +316,10 @@ logic:
           - somewhere else
           - lined up
           - the others
+          - the other one i
+          - found another one
+          - another one for less
+          - also looking at
           - another civic
           - other civics
           - shop around
@@ -289,14 +333,44 @@ logic:
           - another lot
           - another car
           - other cars
-          - other options
-          - another option
+          - have other options
+          - got other options
+          - have another option
+          - got another option
+          - other options out there
           - take my business
           - pass on this
           - pass on it
-          - think about it
+          - i'll think about it
+          - i will think about it
+          - let me think about it
+          - to think about it
           - sleep on it
         unless_negated: true
+        # Asking what else is on the lot, a car somebody already has, and "I'll
+        # leave a deposit" say nothing about walking away.
+        unless_asked: facts
+        without:
+          - can i see
+          - show me
+          - drives
+          - has another
+          - at home
+          - trade
+          - own
+          - owned
+          - used to
+          - deposit
+          - leave you to
+          - my number
+          - my card
+          - my old
+          - up to you
+          - walk around
+          - walk over
+          - walk you through
+          - financing
+          - loan
   negotiation:
     quantity:
       label: price

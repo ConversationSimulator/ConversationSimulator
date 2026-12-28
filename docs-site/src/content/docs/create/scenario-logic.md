@@ -32,7 +32,9 @@ except the scripted tutorial, and a test keeps it that way
    $15,000 and $15,500"), against the range the two sides argue from ("It is
    ABOVE the range of $13,500 to $14,200: it is not within it"; at $14,200,
    that it is at the top of it), and against any other fact it happens to
-   equal. The model is never the one comparing two figures.
+   equal. A price the player only mentions is placed as well ("$13,900, which
+   the buyer names, is within the range of $13,500 to $14,200"). The model is
+   never the one comparing two figures.
 2. **The model writes the reply** with the ruling in front of it. It never sees
    a private figure: the limit, the steps still to come and the last offer
    exist only in the engine.
@@ -40,13 +42,17 @@ except the scripted tutorial, and a test keeps it that way
    streams. A figure nobody gave, a figure put forward that is not the
    character's own, a figure put in the player's mouth that the player never
    said, a fact called by its name with a figure that is not its own, a
-   false comparison, a figure put inside a range it is outside or at the
-   wrong end of it, a deal the ruling did not grant, a
-   "final offer" that is not the last one, a total the engine did not add up,
-   or something granted that the stage holds back is never shown. What obeyed is kept, the model is asked once more when
-   nothing did, and otherwise a line the scenario wrote for that ruling is
-   used. A reply that left out a figure the ruling owes the player (the
-   counter, the total) is finished with that line.
+   false comparison, a figure put inside a range it is outside, outside one it
+   is in or at the wrong end of it, a deal the ruling did not grant, a refusal
+   of the figure the ruling has the character offer or accept, a
+   "final offer" that is not the last one, a price that has just moved and is
+   said not to have, a total the engine did not add up, a count that is not
+   the bill's, or something granted that the stage holds back is never shown.
+   What obeyed
+   is kept, the model is asked once more when nothing did, and otherwise a
+   line the scenario wrote for that ruling is used. A reply that left out
+   what the ruling owes the player (the counter, the total, a question about
+   an order that is not clear) is finished with that line.
 4. **The turn is committed**: the ledger follows what the character actually
    said, moves are recorded, stages advance, the meters the rules drive are
    set, and the ending is decided by the rules, never by the model's
@@ -112,7 +118,10 @@ facts:
 
 `unit` is `usd`, `usd_per_month`, `usd_per_hour`, `eur`, `jpy`, `percent` or
 `number`. Amounts are written the way the language writes them: `$13,800`,
-`3,60 €`, `460円`. Who knows a fact is two switches:
+`3,60 €`, `460円`. A fact's label is also how a line that cites it is
+recognised: with "The signed contract, for five pages" at 4,800, "it's 4,800
+for five pages" says what was agreed and offers nothing. Who knows a fact is
+two switches:
 
 | | on the brief | in the prompt |
 |---|---|---|
@@ -162,11 +171,42 @@ How a move is found decides what it can do.
   - `with` narrows phrases to a sentence that also says one of a second list.
   - `number` is a figure of a kind: `money`, `percent`, `money_or_percent`
     (an ask, however it is put) or `any`. With `both: true` the line needs a
-    phrase and a figure.
+    phrase and a figure. In a negotiation that has to be a figure the thing
+    could cost, and not the character's own said back: "your ad has it listed
+    at 15,500" cites nothing.
   - `unless_negated` skips a phrase after "not"/"don't" in its clause: right
     for an announced intention ("walk away"), wrong for a phrase that is itself
     the act ("gracias"). `unless_asked` skips a phrase inside a question: "is
-    the replacement the same model?" chooses nothing.
+    the replacement the same model?" chooses nothing. `unless_asked: facts`
+    skips it only in a question about how things are ("does the other dealer
+    have one?"), and keeps it in one that puts something forward ("what if I
+    went to the other dealer?"). A "no" with a comma
+    after it answers a question and denies nothing ("No, I have the
+    receipt"), and a denial ends with its clause: "I don't have the box, I
+    have the receipt" has the receipt. A new clause with a subject of its
+    own ends it too, comma or none: "If you can't do better I'll walk
+    away" and "I can't do that so I'm leaving" bring up walking away.
+    A clause the denial is about stays under it: "I don't think I'll walk
+    away", "I never said I'd leave", "it's not like I'm going elsewhere".
+    Give the guard to every move that earns something and can be said
+    in the negative: without it, "I can't pay cash today" is an offer of
+    cash.
+  - `unless_followed: true` keeps a phrase to the last words of the line:
+    "never mind." withdraws a request, "never mind the title, it's the pay
+    I care about" presses it. Right for a phrase that ends something only
+    when nothing comes after it. It cannot be used with `with`.
+  - `without` lists words that call a phrase off when they are in its
+    clause: "receipt" `without: [lost, can't find]` is proof of purchase in
+    "I have the receipt here" and not in "I lost the receipt". "I lost the
+    box, but I have the receipt" still counts: the words are in another
+    clause. So does "I haven't lost the receipt", where the word is itself
+    denied.
+  - `yes_to` lists what the character asks where a yes is the move as well.
+    With `yes_to: [la cuenta]`, "sí, por favor" to "¿Te traigo la cuenta?"
+    asks for the bill. Only the last question of the character's line counts,
+    and not one that gives a choice ("¿Algo más, o te traigo la cuenta?").
+    "Sí, pero todavía no" is no such yes, and neither is a line that orders
+    something.
   - `question` is any sentence that asks: one that ends in a question mark, or
     in Japanese with か ("どこですか").
   - `order` is an item put on the bill (see [A bill](#a-bill)).
@@ -179,7 +219,12 @@ How a move is found decides what it can do.
 A move may have both: code finds the common phrasings at once, the model
 catches the rest a reply late.
 
-Keep phrase lists to words that can only mean the move. "no" finds every "no".
+Keep phrase lists to words that can only mean the move. "no" finds every "no",
+and "lawyer" finds "my lawyer friend recommended this blender": a threat is
+"to my lawyer", "get a lawyer", "sue you". When a move ends the conversation
+(a `fail_on`), a false find costs the player the whole conversation and a
+missed one costs nothing a later line cannot make up, so write those lists
+to miss rather than to catch: let `model: true` catch what they leave.
 
 `visibility: hidden` keeps a move off the player's checklist: a failing move
 ("gave in"), or one that only ends the visit ("paid or said goodbye").
@@ -188,7 +233,7 @@ Keep phrase lists to words that can only mean the move. "no" finds every "no".
 
 ```yaml
 negotiation:
-  quantity: {label: price, unit: usd, scale: thousands}
+  quantity: {label: price, unit: usd, scale: thousands}   # also: percent_of, on_top_of (see below)
   player_wants: lower          # lower | higher: which direction is better for the player
   player_party: the buyer      # how the ruling names the player to the character
   plausible: [5000, 30000]     # a number in this range is this figure; a mileage or a year is not
@@ -243,6 +288,18 @@ The rules, which every scenario's `explain` puts in its own words:
   character ready to pay more. "Three pages at 500 each is 1,500" asks for
   1,500. The negotiation's own period is no rate: a rent of "1,520 a month"
   is the rent.
+- **A part of the price is not the price.** "I could put 14,000 down today",
+  "500 up front and the rest on delivery", "I can do a 2,000 deposit" and
+  "can you pay 400 of it now?" name a payment, not the figure being
+  bargained over. Nor is a figure the line takes back as it says it: "my
+  budget is 15,000 but I'd like to stay well under that" offers no 15,000.
+  "My budget is 13,000" does.
+- **A figure is read as it was said.** "13 and a half", "13-5", "13 500",
+  "13k5", "fourteen five hundred", "13 thousand 9 hundred" and "15 hundred
+  and 60" are each one figure, in a scenario whose figures run that high.
+  The hundreds can go unsaid: "fourteen thousand two" is 14,200.
+  "I have 2 kids and 13,000 to spend" is 13,000 and not 2. A string of
+  digits too long to be a price is no figure at all.
 - **A change is an offer of the figure it comes to, and its direction says
   whose figure moves.** "Knock 500 off" and "could you come down another
   300?" ask the character to move, and are read against its figure on the
@@ -256,6 +313,12 @@ The rules, which every scenario's `explain` puts in its own words:
   own on the table), the character asks. A change told of is not one asked
   for: "the other dealer took 800 off", "500 off isn't enough", "it's 500
   over my budget" and "it needs another 400 in tires" offer nothing.
+- **A total is an ask for what it adds.** Where the scenario says what its
+  figure comes on top of (`quantity.on_top_of`), "6,300 for all eight pages",
+  "that brings the total to 6,300" and "so we'd go from 4,800 to 6,300", on a
+  $4,800 contract, are each 1,500 for the new work, and the character asks:
+  "Are you asking for $1,500?" With $1,500 on the table, "6,300 in all, deal"
+  is asked about in the same way. "6,300 on top of the contract" is 6,300.
 - **A question asked to turn a figure down offers nothing.** "Why would I pay
   14,200?", "you think I'd pay 14,200?" and "who would pay 14,200 for this?"
   use the words of an offer to refuse one. "Would you take 14,200?", "could
@@ -278,10 +341,88 @@ The rules, which every scenario's `explain` puts in its own words:
   other; a yes with a condition on it, or a turn later, does not. The price
   of guessing wrong runs one way: a question costs the player a line, and a
   deal nobody made ends the conversation.
-- **The character's own figure is taken on words that agree.** "Okay, 14,600
-  then", "14,600 works" and "deal" take it. "14,600 out the door?" and "so
-  14,600 is the price" ask what it is, with or without the question mark
-  that speech does not have, and take nothing.
+- **What is said of a figure, and right after it, counts.** "14,200." is an
+  offer. "14,200, that's what my neighbor paid", "14,200 with the tires is
+  over my budget" and "14,200. That's too much." are not, and "14,200. I'm
+  not sure." and "14,200. Is that your price?" are asked about.
+  What only backs the offer up leaves it standing: "14,200. That's my final
+  offer.", "14,200 out the door, take it or leave it", "14,200. The tires are
+  worn.", "14,200. Deal?" A figure said to be as far as the player goes is an
+  offer of it ("14,200 is as high as I go", "14,200 is the most I'll pay");
+  "my limit is 14,200" and "I can't go over 14,200" only say where they would
+  stop, and are asked about. An offer in so many words is taken back by a no,
+  a doubt or a wish for time in the same breath ("I'll give you 14,200. No, I
+  can't do that."), and stands beside a remark ("I'll give you 14,200. That's
+  a stretch for me.").
+- **A deal is one figure, with nothing else attached.** A condition ("14,300
+  if my mechanic passes it"), an extra ("14,300 and you fix the brakes", "I
+  want the mats too"), a payment plan ("half now, half in June") or any other
+  term, before the figure, after it or in another sentence, is more than the
+  figure: a deal closed on it would leave out what the player asked for.
+  Such an offer can still earn a step, and where the character would take the
+  figure it asks first ("Is that $14,300, with nothing else attached?"). A
+  yes with more in it is asked about the same way ("Deal, if you throw in the
+  mats." "So do we have a deal at $15,500, with nothing else attached?").
+  There is no end to what can be hung on a price, so the engine knows the
+  words that add nothing ("cash", "today", "for the car", "because the tires
+  are worn") and asks about all others. What the character's own offer comes
+  with is no extra, and is known from `final.note`, `final.terms` and
+  `final.without_terms`: "14,300 with the tires" and "1,560 on twelve months"
+  offer the figure and no more.
+- **A deal takes words that could mean nothing else.** Words that name the
+  deal close it wherever they are said: "Deal.", "I'll take it", "You've got
+  a deal, Ray", "Where do I sign?", and the figure itself agreed to ("Okay,
+  14,600 then", "14,600 works"). A plain yes ("Sure.", "Okay.", "Sounds
+  good", "That works for me", "Let's do it") closes only as the answer to
+  the character's own question about a deal, or once the two figures have
+  met. Said to anything else, it is a yes to that: "Sure, let's take it for
+  a drive", "I agree, she's a beauty", "Saturday works for me". The
+  character then holds and asks ("So do we have a deal at $15,000?", or "So
+  that's a yes, at no extra cost?" of a character who has offered nothing),
+  the engine adds the question to a reply that leaves it out, and the next
+  yes answers it. A deal question the model asked unprompted is credited the
+  same way. "14,600 out the door?" and "so 14,600 is the price" ask what
+  the figure is, with or without the question mark that speech does not
+  have, and take nothing. Nor does a yes that is taken back or hung on
+  something: "Deal. Actually, forget it.", "I'll take it. Let me think.",
+  "It's a deal if you add the mats." A missed yes costs the player one line;
+  a yes nobody said ends the conversation at a price nobody agreed to.
+- **An offer that comes with terms is not taken without them.** With
+  `final.conditional`, "I'll take 1,540" once the 18-month offer is on the
+  table takes it, terms and all. "I don't want 18 months, I'll take 1,540
+  for 12" refuses the terms, so nothing is agreed and the character says
+  both standing offers again. "I'll take 1,540 for 12 months", which says
+  other terms without refusing the offer's own, is asked about ("So do we
+  have a deal at $1,540 a month, on an 18-month lease?").
+- **Two standing offers are each taken by what they are called.** Once a
+  last offer with terms is on the table, the figure before it still stands
+  ("$1,540 a month on an 18-month lease, or $1,552 on twelve"), and a yes
+  no longer says to which: the character asks ("Which of the two will you
+  take?"). With `final.terms` and `final.without_terms` listing what each
+  one goes by, the player takes either by its figure, its terms, or both:
+  "I'll take the 18-month lease", "Okay, eighteen months it is", "1,540 on
+  18 months works for me", "I'll stay on the twelve-month lease". As with
+  any yes, only words that could mean nothing else close the deal. An offer
+  that is only named ("The 18-month one.", "Okay, 18 months."), found
+  workable ("The 18-month lease works for me", "I can do 18 months") or
+  preferred ("I'd rather keep twelve months") is an answer when the
+  character has just asked which, or whether that one is a deal. Said to
+  anything else, it is asked about ("So do we have a deal at $1,540 a
+  month, on an 18-month lease?"). A condition, a complaint or a question
+  takes nothing ("I'll take the 18 months if you fix the dishwasher", "18
+  months is a long time"), and neither does a line with a good word for
+  both offers. A no to one of them takes neither, and leaves the rest of
+  the line to say: "I don't want 18 months. I'll take the twelve-month
+  lease." A change of mind said first turns to what follows it ("Actually,
+  I'll take the 18-month lease"); said after, it takes the yes back. The
+  engine does not know which offer was said first, or which is "the
+  cheaper one": a line that calls an offer that way gets both said again.
+  A deal question the character asks of its own accord is credited when
+  the question itself says which offer ("So do we have a deal at $1,540 a
+  month, on an 18-month lease?"), and the next yes answers it. "Do we
+  have a deal?", after both offers were said, asks for neither: a yes to
+  it gets "Which of the two will you take?". A lowball changes nothing
+  about the two offers: both are said again, each with what it comes with.
 - **A figure worse for the player than the one on the table** ("I'll pay
   16,000" against an asking price of 15,500) is a slip, not a deal: the
   character says its figure again.
@@ -297,7 +438,17 @@ The rules, which every scenario's `explain` puts in its own words:
   its condition is true whenever it is said, and passes ("I can't go lower
   without a reason", "not for that"); "I can't go lower without losing money
   on it" names no condition the player could meet, and is cut like the rest.
+  The same goes for the other ways of saying it: "that's my floor", "the
+  lowest I can do", "the lowest I'm comfortable with", "ownership won't let me
+  go any lower", "that's all the budget allows", "non-negotiable", "$15,000 is
+  firm", "I won't budge".
   "Best" passes too: "my best price" is what a seller says of every price.
+- **A price that has just moved is not said to have stayed.** When the ruling
+  takes the character from $15,500 to $15,000, "I'm sticking with $15,000",
+  "my price remains $15,000" and "it's still $15,000" would hide from the
+  player that their argument worked, so the reply is written again. Once the
+  move is said, they pass ("I'll come down to $15,000, and I'm staying at
+  $15,000"), and on the next turn they are simply true.
 - **Where a figure stands against the range is the engine's to say.** With
   `range` naming two facts (what comparable cars sell from, and up to), every
   ruling tells the character where its figure stands: above the range, below
@@ -307,10 +458,16 @@ The rules, which every scenario's `explain` puts in its own words:
   "still above the comps", said of $14,200. The ends of the range are held
   to it as well: "that's the market floor", said of $14,200 when that is the
   most comparable cars sell for, is cut, and "the top of the market" passes.
-  The player's figure and the opening one are held to it too. The range is known by its name in the
+  The player's figure and the opening one are held to it too, and so is a price
+  the player has only mentioned: "$13,900 is a bit outside the comps", said of
+  what a neighbor paid, is cut. The range is known by its name in the
   sentence ("the range", "the market", "the comps", "what comparable Civics
   sell for"). "My range" and "your range" are somebody's own and are left
-  alone, and so is a claim that is denied, asked, or hung on an "if".
+  alone, and so is a claim that is asked or hung on an "if". A claim made on
+  the way to a question is made all the same ("$14,600 is within the range —
+  does that work for you?"), and "not within the range" is the opposite claim.
+  Comparisons between two figures are read the same way: "your $13,000 is above
+  my $14,600, right?" is false before anybody answers it.
 - **The character does not put a figure in the player's mouth.** "You
   offered", "you're asking", "I see you're willing to drop to" and "your
   offer of" may be said only of a figure the player put forward: offered, or
@@ -321,6 +478,29 @@ The rules, which every scenario's `explain` puts in its own words:
   about: "you said your budget was $12,500", two turns on. A question ("are
   you offering $13,700?") and a condition ("if you're willing to do it for
   $1,500") claim nothing, and pass.
+- **Who pays stays who pays.** With `player_wants: higher` and a sum of
+  money, the character is the one who pays, and its prompt says so: its own
+  figure is called its offer, and never "your fee", which a small model takes
+  for a fee it earns. A sentence that belongs to the other side of the deal
+  is cut from the reply: "I'll take $1,000 for the pages", "my usual rate",
+  "I'll keep everything on track and deliver in time", said by the client.
+  "I'll take $1,000 to my CEO", "I'll pay you to deliver all three" and
+  "I'll take the three pages for $1,000" are the client's own, and pass. The
+  other way round, a seller who says "I'll pay you $15,000" is cut too.
+- **A deal that is made is no longer an offer.** When the player has just taken
+  the figure on the table, "but my final offer remains $1,552" and "how does
+  $1,552 sound?" would leave them wondering whether they have a deal, so it is
+  written again, and so is a reply that never says that the deal is made.
+- **What the character says of the talk so far has to be so.** How far apart
+  the two sides are ("we're only $400 apart"), how far either has come ("I've
+  already come down $1,400"), where the other one started, and what the market
+  pays ("comparable Civics go for $14,600") are held to the ledger and to the
+  `range`. A sentence that has it wrong is cut.
+- **The character agrees to nothing the ruling does not take.** "That works for
+  me", "I can do that" and "you've got it", said to an offer the engine holds
+  against, are a yes to the player, whatever figure follows. They pass where
+  they answer something else: "Can I take it for a test drive?" "I can do
+  that."
 - **A fact keeps its name.** A fact whose label is a name ("Current rent",
   "List price") is held to its figure when the reply calls it by that name:
   "our current rent of $1,575", where the current rent is $1,450 and $1,575
@@ -337,8 +517,51 @@ The rules, which every scenario's `explain` puts in its own words:
   `min_raise`, is left alone when it only describes. Said as the
   character's own move ("I'll add three more"), it is refused like any move
   the ruling did not make.
+- **The reply makes the ruling's move, and no other.** Saying the ruling's
+  figure is not enough when the sentence turns it down: "I can't go to
+  $15,000", "$15,000? No." and, of a deal the engine has just made,
+  "$15,200 is too low. $15,500 is my price" are refused, and the ruling's
+  own line is said instead. A reply that offers the new figure and then
+  goes back to the old one ("I can do $15,000. But honestly I'm staying at
+  $15,500") is refused too; "my price is $15,500, but for you, $15,000"
+  ends on the new one and passes, and so does "not a penny under
+  $15,000" once that is the last offer.
+- **A last offer is said with its terms.** With `final.terms` listed, a
+  reply that makes the last offer, repeats it or closes a deal on it has
+  to say what it comes with. "I can do $1,540 a month. That's my final
+  offer." leaves the player with half an offer, and the engine says the
+  rest after it ("My final offer is $1,540 a month, on an 18-month lease.
+  Without those terms, it is $1,552 a month."). Terms with a number in
+  them are said by the number, of the thing it counts ("an 18-month
+  lease", "for eighteen months"): "a longer lease" does not say how
+  long, and "18 units" is no lease. The terms belong to that figure and
+  to no other: "on an 18-month lease it is $1,552" and "$1,540 on twelve
+  months works" are refused as they are written, and so is a deal on the
+  other offer that brings the terms along ("$1,552 a month. I'll write up
+  the 18-month lease"). A figure the character only turns down, or hands
+  back to the player ("you're asking for $1,540 on twelve months, and I
+  can't do that"), offers nothing, and passes.
+- **Deal words belong to the character's own figure.** While no deal is
+  made, "$15,000 and you've got a deal" proposes one and passes. "You've
+  got a deal", in a sentence that does not say the character's own figure,
+  takes whatever the player last said, and is refused wherever else in the
+  reply the figure turns up.
+- **Each side's figure stays on its own side.** A comparison is checked
+  however the two figures are referred to: "you're offering more than I'm
+  asking", "that's above what you asked for", "$600, which is more than
+  you wanted", "less than the car is listed for". A comparison asked,
+  wished for or required ("it has to be more than you're offering") claims
+  nothing.
+- **A price said short is still a price.** "Or 14.5 if you finance with
+  us" and "fourteen and a half" are held to the ruling like "$14,500". A
+  number with a unit after it ("a 2.0 liter engine", "14.5 gallons") is
+  left alone.
 - **Nothing reopens a deal.** The conversation ends on it, with the outcome its
   figure earns.
+- **The goodbye keeps to what was decided.** Where a conversation ends another
+  way (out of turns, out of patience) and the model is asked for one last line,
+  it is told how things stand, and a line that speaks of a deal nobody made,
+  or of any other figure, is not shown.
 
 `concede_on`, on the ladder and on the last offer, takes `offer` and the ids of
 moves **code can find**. A move only the model can judge cannot earn a step: it
@@ -351,6 +574,30 @@ reserve. With it, that figure is not taken until the offer has been made, terms
 and all, and `lines.choice` states both standing offers (`{price}{note}` and
 `{plain}`, the figure that holds without the terms).
 
+Give such an offer the words each of the two deals goes by:
+
+```yaml
+  final:
+    value: 1540
+    note: on an 18-month lease
+    concede_on: [longer_lease]
+    conditional: true
+    terms: [18 month, eighteen month, year and a half, longer lease]
+    without_terms: [12 month, twelve month, one year, current lease]
+```
+
+`terms` is what the offer's terms are called, and `without_terms` what the deal
+that stands without them is called. Plurals and hyphens are read too ("18
+months", "18-month"). The player can then take either offer by name, and the
+character's replies are held to the terms, as the rules above say. At least
+one of the `terms` has to be in the `note`, which is how the engine's own lines
+say them, and a line of the scenario's own that makes the offer or closes a
+deal on it (`lines.final`, `lines.accept`, `lines.choice`) has to say them
+too, most simply with `{note}`: the validator refuses a scenario where one
+does not. With the lists left out, the player can still take the offer by the
+phrases of the moves in `final.concede_on`, and replies are not held to the
+terms.
+
 `range` takes the ids of two facts, `low` and `high`: figures in the
 negotiation's unit that the character may say, the low one below the high. A
 negotiation argued from one benchmark and no range (a contract fee, an hourly
@@ -358,17 +605,43 @@ rate) leaves it out, and no sentence about a range is then checked.
 
 `scale` says how short spoken figures are read. Under `thousands`, "thirteen
 five" is 13,500 and "14" in an offer is 14,000; under `hundreds`, "fifteen
-forty" is 1,540. Use `none` for fees. `quantity.percent_of` is the amount a
-percentage is counted from: with it, "7 percent" is read as the figure that
-much above it, by the engine's arithmetic and not the model's.
+forty" is 1,540. Leave it at `none` where nobody says the figures short.
+`quantity.percent_of` is the amount a percentage is counted from: with it, "7
+percent" is read as the figure that much above it, by the engine's arithmetic
+and not the model's. `quantity.on_top_of` is the id of a public fact the figure
+comes on top of (the fee already under contract): with it, "6,300 for all eight
+pages" is read as what it adds.
+
+A price is the same price however it is written: "13,500", "$13500", "13.5k",
+"13 1/2", "thirteen five" and "13,500 dollars" are one offer, and so are
+"1,500", "$1,500/mo" and "fifteen hundred a month". A number that is no price is
+left alone. "Can we meet at 10 tomorrow?", "I need it by 12/5", "my number is
+555-4321" and "I'm in unit 1520" offer nothing. Under `thousands`, a single
+digit ("how about 5?") is an offer only with words that pay ("I'll give you
+5"); without them it is a figure that came up, and nobody is held to it.
+
+Prices are said short out loud, and speech-to-text does not know that it is
+hearing one. It writes "thirteen eight" as "13/8", "13-8", "138" or "13,000-8",
+and read literally the last of those is an offer of 8,000. So in a negotiation
+with a `scale`, the engine writes the prices of a transcript in full ("13,800")
+before the line is sent: the player, the rules and the character all see the
+same figure. The scenario's own figures say what a short form can stand for.
+It is never turned into one the two sides could not be talking about, and what
+could as well be a date, a time or a count of something is changed only where
+the words around it are the words of a price. A price too garbled to recover
+stays as it was heard. Typed lines are never rewritten.
 
 `opening: 0` is a character who has offered nothing yet (a client who expects
 the extra work for free); `lines.nothing` is what it says until it has.
 
 `meters` hands state variables to the engine. `gap_closed` is how much of the
 distance between the two sides has gone since the first serious offer (100 on a
-deal, never above 95 before one). `conceded` is how far down its ladder the
-character has come. A variable listed here is set from the ledger and the
+deal, never above 95 before one). `conceded` is how many of its steps the
+character has taken, as a share of the steps it has (its ladder, and its last
+offer if it has one). It counts steps and not money on purpose: the player
+sees the meter and knows what the character has come down by, so a share of
+the distance could be divided back into the last figure. A figure between two
+steps counts as half of one. A variable listed here is set from the ledger and the
 model is not asked for it. **A negotiation never succeeds on a meter**: a
 `success` ending condition in the scenario does not fire, only a deal does.
 Failure conditions on model-driven variables (a seller who has had enough of
@@ -460,6 +733,13 @@ stages:
   character resolves, the player answers, and the reply to that answer is the
   closing line. A staged conversation whose last stage `ends: success` never
   succeeds on a meter.
+- **A customer who is still being served has not left.** Where the scenario
+  keeps a bill (`order`), a line that has to be answered does not complete the
+  last stage. Ordering more, taking something off ("quita la tostada,
+  gracias") or leaving open which item is meant gets the new total, or the
+  question, first. So does asking anything ("¿puedo pagar con tarjeta?"),
+  unless the line also says goodbye. With `any_reply`, asking for the bill
+  again, or still speaking of the menu, is no last word either.
 - `needs` gates a stage on moves made on any turn so far: asking counts only
   once it has been earned. `unmet` is what the character does when the player
   makes the `advance_on` move too early, and `unmet_line` its own line for that
@@ -479,6 +759,14 @@ stages:
   pass. Anything else that says it is replaced by the stage's `line`, which is
   therefore required, must play the stage, and must not grant what it
   withholds.
+- **A stage's `line` that asks a question has a second use.** A small model
+  sometimes ends two replies in a row on the same question, give or take a few
+  words, or says a sentence of its last reply over. The second time, that
+  sentence is cut and the stage's own question is asked instead, so give a
+  `line` to every stage that asks for something, whether or not it withholds
+  anything. On the turn that ends the conversation, the scenario's last line
+  takes its place. A player who asked to hear the question again still gets it
+  again.
 
 Stages are the character's pattern, and by default the player finds it out:
 they are shown in the debrief, with what completed each. Set `show_stages:
@@ -575,35 +863,191 @@ order:
     - id: cafe_con_leche
       label: café con leche
       price: 1.80
-      phrases: [café con leche, cafés con leche]
+      phrases: [café con leche]                # its plural is found as well
       counts_as: ordered                       # a move declared with detect: {order: true}
-  frames: [quisiera, me pone, voy a tomar]     # words that make a sentence an order
-  asking: []                                   # words that make it a question about an item, beyond the built-in ones
+  frames: [me pone, voy a tomar]               # the scenario's own words for asking, beyond the usual ones
+  asking: []                                   # its own words that ask about an item, beyond the usual ones
   bill_on: asked_bill                          # the move that asks for the total
   lines:
     bill: ["Son {total}, por favor.", "En total son {total}."]
+    # What the character asks where a line leaves something open:
+    which: "¿Cuál te pongo: {items}?"
+    how_many: "¿Cuántas unidades de {items} quieres?"
+    not_sold: "De eso no tenemos. Tenemos {items}. ¿Te apetece?"
+    in_place: "¿Te pongo {items} en lugar de algo que ya has pedido, o además?"
+    which_off: "¿Cuál te quito: {items}?"
 ```
 
 The character takes the order in its own words. Which items are on the bill,
-and what it comes to, are code's.
+and what it comes to, are code's. Two rules settle every doubt:
 
-- **A sentence orders the items it names** when it says how many ("un
-  cortado", "two croissants", "おにぎりを二つ"), uses one of `frames`, or says
-  little else ("Vale, el cruasán entonces, por favor.", "じゃあ、肉まんで").
-- **A question orders only with a quantity and a frame** ("¿me pone un
-  café?"). A frame that is itself a question ("もらえますか") needs no quantity:
-  Japanese has no article to give one.
-- **Asking about an item orders nothing** ("how much is", "¿tienen...?",
-  "どこですか"), and neither does turning it down ("no quiero el cruasán",
-  "おにぎりはいりません") or asking for something to be done with it
-  ("お弁当を温めてください").
-- **A plain yes to the one item the character just offered orders it**
-  ("¿Te pongo un cruasán?" "Sí, por favor.").
-- **The reply to `bill_on` must state the total the engine added up.** Every
-  price the character says must be an item's or that total, however the figure
-  is written ("460円", "４６０円", "四百六十円").
-- The longest name wins where two overlap: "café con leche" is not also a
-  "café".
+- **An item goes on the bill, or comes off it, only where the words that lead
+  to it are understood.** "Quisiera una tarta" orders one. "Mi madre hace una
+  tarta", "¿la tarta lleva huevo?" and "si tuviera hambre pediría una tarta"
+  order none. A line that is not understood changes nothing, and the ruling
+  has the character ask which item is meant. That costs the player one line;
+  a wrong item on the bill would cost them the total.
+- **A number says how many there are to be.** Naming what is already on the
+  bill does not order it again. With one on it, "un café con leche" adds none
+  and "dos cafés con leche" adds one.
+
+**Ordering.** A line orders an item when it says how many ("un cortado", "two
+croissants", "おにぎりを二つ"), asks for it in the usual words or the scenario's
+`frames` ("quisiera la tarta", "コーヒーをもらえますか"), or says little else
+("Vale, el cruasán entonces, por favor.", "じゃあ、肉まんで"). The usual words
+are known in Spanish, English, French, German and Japanese, the last in Latin
+letters too. Numbers are read up to twenty, with "una docena" and "六つ". A
+number can stand for what the line has just named: "¿Cuánto cuesta el cruasán?
+Vale, dame uno." "Un zumo, y si no hay, un té" orders the juice, which the menu
+has, and no tea.
+
+**One more** is asked for as one more ("otro café con leche", "un cortado más",
+"おにぎりをもう一つ"), as one for somebody else ("un café con leche para mi
+amiga"), or as the same again: "lo mismo otra vez" is one more of everything on
+the bill, and "lo mismo para mi amiga" one more of what the line just ordered,
+or of everything if it ordered nothing. When a line only says an item over, the
+ruling has the character say it is already on the order and ask whether one
+more is wanted. In Japanese, two sorts of one item are two:
+"鮭のおにぎりと梅のおにぎりをください" orders both, "梅のおにぎりもください" one more
+than the salmon one that is there, and "鮭のおにぎりはいりません" takes off that one
+alone.
+
+**Taking off.** "Cancela el cortado", "¿me quitas el zumo?", "scratch the
+croissant", "おにぎりはやめます" and "お茶を一つ減らしてください" take an item off,
+all of it or as many as the line says, and never more than are on the bill.
+"Quita todo menos el café con leche" leaves what it names. A plain no to an item
+that is on the bill takes it off as well: "mejor sin el zumo", "el zumo no",
+"お茶はいりません". A no to one more ("no quiero otro zumo"), or to what the
+character just offered, takes nothing off, and neither does anything that is not
+plainly a no to the item: "no sé si quiero el zumo", "no quiero el té muy
+caliente".
+
+**In place of another.** "Cámbiame el zumo por un té", "un café con leche en vez
+de la napolitana" and "el zumo no, mejor un té" take one item off and put the
+other on. "¿Lo puedo cambiar por un té?" does so when there is one thing on the
+bill that it can be about. "Mejor un té" alone does not say whether the tea is
+wanted instead or as well: the bill stays as it is and the character asks. "En
+su lugar", "en lugar del café" and "quita el café" then settle it one way, and
+"además" and "las dos cosas" the other.
+
+**Putting right.** A line can correct itself: "Un zumo. No, espera, quítalo.",
+"un zumo, no, mejor un té", "tres cortados, perdón, dos",
+"お茶じゃなくて水をください". Speech-to-text decides where a sentence ends, so a
+correction reads the same with a comma or a full stop.
+
+**Said out loud.** Speech-to-text runs words together and drops the marks of a
+question: "quita la tostada" arrives as "quítala tostada", "un té" as "un T",
+"cruasanes" as "croazanes", and "hola" as "cola" or "vola". In a conversation in
+Spanish, the engine puts the transcript right before the line is sent, so the
+player, the rules and the character all see what was said. It rewrites only what
+could be nothing else in front of a counter ("a lo sumo dos cafés" stays "at most
+two", and "cola, por favor" stays a drink). Typed lines are never rewritten, and
+other languages come through as they were heard.
+
+**When it is not clear, the character asks.** The bill stays as it is, and the
+reply has to ask about what the line leaves open:
+
+| The player's line | What is open | The line of yours that asks |
+| --- | --- | --- |
+| "Un cruasán o una napolitana." | which of them | `which` |
+| "Unos cruasanes.", "Los cruasanes, por favor.", "Dos o tres cruasanes.", "おにぎりをいくつかください。" | how many | `how_many` |
+| "Un zumo de manzana.", where the menu's is orange | whether the menu's will do | `not_sold` |
+| "Mejor un té.", with a coffee on the bill | in place of it, or as well | `in_place` |
+| "Quita el café.", with two kinds on the bill | which one goes | `which_off` |
+
+The ruling tells the model what to ask, and any wording that asks it will do. A
+model can miss it all the same, and answer "¡Un té! ¿Y para comer?": the player
+then thinks the tea is ordered, and pays for the coffee. So a reply that does
+not ask is finished with your own line, in which `{items}` is the names of what
+is open. The five lines are optional, and without one that question is left to
+the model. The pack validator tries each of them on every item of the menu and
+refuses one the engine would not take for that question.
+
+The answer is read by that question, and not by what the reply offered before
+it. After "¿Quieres también un zumo? ¿Cuántas unidades de cruasán quieres?",
+"dos" is two croissants, and "sí" orders nothing.
+
+**A word that several items share.** With café solo and café con leche on the
+menu, "un café" names neither. Nothing goes on the bill, the character asks
+which, and "con leche" settles it. How many were asked for is kept until then:
+"dos cafés" can be answered "uno con leche y el otro solo", or "para mí con
+leche y para mi amiga solo". Where only one of them is on the bill, "quite el
+café" can mean no other. These words need no setting up: one that begins or ends
+the names of two items, and is no item's name by itself, is such a word.
+
+**What the character asks counts too.** What its last line said decides what a
+plain yes means:
+
+| The character's line | "Sí, por favor." |
+| --- | --- |
+| "¿Te pongo un cruasán?", "El cruasán está recién hecho. ¿Te gustaría probarlo?" | orders one ("Sí, dos." orders two) |
+| "¿Te pongo dos cruasanes?" | orders two ("No, uno." orders one) |
+| "¿Un cruasán con chocolate o de vainilla?", where the menu has one croissant | orders one, whichever way ("Con chocolate." does too) |
+| "¿Te pongo un café con leche y un cruasán?" | orders both ("Solo el cruasán." orders that one) |
+| "Ya tienes un café con leche. ¿Quieres otro?" | orders one more |
+| "¿Un café con leche?", about one that is on the bill | changes nothing |
+| "¿Dos cafés con leche?", with one on the bill | makes it two |
+| "¿Te quito el zumo?" | takes it off |
+| "¿Te quito un cruasán?", with two on the bill | takes one off |
+| "¿Qué te quito?" | changes nothing, and is asked again ("El zumo." takes that off) |
+| "¿Cuántos cruasanes quieres?", "¿Quieres cruasanes?" | changes nothing, and is asked how many ("Dos." orders two) |
+| "¿Un cruasán o una napolitana?", "Tengo cruasanes y napolitanas. ¿Cuál prefieres?" | changes nothing, and is asked which ("Los dos." orders one of each) |
+| "¿Solo o con leche?", after "un café" | changes nothing, and is asked which ("Con leche." orders it) |
+| "¿Te gusta la tortilla?" | changes nothing |
+| "¿Los quieres calientes?", "¿Cuántos azúcares?" | changes nothing ("Dos." answers that, and orders nothing) |
+| "¿Te traigo la cuenta?" | asks for the bill, where the move has a [`yes_to`](#moves) for it |
+| "¿En lugar del café?", after "mejor un té" | puts the tea in its place |
+| "¿En lugar del café, o además?" | changes nothing: the player has to say which of the two |
+
+A question that names fewer than the bill has ("¿Un café con leche?", with two
+there) takes none off, whatever the answer.
+
+**The total.** The reply to `bill_on` must state the total the engine added up.
+Every price the character says must be an item's or that total, however the
+figure is written ("460円", "４６０円", "四百六十円"). A question about the price of
+one item is not that move, though the same words ask it: "¿Cuánto es?" asks for
+the bill, and "¿cuánto es el cruasán?" does not. Right after the character has
+offered something, "¿cuánto es?" asks for the bill as well, unless nothing is on
+it yet.
+
+**What the character confirms.** A model can say one thing while the bill says
+another, and then the player no longer trusts the total. So a reply may not say
+that something is on its way which is not on the bill ("¡Marchando un
+cruasán!", "お茶をどうぞ"), that something is off it which is still there ("He
+quitado el zumo"), or that there is only one thing on it when there is more
+("Entonces solo tienes la napolitana"). How many are on their way has to be
+right too: what the bill has of it, or what the player's line has just ordered.
+"¡Marchando un cruasán y dos cruasanes!" is three, and the bill has two. The
+order said over is held to the bill as well: "¡Muy bien! Dos cafés con leche y
+un cruasán. ¿Algo más?" with one coffee there, or "おにぎり三つですね。" with two.
+Such a reply is written again, or cut before that sentence. Recommending an
+item, offering it and giving its price are no such claim. Nor is a question,
+which the player can put right: a yes to "¿Dos cafés con leche?" makes it two.
+
+Nor may a reply offer what is already ordered as if it were not: "¿Y para beber,
+un café con leche?", two lines after the player asked for one, reads as if
+nobody had been listening. Another of it ("¿Quieres otro café con leche?"), one
+for somebody else, how it is to be served and a check of the whole order all
+pass. After "Quita el café", with two kinds there, "¿Quieres un café solo o un
+café con leche?" is an offer too, and is cut: the question that is owed is which
+of the two to take off.
+
+The price has to be that item's, however: "el cruasán cuesta 1,60 €" is what
+the tea costs, and "dos cruasanes son 1,80 €" is the price of one. A figure
+that is called the total ("en total", "la cuenta", "合計") has to be the total,
+and so has a bare "son 1,60 €", unless it can be the price of what the player's
+line is about. Before anything is ordered there is no total to give. A list
+with what it comes to has to be the list on the bill: "Tres cafés con leche y un
+cruasán, 5,40 €" is the right sum of the wrong order, where there are two. Where
+a sentence leaves it open what a price is for, it passes. So does a price that
+the scenario states as a fact beside its menu, such as two croissants for 3 €.
+
+**Names.** The longest name wins where two overlap: "café con leche" is not also
+a "café". In Japanese, a name that ends in an item's own is another product
+unless `phrases` lists it: "アイスコーヒー" is not a menu's "コーヒー". Accents are
+not needed, as speech-to-text and keyboards both drop them, and a name that is
+then a small word of the language is still told from it: "un te, por favor"
+orders the tea, and "te pido un zumo" does not.
 
 The bill is on the conversation screen as it grows and in the debrief.
 
@@ -666,11 +1110,14 @@ scenario keeps back.
   good as the model's report. Give it phrases as well wherever words can pin it
   down.
 - It reads figures written as digits in any language, English number words,
-  euro amounts with a decimal comma, and yen in digits or kanji. Number words
-  in other languages are not read: a negotiation in another language needs its
-  amounts written as digits.
-- A bill has no way to take an item off again. The player can say so, and the
-  character can answer, but the total stands.
+  euro amounts with a decimal comma or written out in Spanish ("tres euros con
+  sesenta"), and yen in digits or kanji. Other number words are not read: a
+  negotiation in another language needs its amounts written as digits.
+- It does not change the rules of a conversation under way. One that was begun
+  before its scenario had a `logic` block goes on without one.
+- An order is read by its words. One said in a way the engine does not know is
+  not taken: the bill stays as it is and the character asks. Add the words to
+  `frames`, or the name to the item's `phrases`, where players use them.
 
 ## Writing for it
 

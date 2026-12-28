@@ -394,6 +394,7 @@ SCENARIOS: Dict[str, ScenarioInfo] = {
         events=[
             ScenarioEvent(
                 id="npc_defensive",
+                label="Jordan is on the defensive",
                 when={"type": "variable_below", "variable": "patience", "threshold": 30},
                 npc_instruction=(
                     "Jordan is becoming defensive. Give shorter, clipped replies "
@@ -507,6 +508,7 @@ SCENARIOS: Dict[str, ScenarioInfo] = {
         events=[
             ScenarioEvent(
                 id="warm_moment",
+                label="Alex is enjoying this conversation",
                 when={"type": "variable_above", "variable": "engagement", "threshold": 60},
                 npc_instruction=(
                     "The player has shown genuine engagement and Engagement has "
@@ -644,12 +646,14 @@ def _events_from_yaml(raw: Dict[str, Any]) -> Optional[List[ScenarioEvent]]:
         event_id = entry.get("id")
         if not (event_id and isinstance(when, dict) and instruction):
             continue
+        label = entry.get("label")
         events.append(
             ScenarioEvent(
                 id=str(event_id),
                 when=when,
                 npc_instruction=str(instruction),
                 repeat=bool(entry.get("repeat", False)),
+                label=" ".join(label.split()) if isinstance(label, str) else "",
             )
         )
     return events or None

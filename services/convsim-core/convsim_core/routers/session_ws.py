@@ -51,7 +51,7 @@ async def session_socket(websocket: WebSocket, session_id: str) -> None:
 
     conn = websocket.app.state.db.connection()
     row = conn.execute(
-        "SELECT session_id, scenario_id, flow_state, state_vars_json, logic_state_json, ending_type "
+        "SELECT session_id, scenario_id, flow_state, state_vars_json, logic_state_json, turn_count, ending_type "
         "FROM turn_sessions WHERE session_id = ?",
         (session_id,),
     ).fetchone()

@@ -17,6 +17,7 @@ one is in flight answers 409 TURN_IN_PROGRESS and starts no generation (#538).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import secrets
@@ -42,6 +43,9 @@ from convsim_core.errors import ConvsimError
 from convsim_core.runtime import build_runtime
 from convsim_core.runtime.active import (
     MODEL_FREE_RUNTIME_IDS,
+    bring_engine_up,
+    engine_is_down,
+    engine_trouble,
     find_ready_model_path,
     unpinned_session_runtime_is_model_free,
 )
@@ -71,12 +75,13 @@ from convsim_core.services.turn_timing import (
     persist_turn_timing,
     update_turn_timing_voice,
 )
-from convsim_core.scenario_logic import public_view, report as logic_report
+from convsim_core.scenario_logic import ScenarioLogic, public_view, report as logic_report
 from convsim_core.services.turn_pipeline import (
     MAX_TURN_CONTENT_CHARS,
     TurnInputError,
     prewarm_next_turn,
     process_turn,
+    begun_without_logic,
     session_logic_state,
 )
 
@@ -137,6 +142,30 @@ def _resolve_scenario(request: HTTPConnection, scenario_id: str):
                 scenario_id, conn, prefer_installed_pack=True, pack_id=official
             )
     return resolve_scenario_info(scenario_id, conn)
+
+
+def _session_scenario(request: HTTPConnection, row: Any):
+    """The scenario of a session's row, as that session plays it.
+
+    A session begun before its scenario had rules, or before the app kept
+    them, goes on without them (``begun_without_logic``): the model is told of
+    none, and nothing is reported by them. ``row`` needs the session's
+    ``scenario_id``, ``turn_count`` and ``logic_state_json``.
+    """
+    info = _resolve_scenario(request, row["scenario_id"])
+    if info is not None and info.logic is not None and begun_without_logic(row):
+        return dataclasses.replace(info, logic=None)
+    return info
+
+
+def session_logic(request: HTTPConnection, session_id: str) -> Optional[ScenarioLogic]:
+    """The rules a session is played by; None without any, or without the session."""
+    row = request.app.state.db.connection().execute(
+        "SELECT scenario_id, turn_count, logic_state_json FROM turn_sessions WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    info = _session_scenario(request, row) if row is not None else None
+    return info.logic if info is not None else None
 
 
 def _generate_session_id() -> str:
@@ -695,16 +724,26 @@ def _schedule_prewarm(request: Request, session_id: str, *, after_turn: Optional
             job = _speech_registry(request).job(session_id, after_turn)
             if job is not None and job.sentences:
                 await asyncio.wait(list(job.sentences), timeout=_PREWARM_AFTER_SPEECH_S)
-        if _turn_lock(request, session_id).locked():
-            return
         conn = app.state.db.connection()
         row = conn.execute(
             "SELECT * FROM turn_sessions WHERE session_id = ?", (session_id,)
         ).fetchone()
         if row is None or row["flow_state"] not in _VALID_STATES_FOR_TURN:
             return
+        runtime = _resolve_runtime(request, json.loads(row["setup_json"]))
+        if getattr(runtime, "id", None) == "llama_cpp":
+            # An engine that is down starts now, while the player reads the
+            # opening line, and not when they have answered it.
+            await bring_engine_up(app, runtime)
+        if _turn_lock(request, session_id).locked():
+            return
+        row = conn.execute(
+            "SELECT * FROM turn_sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if row is None or row["flow_state"] not in _VALID_STATES_FOR_TURN:
+            return
         setup = json.loads(row["setup_json"])
-        info = _resolve_scenario(request, row["scenario_id"])
+        info = _session_scenario(request, row)
         if info is None:
             return
         started = time.perf_counter()
@@ -1072,9 +1111,9 @@ def session_logic_view(connection: HTTPConnection, row: Any) -> Optional[Dict[st
 
     The same view every turn result carries, read from the session row: what
     a resuming conversation screen draws its ledger and checklist from.
-    ``row`` needs the session's ``scenario_id`` and ``logic_state_json``.
+    ``row`` needs what ``_session_scenario`` does.
     """
-    info = _resolve_scenario(connection, row["scenario_id"])
+    info = _session_scenario(connection, row)
     if info is None or info.logic is None:
         return None
     try:
@@ -1086,7 +1125,7 @@ def session_logic_view(connection: HTTPConnection, row: Any) -> Optional[Dict[st
 
 def session_logic_report(connection: HTTPConnection, row: Any) -> Optional[Dict[str, Any]]:
     """How the session was decided, for its debrief; None without logic."""
-    info = _resolve_scenario(connection, row["scenario_id"])
+    info = _session_scenario(connection, row)
     if info is None or info.logic is None:
         return None
     try:
@@ -1299,6 +1338,36 @@ def turn_timeout_message(*, demo: bool) -> str:
     )
 
 
+def engine_unreachable_message(app: Any, runtime: Any) -> str:
+    """The RUNTIME_UNAVAILABLE message, in words a player can act on.
+
+    The built-in engine is started again by the next turn, so sending the same
+    words again is what helps, and in the demo it is all there is: it has no
+    runtime section in its Settings. Any other runtime is the player's own to
+    look after.
+    """
+    if getattr(runtime, "id", None) != "llama_cpp":
+        return (
+            "The AI engine is not responding. Check the runtime in Settings, "
+            "then try the same turn again — it was not recorded."
+        )
+    trouble = engine_trouble(app)
+    if trouble is not None and trouble.kind == "port_in_use":
+        return (
+            "The AI engine could not start: another program is using its port. "
+            "Close that program, then try the same turn again — it was not recorded."
+        )
+    if trouble is not None and trouble.kind == "did_not_start":
+        return (
+            "The AI engine could not start. It may be short of memory: close other "
+            "programs, then try the same turn again — it was not recorded."
+        )
+    return (
+        "The AI engine stopped. Try the same turn again: the engine is started "
+        "again for it, which can take a minute. The turn was not recorded."
+    )
+
+
 @router.post("/{session_id}/turn", response_model=TurnResponse)
 async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request) -> TurnResponse:
     # The turn's clock starts the moment the request arrives: every figure in
@@ -1354,7 +1423,7 @@ async def _run_turn(
     setup = json.loads(row["setup_json"])
     scenario_id = row["scenario_id"]
     difficulty = setup.get("difficulty", "standard")
-    info = _resolve_scenario(request, scenario_id)
+    info = _session_scenario(request, row)
     if info is None:
         raise HTTPException(status_code=500, detail=f"Scenario {scenario_id!r} not found in registry")
 
@@ -1402,6 +1471,13 @@ async def _run_turn(
             streamer = SessionTurnStreamer(bus, session_id, clock)
 
     watched = _ReleaseWatchingStreamer(streamer) if streamer is not None else None
+
+    if getattr(runtime, "id", None) == "llama_cpp" and engine_is_down(request.app):
+        # The app has only just opened, and the model is still being read; or
+        # the engine could not start, or has died, and is started again here.
+        if watched is not None:
+            await watched.progress("waiting")
+        await bring_engine_up(request.app, runtime)
 
     async def _process() -> Any:
         return await process_turn(
@@ -1469,10 +1545,7 @@ async def _run_turn(
         logger.warning("Runtime unreachable for session %s: %s", session_id, exc)
         raise ConvsimError(
             code="RUNTIME_UNAVAILABLE",
-            message=(
-                "The AI engine is not responding. Check the runtime in Settings, "
-                "then try the same turn again — it was not recorded."
-            ),
+            message=engine_unreachable_message(request.app, runtime),
             status_code=503,
         ) from exc
 
@@ -1501,6 +1574,7 @@ async def _run_turn(
             "logic": result.logic_view,
             "event_flags": result.event_flags,
             "triggered_scenario_events": result.triggered_scenario_events,
+            "scenario_event_labels": result.scenario_event_labels,
             "rubric_observations": result.rubric_observations,
             "safety": {
                 "status": result.safety_status,
@@ -1570,6 +1644,7 @@ async def _run_turn(
             "emotion": result.npc_emotion,
             "event_flags": result.event_flags,
             "triggered_scenario_events": result.triggered_scenario_events,
+            "scenario_event_labels": result.scenario_event_labels,
             "ending_type": result.ending_type,
             "salvaged": result.salvaged,
             "timing": npc_event.payload.get("timing"),
@@ -1852,12 +1927,14 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
     scenario_id = row["scenario_id"]
     setup = json.loads(row["setup_json"])
     difficulty = setup.get("difficulty", "standard")
-    info = _resolve_scenario(request, scenario_id)
+    info = _session_scenario(request, row)
     if info is None:
         raise HTTPException(status_code=500, detail=f"Scenario {scenario_id!r} not found in registry")
 
     scenario_data = info.get_scenario_data(difficulty)
     runtime = _resolve_runtime(request, setup)
+    if getattr(runtime, "id", None) == "llama_cpp" and engine_is_down(request.app):
+        await bring_engine_up(request.app, runtime)
 
     try:
         result = await generate_debrief(

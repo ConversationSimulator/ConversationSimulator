@@ -81,6 +81,8 @@ export interface WsScenarioStateDeltaEvent extends WsEventBase {
     emotion?: string;
     event_flags?: string[];
     triggered_scenario_events?: string[];
+    /** What each of those changed, in the scenario author's words, by event id. */
+    scenario_event_labels?: Record<string, string>;
     ending_type?: EndingType | null;
     /** True when the turn was built from released words plus whatever bookkeeping completed (#538). */
     salvaged?: boolean;

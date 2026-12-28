@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { SectionCard, CardHeading, CardDescription, ActionButton } from '../primitives'
 import type { UseSetupFlowReturn } from '../useSetupFlow'
-import { useIsDemo } from '../../edition'
+import { useBundledModelId, useIsDemo } from '../../edition'
+import { useTranslation } from '../../i18n'
 
 interface SpeedClass { label: string; color: string; detail: string }
 
@@ -21,20 +22,23 @@ interface ChooseStepProps {
 }
 
 export function ChooseStep({ flow, mode }: ChooseStepProps) {
+  const { t } = useTranslation()
   const lb = flow.modelsData?.last_benchmark ?? null
+  // Store builds ship the recommended model: then it is not a download, and
+  // there is nothing to confirm about where it is saved.
+  const bundledModelId = useBundledModelId()
+  const included = flow.recommendedModel != null && flow.recommendedModel.id === bundledModelId
   // Demo edition (issue #495): the curated model is the only option.
   const isDemo = useIsDemo()
-  // Whether the recommended model is already installed and ready. In the demo
-  // the manager is reachable with the model live (Home's LLM badge, the
-  // finish-setup banner), and offering to "Install" it again would run a
-  // no-op pipeline and bounce the player home.
-  const recommendedInstalled =
+  // Whether the recommended model is the one that answers. Offering to install
+  // it again would then run a no-op pipeline and bounce the player home. When
+  // it is not (another model is selected, or this one is on the disk but its
+  // engine could not start) the card has to offer it: with a tick and no
+  // button, the page Home sent the player to was the end of the road.
+  const recommendedInUse =
     flow.recommendedModel != null &&
-    (flow.modelsData?.installed ?? []).some(
-      (m) =>
-        m.registry_id === flow.recommendedModel!.id &&
-        (m.install_status === 'ready' || m.install_status === 'complete'),
-    )
+    flow.modelsData?.ready_model_id === flow.recommendedModel.id
+  const offerIncluded = included && !recommendedInUse
 
   return (
     <div style={{ maxWidth: '640px', margin: mode === 'wizard' ? '2rem auto' : undefined, padding: mode === 'wizard' ? '0 1rem' : undefined }}>
@@ -43,7 +47,7 @@ export function ChooseStep({ flow, mode }: ChooseStepProps) {
       </h1>
       <p style={{ color: '#a1a1aa', fontSize: '0.9rem' }}>
         {isDemo
-          ? 'The demo uses one AI model. It downloads once and then runs entirely on your computer.'
+          ? t(included ? 'demo.setup.chooseBundled' : 'demo.setup.choose')
           : mode === 'wizard' ? 'Pick an option below. You can change it later in Settings.' : 'Choose how to get started. You can change this later in Settings.'}
       </p>
 
@@ -73,10 +77,15 @@ export function ChooseStep({ flow, mode }: ChooseStepProps) {
         {flow.recommendedModel && (
           <li>
             <SectionCard>
-              <CardHeading>Install recommended model</CardHeading>
+              <CardHeading>
+                {recommendedInUse
+                  ? t('setup.choose.inUse.heading')
+                  : included ? t('setup.choose.included.heading') : 'Install recommended model'}
+              </CardHeading>
               <CardDescription>
                 {flow.recommendedModel.name} · {flow.recommendedModel.size_gb} GB ·{' '}
                 {flow.recommendedModel.license_spdx} · Requires {flow.recommendedModel.min_vram_gb} GB VRAM
+                {offerIncluded && <><br />{t('setup.choose.included.description')}</>}
               </CardDescription>
               {mode === 'manager' && (() => {
                 const sc = modelSpeedClass(flow.recommendedModel!.role ?? null)
@@ -93,13 +102,18 @@ export function ChooseStep({ flow, mode }: ChooseStepProps) {
                   </div>
                 )
               })()}
-              {isDemo && recommendedInstalled ? (
+              {recommendedInUse ? (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-                  <span data-testid="demo-model-installed" style={{ color: '#6ee7b7', fontSize: '0.875rem', fontWeight: 600 }}>
-                    ✓ Installed and ready
+                  <span data-testid="recommended-model-in-use" style={{ color: '#6ee7b7', fontSize: '0.875rem', fontWeight: 600 }}>
+                    ✓ {t('setup.choose.inUse.status')}
                   </span>
-                  <ActionButton onClick={() => flow.navigate('/')}>Back to Home</ActionButton>
+                  {/* The manager page has its own way back below the cards. */}
+                  {mode === 'wizard' && <ActionButton onClick={() => flow.navigate('/')}>Back to Home</ActionButton>}
                 </div>
+              ) : included ? (
+                <ActionButton onClick={() => { flow.resetAction(); flow.handleSetMeUp() }}>
+                  {t('setup.choose.included.action')}
+                </ActionButton>
               ) : (
                 <ActionButton onClick={() => { flow.setSelectedModel(flow.recommendedModel); flow.resetAction(); flow.setStep('confirm-install') }}>
                   Install {flow.recommendedModel.name}

@@ -119,6 +119,7 @@ difficulty:
       description: Diane gives almost no hints, state swings are dramatic, and the clock is tight.
 events:
   - id: vague_claim_probe
+    label: "Diane wants proof, not claims"
     when:
       type: variable_below
       variable: evidence_strength
@@ -130,6 +131,7 @@ events:
       with. Which question she asks is in the RULING.
     repeat: true
   - id: no_number_anchor
+    label: Diane is waiting for a figure
     when:
       type: variable_below
       variable: case_clarity
@@ -140,6 +142,7 @@ events:
       cannot take a feeling upward. Which question she asks is in the RULING.
     repeat: false
   - id: strong_case_acknowledged
+    label: Diane is taking your case seriously
     when:
       type: variable_above
       variable: evidence_strength
@@ -155,6 +158,7 @@ events:
   # this, and Diane's coolness comes before the conversation fails. It
   # repeats: fired once, its instruction left the prompt the next turn.
   - id: deflation_signal
+    label: Diane has lost confidence in your case
     when:
       type: variable_below
       variable: impression
@@ -277,9 +281,13 @@ logic:
       description: >-
         The employee withdraws the request or says it can wait: "never
         mind", "forget I asked", "it's fine, we can leave it". Offering to
-        send more information, or accepting the process, is not this.
+        send more information or accepting the process is not this, nor
+        is dropping one part to press another ("never mind the title,
+        it's the pay I care about").
       visibility: hidden
       detect:
+        # Code ends the meeting only on a line that closes with one of
+        # these. Anything longer is the model's to judge by the description.
         phrases:
           - never mind
           - nevermind
@@ -290,6 +298,10 @@ logic:
           - should not have asked
           - drop it
           - let's leave it
+          - let's leave it there
+          - we can leave it
+        unless_negated: true
+        unless_followed: true
         model: true
   stages:
     - id: case
@@ -351,15 +363,16 @@ logic:
         need. Then ask whether there is anything else you should have before
         you decide what to do with this.
       follow_up: >-
-        React in a clause to what the employee added. Say you have what you
-        need, and ask whether there is anything they want to add before you
-        tell them where this goes.
+        React in a clause to what the employee added, and say you have what
+        you need. Then ask one last question, and not whether there is
+        anything else: if you take this to your own manager, what is the one
+        thing they want you to say?
       advance_on: [any_reply]
       after_replies: 2
       ends: success
       line:
         - "Is there anything else I should have before I decide what to do with this?"
-        - "I have what I need. Anything you want to add before I tell you where this goes?"
+        - "I have what I need. If I take this to my own manager, what's the one thing you want me to say?"
   show_stages: true
   success_requires:
     - gave_evidence

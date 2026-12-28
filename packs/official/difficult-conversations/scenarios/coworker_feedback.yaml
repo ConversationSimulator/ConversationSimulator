@@ -111,6 +111,7 @@ difficulty:
       description: "Marcus expects an ambush. He deflects, gives almost nothing, and one line that sounds like a lecture closes him off."
 events:
   - id: deflection_redirect
+    label: Marcus feels cornered
     when:
       type: variable_above
       variable: defensiveness
@@ -121,6 +122,7 @@ events:
       quiet. What he says or asks is in the RULING.
     repeat: true
   - id: trust_breakthrough
+    label: Marcus is less guarded
     when:
       type: variable_above
       variable: trust
@@ -132,6 +134,7 @@ events:
       in the RULING.
     repeat: false
   - id: hollow_agreement_warning
+    label: Marcus has shut down
     when:
       type: variable_above
       variable: defensiveness
@@ -143,6 +146,7 @@ events:
       RULING.
     repeat: false
   - id: resolution_near
+    label: You and Marcus are close to agreeing
     when:
       type: variable_above
       variable: resolution_progress

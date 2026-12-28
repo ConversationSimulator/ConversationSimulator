@@ -23,6 +23,7 @@ from convsim_core.edition import (
     resolve_demo_model_id,
 )
 from convsim_core.errors import ConvsimError
+from convsim_core.routers.health import ready_model_id
 from convsim_core.runtime import build_runtime, list_runtime_ids
 from convsim_core.runtime.ollama_adapter import OllamaChatRuntime
 from convsim_core.runtime.types import (
@@ -189,6 +190,9 @@ class ModelsResponse(BaseModel):
     ollama_models: list[DetectedOllamaModel]
     active: ActiveModelConfig
     runtime_health: RuntimeHealth
+    #: The registry id of the model a conversation would be played on now.
+    #: None when none is ready, or when it is not one from the registry.
+    ready_model_id: Optional[str] = None
     total: int
     last_benchmark: Optional[BenchmarkResponse] = None
 
@@ -327,8 +331,33 @@ async def list_models(request: Request) -> ModelsResponse:
         ollama_models=ollama_models,
         active=ActiveModelConfig(**active_cfg),
         runtime_health=runtime_health,
+        ready_model_id=ready_model_id(request.app, conn, config, runtime_health),
         total=len(registry_entries),
         last_benchmark=last_benchmark,
+    )
+
+
+_ENGINE_COULD_NOT_START = (
+    "The AI engine couldn't start with this model. It may need more memory than "
+    "is free: close other programs and try again, or choose a smaller model. If "
+    "it keeps happening, the logs folder says why: Settings, under Local folders."
+)
+
+
+async def _switch_model(app: Any, conn: Any, model_path: Optional[str]) -> None:
+    """Load *model_path* in place of the engine's model; say so when it cannot be."""
+    from convsim_core.runtime.active import switch_llama_model
+    from convsim_core.runtime.sidecar import SidecarState
+
+    if await switch_llama_model(app, model_path):
+        return
+    sidecar = app.state.sidecar
+    if sidecar.state == SidecarState.RUNNING and get_active_config(conn).get("model_id") == model_path:
+        # The engine went back to the model it had. Registering a file saves it
+        # as the choice before it was ever loaded, so the choice goes back too.
+        set_active_config(conn, runtime_id="llama_cpp", model_id=sidecar.model_path)
+    raise ConvsimError(
+        code="RUNTIME_UNAVAILABLE", message=_ENGINE_COULD_NOT_START, status_code=503
     )
 
 
@@ -361,6 +390,12 @@ async def use_model(request: Request, body: UseModelRequest) -> UseModelResponse
             )
         if body.model_id:
             require_demo_model_path(db.connection(), request.app.state.service_config, body.model_id)
+
+    # The managed engine runs one model at a time. Picking another while it is
+    # up means loading that one: saving the choice alone left conversations
+    # with the old model until the app was next opened.
+    if body.runtime_id == "llama_cpp":
+        await _switch_model(request.app, db.connection(), body.model_id)
 
     test_runtime = None
     _ollama_model_error: ConvsimError | None = None
@@ -437,11 +472,7 @@ async def use_model(request: Request, body: UseModelRequest) -> UseModelResponse
                     "from the model manager."
                 )
             else:
-                friendly = (
-                    "The AI engine couldn't start. "
-                    "Restart the app and try again; if it keeps happening, "
-                    "open the logs folder from the Support screen."
-                )
+                friendly = _ENGINE_COULD_NOT_START
             raise ConvsimError(
                 code="RUNTIME_UNAVAILABLE",
                 message=friendly,

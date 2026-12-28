@@ -107,8 +107,8 @@ it shows a **Getting things ready** screen, otherwise the download starts.
   launch, and preparing scenarios.
 - While the model downloads, the same screen explains how to play and previews
   your first scenarios.
-- When all stages complete, the app opens the **Scenario Library**. Pick a
-  scenario to start playing.
+- When all stages complete, the app opens **Home**. Click **Start** on one of
+  the conversations there to begin.
 
 The recommended model is the registry's starter entry, currently
 **Qwen3 4B Instruct 2507 Q4_K_M** (2.5 GB, Apache-2.0). It is saved in the

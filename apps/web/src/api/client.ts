@@ -459,12 +459,20 @@ export const apiClient = {
     return post<{ seeded: number }>('/packs/reseed')
   },
 
-  uploadAudio(blob: Blob, language?: string): Promise<ApiResult<SttUploadResponse>> {
+  /**
+   * Turn a recording into words. `sessionId` is the conversation it was said
+   * in: in a negotiation the engine then writes a price said short ("thirteen
+   * eight") in full ("13,800"), which speech-to-text alone gets wrong.
+   */
+  uploadAudio(blob: Blob, language?: string, sessionId?: string): Promise<ApiResult<SttUploadResponse>> {
     const ext = audioExtension(blob)
     const form = new FormData()
     form.append('audio', blob, `recording.${ext}`)
     if (language) {
       form.append('language', language)
+    }
+    if (sessionId) {
+      form.append('session_id', sessionId)
     }
     return postForm<SttUploadResponse>('/stt/upload', form)
   },
@@ -748,6 +756,10 @@ export const api = {
   },
   markEngineNoticeSeen(): Promise<ApiResult<EngineStatusResponse>> {
     return post<EngineStatusResponse>('/runtime/engine/notice-seen')
+  },
+  /** Start the AI engine if it is not running. Answers once it does, or once the start has failed. */
+  startEngine(): Promise<ApiResult<EngineStatusResponse>> {
+    return post<EngineStatusResponse>('/runtime/engine/start')
   },
   /** Restart the AI model so a changed choice takes effect now. */
   restartEngine(): Promise<ApiResult<EngineStatusResponse>> {

@@ -30,6 +30,7 @@ import type {
   LogicView,
 } from '@convsim/shared'
 import { useTranslation, type TranslateFn } from '../i18n'
+import { releasePointerFocus } from '../lib/pageKeys'
 import './ScenarioRules.css'
 
 function theirLabel(t: TranslateFn, name: string, label: string): string {
@@ -425,7 +426,9 @@ export function RulesLive({
 
       {hasDetails && (
         <details className="rules-details" data-testid="rules-details">
-          <summary>{t('rules.showRules')}</summary>
+          {/* Clicked with a pointer, it gives the keyboard back to the
+              conversation: Space and Enter are the reply box's again. */}
+          <summary onClick={releasePointerFocus}>{t('rules.showRules')}</summary>
           <div className="rules-details-body">
             {view.summary.trim() !== '' && <p className="rules-summary">{view.summary}</p>}
             <RulesFacts facts={view.facts} />

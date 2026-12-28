@@ -114,6 +114,7 @@ difficulty:
       description: Jordan gives almost nothing away, reactions swing hard, and the window is short.
 events:
   - id: positive_signal
+    label: Jordan is enjoying this
     when:
       type: variable_above
       variable: jordan_interest
@@ -126,6 +127,7 @@ events:
       more toward the player. Do not announce it; let the player notice.
     repeat: false
   - id: natural_ask_window
+    label: There is an easy pause between you
     when:
       type: variable_above
       variable: rapport
@@ -144,6 +146,7 @@ events:
   # turn to answer it, as its text promises. At 30, the path 65, 50, 35, 20,
   # 5 failed at the end of the very turn the warning spoke on.
   - id: comfort_warning
+    label: Jordan is getting uncomfortable
     when:
       type: variable_below
       variable: jordan_comfort
@@ -160,6 +163,7 @@ events:
   # and Jordan could chat on after saying goodbye; it now holds for as long
   # as jordan_interest stays below 20.
   - id: disengagement
+    label: Jordan is losing interest
     when:
       type: variable_below
       variable: jordan_interest

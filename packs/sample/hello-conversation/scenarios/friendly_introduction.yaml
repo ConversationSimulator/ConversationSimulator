@@ -63,6 +63,7 @@ state:
 
 events:
   - id: rehearsed_intro_nudge
+    label: Sam is losing interest
     when:
       type: variable_below
       variable: genuine_interest
@@ -75,6 +76,7 @@ events:
     repeat: false
 
   - id: connection_moment
+    label: Sam wants to know more about you
     when:
       type: variable_above
       variable: genuine_interest

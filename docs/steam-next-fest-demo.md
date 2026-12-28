@@ -164,12 +164,12 @@ store page. Nothing is greyed out.
 
 | Surface | Demo | Note |
 |---------|------|------|
-| Home | Five-conversation picker, engine status, one upsell card, help links | Training summary, training plan, and the primary-action links are full-app. |
+| Home | Five-conversation picker, engine status, one upsell card, help links | The full app's Home opens on the same five, with a last tile for the rest of its library. Training summary, training plan, and the primary-action links are full-app. |
 | Scenario Library (`/library`) | Not present; route collapses to Home | Search, filters, folders, pack import, Workshop sync are all library features. |
 | Creator Workbench (`/workbench`) | Not present; route collapses to Home; API returns 403 | |
 | Logbook (`/logbook`) | Not present; route collapses to Home | Sessions still record locally; the full app shows them. |
 | First-run wizard | "Set me up" only, one model, no Ollama / GGUF disclosure | Copy says "the demo's AI model"; badge says "Demo". |
-| Model Manager (`/model-manager`) | Reachable (it is the repair path for an incomplete install); shows the one model | Ollama / GGUF cards are not rendered. |
+| Model Manager (`/model-manager`) | Reachable (it is the repair path for an incomplete install); shows the one model | Ollama / GGUF cards are not rendered. When the model came with the install, Home's **Get the demo ready →** starts the check at once, with no page of choices in between; a download is always confirmed first. Both hold in the full app too. |
 | Settings | Language, transcript saving, reply speed, talking (the hands-free wait, and checking a spoken line before it is sent), local folders, sessions, clear local data | Runtime, the voice panel, Steam Cloud, pack management, NPC memory, system health, advanced are full-app. Privacy controls (gate F-06) are never trimmed. |
 | Conversation brief | Unchanged, plus the optional voice install | See [Voice in the demo](#voice-in-the-demo). First run offers voice pre-ticked; the brief offers it to a player who left it out. |
 | Conversation | Unchanged | Hands-free by default once voice is installed: the microphone opens when it is the player's turn, the quiet after they stop is counted on screen, and it is off while the character replies. Voice controls fall back to text while voice is not installed. |

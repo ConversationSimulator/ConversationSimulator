@@ -127,9 +127,23 @@ export function humanizeIdentifier(raw: string): string {
 /** "player_demonstrates_knowledge" → "Player demonstrates knowledge". */
 export const humanizeFlag = humanizeIdentifier
 
-/** Join several flags into one readable phrase. */
-export function humanizeFlags(flags: readonly string[]): string {
-  return flags.map(humanizeFlag).join(' · ')
+/**
+ * Join several flags into one readable phrase.
+ *
+ * `labels` holds what a scenario's author wrote for some of them, by id. An id
+ * without one is written out as words, which is the best that can be made of
+ * a name nobody meant a player to read.
+ */
+export function humanizeFlags(
+  flags: readonly string[],
+  labels: Readonly<Record<string, unknown>> = {},
+): string {
+  return flags
+    .map((flag) => {
+      const label = labels[flag]
+      return typeof label === 'string' && label.trim() ? label.trim() : humanizeFlag(flag)
+    })
+    .join(' · ')
 }
 
 /**
@@ -187,4 +201,15 @@ export function flowStateLabelKey(state: string): string {
 /** "player_exit" → "player exit"; used in the "Outcome: …" lines. */
 export function humanizeEndingType(endingType: string): string {
   return endingType.replace(/_/g, ' ')
+}
+
+const PLAIN_ENDINGS: Record<string, string> = {
+  timeout: 'time ran out',
+  player_exit: 'you ended it',
+  safety_stop: 'stopped for safety',
+}
+
+/** The same in plain wording: nobody who runs out of turns should have to read "timeout". */
+export function plainEnding(endingType: string): string {
+  return PLAIN_ENDINGS[endingType] ?? humanizeEndingType(endingType)
 }

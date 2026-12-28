@@ -14,7 +14,7 @@
  *   are covered in the per-component interaction test suites.
  */
 import React from 'react'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { render, fireEvent, screen } from '@testing-library/react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import axe from 'axe-core'
@@ -276,6 +276,48 @@ describe('Accessibility: AppLayout', () => {
     fireEvent.click(container.querySelector('a[href="/next"]')!)
     expect(document.activeElement).toBe(main)
   })
+
+  describe('where a page opens', () => {
+    const scrollTo = vi.fn()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+
+    beforeEach(() => {
+      scrollTo.mockClear()
+      focus.mockClear()
+      Object.defineProperty(document, 'scrollingElement', { value: { scrollTo }, configurable: true })
+    })
+    afterEach(() => {
+      delete (document as { scrollingElement?: unknown }).scrollingElement
+    })
+    afterAll(() => focus.mockRestore())
+
+    function follow(to: string) {
+      const { container } = render(
+        <MemoryRouter initialEntries={['/']}>
+          <Routes>
+            <Route element={<AppLayout />}>
+              <Route index element={<div><h1>Home</h1><Link to={to}>Next</Link></div>} />
+              <Route path="next" element={<h1>Next page</h1>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>,
+      )
+      expect(scrollTo).not.toHaveBeenCalled()
+      fireEvent.click(container.querySelector(`a[href="${to}"]`)!)
+    }
+
+    it('is at its top, header and all: moving focus does not scroll it', () => {
+      follow('/next')
+      expect(scrollTo).toHaveBeenCalledWith(0, 0)
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+    })
+
+    it('is left to the page when the address names a place on it', () => {
+      follow('/next#further-down')
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+      expect(scrollTo).not.toHaveBeenCalled()
+    })
+  })
 })
 
 describe('Accessibility: Home', () => {
@@ -450,7 +492,11 @@ describe('Accessibility: HandsFreeStatus', () => {
     expect(screen.getByRole('region', { name: 'Hands-free conversation' })).toBeInTheDocument()
     const live = screen.getByTestId('hands-free-announce')
     expect(live).toHaveAttribute('aria-live', 'polite')
-    expect(live).toHaveTextContent('Your turn. Your microphone is on.')
+    // Nothing is read out while the microphone is open: a screen reader's
+    // voice would be recorded as the player's words. Whose turn it is stays
+    // on the screen, in text.
+    expect(live).toBeEmptyDOMElement()
+    expect(screen.getByTestId('hands-free-title')).toHaveTextContent('Your turn')
   })
 
   it('gives the count of quiet a timer role, a name and its value in text', () => {
@@ -470,7 +516,7 @@ describe('Accessibility: HandsFreeStatus', () => {
       'Your mic is off so you can’t cut in. It opens by itself when they finish.',
     )
     expect(screen.getByTestId('hands-free-announce')).toHaveTextContent(
-      'Dana’s turn. Your microphone is off.',
+      'Dana’s turn. Your microphone is off, and opens by itself when they finish.',
     )
   })
 

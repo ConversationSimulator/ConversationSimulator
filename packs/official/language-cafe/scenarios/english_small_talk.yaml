@@ -112,6 +112,7 @@ difficulty:
       description: "Alex talks at full speed and in idiom, volunteers nothing, and leaves you to keep up. No corrections and no hints."
 events:
   - id: comprehension_low
+    label: Alex is making it easier to follow
     when:
       type: variable_below
       variable: comprehension
@@ -123,6 +124,7 @@ events:
       relaxed and warm — you want them to feel comfortable, not pressured.
     repeat: false
   - id: repair_strategy_used
+    label: Alex is happy to say it again
     when:
       type: variable_above
       variable: repair_count
@@ -134,6 +136,7 @@ events:
       forward warmly.
     repeat: true
   - id: confidence_building
+    label: Alex is talking more freely with you
     when:
       type: variable_above
       variable: confidence

@@ -18,14 +18,17 @@ import {
   isMicOpen,
   learnAmbient,
   silenceElapsedMs,
+  turnLeftMs,
   type HandsFreeConfig,
   type HandsFreeEffect,
   type HandsFreeEvent,
+  type HandsFreeMicrophone,
   type HandsFreeNotice,
   type HandsFreePhase,
   type HandsFreeState,
   type HandsFreeTrim,
 } from '../lib/handsFreeLoop'
+import { microphoneEnded } from '../lib/micStream'
 import type { VadSettings } from './useVad'
 
 /** How often the loop looks at the microphone and the clock. */
@@ -53,8 +56,14 @@ export interface HandsFreeHeardLine {
 }
 
 export interface UseHandsFreeLoopOptions {
-  /** Hands-free is the chosen mode and there is a microphone to use. */
+  /** Hands-free is the chosen mode. */
   enabled: boolean
+  /**
+   * Whether there is a microphone to use: `ready` unless told otherwise. While
+   * there is none, or it is needed elsewhere for a moment, the loop stands
+   * aside, and picks up where it was. A pause the player chose outlasts that.
+   */
+  microphone?: HandsFreeMicrophone
   /**
    * The other person is thinking or speaking, or the conversation cannot take
    * a turn. The microphone is off for as long as this is true.
@@ -95,18 +104,22 @@ export interface UseHandsFreeLoopOptions {
   onKeep?: (text: string, heard: HandsFreeHeardLine) => void
   /** Speech-to-text failed (a message), or worked again (null). */
   onProblem?: (message: string | null) => void
-  /** The loop cannot run in this webview: loudness cannot be measured, or the microphone is gone. */
+  /** The loop cannot run in this webview: loudness cannot be measured, or nothing can be recorded. */
   onUnavailable?: () => void
+  /** The loop found the microphone gone, whether or not the browser has said so. */
+  onMicrophoneLost?: () => void
 }
 
 export interface UseHandsFreeLoopReturn {
-  /** Where the loop is. Never `off` while `enabled`. */
+  /** Where the loop is. Never `off` while `enabled` with a `ready` microphone. */
   phase: HandsFreePhase
   notice: HandsFreeNotice
   /** The player paused listening. */
   userPaused: boolean
   /** Quiet counted so far, to a tenth of a second. Zero unless the wait is showing. */
   quietMs: number
+  /** Whole seconds left of a turn whose limit is near, 0 once it is reached; null until then. */
+  turnLeftSeconds: number | null
   /** The words waiting for the player's check, when `reviewBeforeSend` is set. */
   review: HandsFreeHeardLine | null
   /** Attach to the fill of the level meter; the loop sets its width directly. */
@@ -127,6 +140,7 @@ interface View {
   notice: HandsFreeNotice
   userPaused: boolean
   quietMs: number
+  turnLeftSeconds: number | null
 }
 
 function setTrackEnabled(stream: MediaStream | null, on: boolean): void {
@@ -138,17 +152,8 @@ function setTrackEnabled(stream: MediaStream | null, on: boolean): void {
   }
 }
 
-function microphoneEnded(stream: MediaStream): boolean {
-  try {
-    const tracks = typeof stream.getAudioTracks === 'function' ? stream.getAudioTracks() : []
-    return tracks.length > 0 && tracks.every((track) => track.readyState === 'ended')
-  } catch {
-    return false
-  }
-}
-
 export function useHandsFreeLoop(options: UseHandsFreeLoopOptions): UseHandsFreeLoopReturn {
-  const { enabled, counterpartBusy, canSend } = options
+  const { enabled, counterpartBusy, canSend, microphone = 'ready' } = options
 
   // The callbacks below outlive the render that made them (a timer, a
   // promise), so they read everything through this.
@@ -156,7 +161,13 @@ export function useHandsFreeLoop(options: UseHandsFreeLoopOptions): UseHandsFree
   optionsRef.current = options
 
   const stateRef = useRef<HandsFreeState>(initialHandsFreeState())
-  const [view, setView] = useState<View>({ phase: 'off', notice: 'none', userPaused: false, quietMs: 0 })
+  const [view, setView] = useState<View>({
+    phase: 'off',
+    notice: 'none',
+    userPaused: false,
+    quietMs: 0,
+    turnLeftSeconds: null,
+  })
   const [review, setReview] = useState<HandsFreeHeardLine | null>(null)
   const reviewRef = useRef<HandsFreeHeardLine | null>(null)
 
@@ -196,13 +207,16 @@ export function useHandsFreeLoop(options: UseHandsFreeLoopOptions): UseHandsFree
       state.phase === 'pausing'
         ? Math.floor(silenceElapsedMs(state, Date.now(), optionsRef.current.waitMs) / 100) * 100
         : 0
+    const leftMs = turnLeftMs(state, Date.now())
+    const turnLeftSeconds = leftMs === null ? null : Math.ceil(leftMs / 1000)
     setView((prev) =>
       prev.phase === state.phase &&
       prev.notice === state.notice &&
       prev.userPaused === state.userPaused &&
-      prev.quietMs === quietMs
+      prev.quietMs === quietMs &&
+      prev.turnLeftSeconds === turnLeftSeconds
         ? prev
-        : { phase: state.phase, notice: state.notice, userPaused: state.userPaused, quietMs },
+        : { phase: state.phase, notice: state.notice, userPaused: state.userPaused, quietMs, turnLeftSeconds },
     )
   }, [])
 
@@ -227,8 +241,14 @@ export function useHandsFreeLoop(options: UseHandsFreeLoopOptions): UseHandsFree
     paintMeter(0, 1)
   }
 
+  function microphoneGone() {
+    // It is asked for again, by the caller. Until there is one the loop waits.
+    machineRef.current.dispatch({ type: 'microphone', microphone: 'none', now: Date.now() })
+    optionsRef.current.onMicrophoneLost?.()
+  }
+
   function giveUp() {
-    // Loudness cannot be measured, or the microphone is gone: the loop cannot
+    // Loudness cannot be measured, or nothing can be recorded: the loop cannot
     // know when the player speaks, so it stops and says so.
     machineRef.current.dispatch({ type: 'configure', running: false, now: Date.now() })
     optionsRef.current.onUnavailable?.()
@@ -312,17 +332,20 @@ export function useHandsFreeLoop(options: UseHandsFreeLoopOptions): UseHandsFree
     switch (effect.type) {
       case 'open_mic': {
         const stream = opts.stream
-        if (!stream || microphoneEnded(stream) || !opts.vad.startLevelMonitor(stream)) {
-          giveUp()
+        if (!stream || microphoneEnded(stream)) {
+          microphoneGone()
           return
         }
+        // Recording first: opening the loudness meter takes a moment, and the
+        // player may be talking already.
         setTrackEnabled(stream, true)
-        if (!beginRecording()) giveUp()
+        if (!beginRecording() || !opts.vad.startLevelMonitor(stream)) giveUp()
         return
       }
       case 'restart_recording':
         opts.cancelRecording()
-        if (!opts.stream || microphoneEnded(opts.stream) || !beginRecording()) giveUp()
+        if (!opts.stream || microphoneEnded(opts.stream)) microphoneGone()
+        else if (!beginRecording()) giveUp()
         return
       case 'close_mic':
         opts.cancelRecording()
@@ -375,7 +398,10 @@ export function useHandsFreeLoop(options: UseHandsFreeLoopOptions): UseHandsFree
     // The microphone carries sound only while the loop is listening. Off the
     // loop (push-to-talk, calibration) it is left as it was found.
     const state = stateRef.current
-    setTrackEnabled(optionsRef.current.stream, !state.running || isMicOpen(state.phase))
+    setTrackEnabled(
+      optionsRef.current.stream,
+      !state.running || state.microphone === 'busy' || isMicOpen(state.phase),
+    )
     publish()
   }
 
@@ -407,6 +433,8 @@ export function useHandsFreeLoop(options: UseHandsFreeLoopOptions): UseHandsFree
   }
 
   machineRef.current = { dispatch, trySend }
+  const microphoneGoneRef = useRef(microphoneGone)
+  microphoneGoneRef.current = microphoneGone
 
   // Unmount: the microphone is shut and nothing still on its way is sent.
   useEffect(() => {
@@ -417,13 +445,22 @@ export function useHandsFreeLoop(options: UseHandsFreeLoopOptions): UseHandsFree
     }
   }, [])
 
+  // In this order. When several change at once, the loop knows whether it is
+  // on, and has a microphone, before it is told that the player may talk.
   useEffect(() => {
-    machineRef.current.dispatch({ type: 'counterpart', busy: counterpartBusy, now: Date.now() })
-  }, [counterpartBusy])
+    machineRef.current.dispatch({ type: 'microphone', microphone, now: Date.now() })
+  }, [microphone])
 
   useEffect(() => {
     machineRef.current.dispatch({ type: 'configure', running: enabled, now: Date.now() })
   }, [enabled])
+
+  useEffect(() => {
+    const now = Date.now()
+    machineRef.current.dispatch({ type: 'counterpart', busy: counterpartBusy, now })
+    // The microphone opens now, not at the clock's next tick.
+    if (!counterpartBusy) machineRef.current.dispatch({ type: 'tick', now })
+  }, [counterpartBusy])
 
   // A turn failed. Words that were waiting for it are handed back at once,
   // whether or not the conversation can take a turn yet (`trySend` decides
@@ -445,6 +482,10 @@ export function useHandsFreeLoop(options: UseHandsFreeLoopOptions): UseHandsFree
       const now = Date.now()
       let level: number | undefined
       if (isMicOpen(stateRef.current.phase)) {
+        if (microphoneEnded(opts.stream)) {
+          microphoneGoneRef.current()
+          return
+        }
         const read = opts.vad.readLevel()
         if (read !== null) {
           level = read
@@ -518,13 +559,20 @@ export function useHandsFreeLoop(options: UseHandsFreeLoopOptions): UseHandsFree
   // The state machine is told it is running in an effect, one render after
   // the caller knows. For that render it is shown as it is about to be.
   const phase: HandsFreePhase =
-    enabled && view.phase === 'off' ? (counterpartBusy ? 'locked' : 'opening') : view.phase
+    enabled && microphone === 'ready' && view.phase === 'off'
+      ? view.userPaused
+        ? 'paused'
+        : counterpartBusy
+          ? 'locked'
+          : 'opening'
+      : view.phase
 
   return {
     phase,
     notice: view.notice,
     userPaused: view.userPaused,
     quietMs: view.quietMs,
+    turnLeftSeconds: view.turnLeftSeconds,
     review: phase === 'reviewing' ? review : null,
     meterRef,
     handleAudio,

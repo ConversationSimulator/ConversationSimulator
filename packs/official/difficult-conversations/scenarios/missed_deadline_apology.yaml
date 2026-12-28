@@ -115,6 +115,7 @@ difficulty:
       description: "Priya is out of patience and time. She volunteers nothing, and anything that sounds like an excuse costs you at once."
 events:
   - id: excuse_detection
+    label: "Priya hears reasons, not ownership"
     when:
       type: variable_above
       variable: pressure
@@ -125,6 +126,7 @@ events:
       on. What she asks is in the RULING.
     repeat: true
   - id: trust_recovery
+    label: Priya is starting to trust you again
     when:
       type: variable_above
       variable: trust
@@ -136,6 +138,7 @@ events:
       is in the RULING.
     repeat: false
   - id: hollow_reassurance
+    label: Priya needs something concrete
     when:
       type: variable_above
       variable: pressure
@@ -147,6 +150,7 @@ events:
       in the RULING.
     repeat: false
   - id: resolution_signal
+    label: Priya is ready to move forward
     when:
       type: variable_above
       variable: repair_confidence
@@ -219,6 +223,8 @@ logic:
           - i underestimated
           - i misjudged
           - i let it slip
+        # "It's not my fault" owns nothing.
+        unless_negated: true
         model: true
     - id: named_impact
       label: Named what it cost Priya
@@ -255,6 +261,8 @@ logic:
           - no one told me
           - wasn't me
           - was not me
+        # "I'm not saying it wasn't my fault" blames no one.
+        unless_negated: true
         model: true
   stages:
     - id: ownership

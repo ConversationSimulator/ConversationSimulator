@@ -14,7 +14,7 @@ import type {
   TurnStage,
   WsEvent,
 } from '@convsim/shared'
-import VoiceInput, { type SttReviewMeta } from '../components/VoiceInput'
+import VoiceInput, { type HandsFreeListening, type SttReviewMeta } from '../components/VoiceInput'
 import DebugDrawer, { type DebugTurnEntry } from '../components/DebugDrawer'
 import NpcTurnProgress from '../components/NpcTurnProgress'
 import { useLatencyMetrics } from '../hooks/useLatencyMetrics'
@@ -36,7 +36,7 @@ import type { ApiResult } from '../api/client'
 import { ApiErrorView } from '../components/ApiErrorView'
 import { useIsDemo } from '../edition'
 import { useUiLanguageLevel } from '../hooks/useUiLanguageLevel'
-import { humanizeEndingType, humanizeFlags, plainFlowState } from '../lib/plainLanguage'
+import { humanizeEndingType, humanizeFlags, plainEnding, plainFlowState } from '../lib/plainLanguage'
 import StateMeters from '../components/StateMeters'
 import { RulesLive } from '../components/ScenarioRules'
 import { asLogicView } from '../lib/logicView'
@@ -150,6 +150,8 @@ type Banner = {
   /** Pre-formatted text (safety reasons), or raw flags to humanize at render. */
   text?: string
   flags?: string[]
+  /** What the scenario's author says each flag changed, by flag. */
+  labels?: Record<string, string>
 }
 
 /** Result of one post-deadline check of what the session actually recorded. */
@@ -246,6 +248,8 @@ export default function Conversation() {
   const voiceTimingPrefs = getVoiceTimingPrefs()
 
   const [phase, setPhase] = useState<Phase>('starting')
+  // Whether the reply box is in a hands-free conversation (components/VoiceInput.tsx).
+  const [handsFreeListening, setHandsFreeListening] = useState<HandsFreeListening>('off')
   const [sessionState, setSessionState] = useState('NotStarted')
   const [endingType, setEndingType] = useState<string | null>(null)
   const [turns, setTurns] = useState<TurnEntry[]>([])
@@ -1068,6 +1072,7 @@ export default function Conversation() {
                 emotion: event.payload.emotion,
                 flags: event.payload.event_flags ?? [],
                 triggered: event.payload.triggered_scenario_events ?? [],
+                labels: event.payload.scenario_event_labels,
                 endingType: event.payload.ending_type ?? null,
               })
             }
@@ -1487,7 +1492,12 @@ export default function Conversation() {
     // from the socket, but the scenario events it fired only ever travel on
     // this payload.
     const firedEvents = npcEvent?.payload['triggered_scenario_events']
-    if (Array.isArray(firedEvents)) announceScenarioEvents(firedEvents as string[])
+    if (Array.isArray(firedEvents)) {
+      announceScenarioEvents(
+        firedEvents as string[],
+        npcEvent?.payload['scenario_event_labels'] as Record<string, string> | undefined,
+      )
+    }
 
     if (npcEvent) {
       const payload = npcEvent.payload
@@ -1621,9 +1631,10 @@ export default function Conversation() {
     emotion?: string | null
     flags: string[]
     triggered: string[]
+    labels?: Record<string, string>
     endingType: string | null
   }) {
-    if (commit.triggered.length > 0) announceScenarioEvents(commit.triggered)
+    if (commit.triggered.length > 0) announceScenarioEvents(commit.triggered, commit.labels)
     if (commitAppliedRef.current) return
     commitAppliedRef.current = true
     const emotion = commit.emotion ?? undefined
@@ -1678,14 +1689,18 @@ export default function Conversation() {
    *  Words tutorial crossed Engagement 60, fired `warm_moment`, and then told
    *  the player "you would have seen a short note above the transcript saying
    *  something changed" about a note that never appeared — the tutorial
-   *  claiming something happened that did not, which is issue #501 §3. */
-  function announceScenarioEvents(ids: string[]) {
+   *  claiming something happened that did not, which is issue #501 §3.
+   *
+   *  `labels` is what the scenario's author says each one changed ("Ray
+   *  respects how well prepared you are"). Without it the player is shown the
+   *  event's id as words. */
+  function announceScenarioEvents(ids: string[], labels?: Record<string, string>) {
     const fresh = ids.filter((id) => !announcedEventsRef.current.has(id))
     if (fresh.length === 0) return
     for (const id of fresh) announcedEventsRef.current.add(id)
     setBanners((prev) => [
       ...prev,
-      { id: ++bannerUidRef.current, kind: 'event', flags: fresh },
+      { id: ++bannerUidRef.current, kind: 'event', flags: fresh, labels },
     ])
   }
 
@@ -1730,6 +1745,14 @@ export default function Conversation() {
   // while the turn is still being saved a typed message is queued (#538), but
   // the loop holds its words instead, so it never adds a second message.
   const canSendSpoken = isIdle && queuedMessage === null
+  // Hands-free with the microphone open, or a moment from it. What changes on
+  // the screen then is not read out: a screen reader speaks through the
+  // speakers the microphone listens to, and its words would be sent as the
+  // player's. One thing still is: what the other person says. When it has no
+  // voice it reaches the transcript just as the turn passes, and a player who
+  // does not see the screen has no other way to know it.
+  const keepQuiet = handsFreeListening === 'on' && !counterpartBusy
+  const quietly = keepQuiet ? ('off' as const) : undefined
   const isBusy = phase === 'submitting' || phase === 'ending'
   const isEnded = phase === 'ended'
   // The NPC row the stream committed, while the REST request that carries the
@@ -1792,6 +1815,11 @@ export default function Conversation() {
     return replyStartRange(ms)
   })()
   const npcStatus = npcStatusLabel(turnState, isPlain)
+  // How it ended, in the words of the scenario's own rules where they have
+  // any: "Paid over the market" says more than "failure".
+  const endingLabel =
+    endingType &&
+    (isPlain ? logicView?.outcome?.label?.trim() || plainEnding(endingType) : humanizeEndingType(endingType))
   // The character's name when the pack provides one. "NPC" is the most
   // technical word on this screen and the only reason it was here is that the
   // name was never exposed over the API (issue #501 §2).
@@ -1832,10 +1860,8 @@ export default function Conversation() {
                 <code>{sessionState}</code>
               </>
             )}
-            {endingType && (
-              <span style={{ marginLeft: '0.5rem', color: '#a1a1aa' }}>
-                ({humanizeEndingType(endingType)})
-              </span>
+            {endingLabel && (
+              <span style={{ marginLeft: '0.5rem', color: '#a1a1aa' }}>({endingLabel})</span>
             )}
           </p>
         </div>
@@ -1901,7 +1927,7 @@ export default function Conversation() {
                     updated and often goes unannounced. */}
                 <div
                   data-testid="npc-status"
-                  aria-live="polite"
+                  aria-live={quietly ?? 'polite'}
                   style={{
                     fontSize: '0.75rem',
                     color: '#71717a',
@@ -1952,6 +1978,7 @@ export default function Conversation() {
         <div
           key={banner.id}
           role={banner.kind === 'safety' ? 'alert' : 'status'}
+          aria-live={banner.kind === 'safety' ? undefined : quietly}
           data-testid={`banner-${banner.kind}`}
           style={{
             display: 'flex',
@@ -1973,7 +2000,7 @@ export default function Conversation() {
               : 'Scenario event: '}
             {banner.flags
               ? isPlain
-                ? humanizeFlags(banner.flags)
+                ? humanizeFlags(banner.flags, banner.labels)
                 : banner.flags.join(' · ')
               : banner.text}
           </span>
@@ -2064,6 +2091,7 @@ export default function Conversation() {
             {turn.emotion && turn.emotion !== 'neutral' && (
               <div
                 data-testid="turn-mood"
+                aria-live={quietly}
                 style={{ fontSize: '0.7rem', color: '#71717a', marginTop: 2 }}
               >
                 Mood: <span style={{ color: '#6ee7b7' }}>{turn.emotion}</span>
@@ -2074,7 +2102,7 @@ export default function Conversation() {
                 player, so plain wording leaves them out entirely
                 (issue #501 §2). */}
             {!isPlain && turn.eventFlags && turn.eventFlags.length > 0 && (
-              <div style={{ fontSize: '0.7rem', color: '#fbbf24', marginTop: 2 }}>
+              <div aria-live={quietly} style={{ fontSize: '0.7rem', color: '#fbbf24', marginTop: 2 }}>
                 Flags: {turn.eventFlags.join(', ')}
               </div>
             )}
@@ -2120,7 +2148,7 @@ export default function Conversation() {
         {isBusy && !streamingText && !isAwaitingNpc && (
           <div
             data-testid="turn-finishing-indicator"
-            aria-live="polite"
+            aria-live={quietly ?? 'polite'}
             aria-busy="true"
             style={{ color: '#71717a', fontSize: '0.875rem', fontStyle: 'italic' }}
           >
@@ -2137,7 +2165,7 @@ export default function Conversation() {
       {!isPlain && allEventFlags.length > 0 && (
         <div
           role="status"
-          aria-live="polite"
+          aria-live={quietly ?? 'polite'}
           style={{
             padding: '0.5rem 0.75rem',
             borderRadius: 6,
@@ -2179,7 +2207,13 @@ export default function Conversation() {
           stage={panelStage}
           prompt={turnProgress?.prompt ?? null}
           replyStart={replyStart}
-          yourTurn={phase === 'active' && sessionState === 'PlayerTurnListening' && turnsLanded > 0}
+          // Hands-free tells the player whose turn it is itself.
+          yourTurn={
+            handsFreeListening === 'off' &&
+            phase === 'active' &&
+            sessionState === 'PlayerTurnListening' &&
+            turnsLanded > 0
+          }
           demo={isDemo}
         />
 
@@ -2195,7 +2229,7 @@ export default function Conversation() {
           >
             <p style={{ margin: '0 0 0.75rem', color: '#a1a1aa' }}>
               Session ended.
-              {endingType ? ` Outcome: ${humanizeEndingType(endingType)}.` : ''}
+              {endingLabel ? ` Outcome: ${endingLabel}.` : ''}
             </p>
             <button
               onClick={() => navigate(`/debrief/${sessionId}`)}
@@ -2301,6 +2335,7 @@ export default function Conversation() {
               onRecordingStart={handleBargeIn}
               disabled={!canCompose}
               language={language}
+              sessionId={sessionId}
               inputMode={inputMode}
               backchannelEnabled={ttsEnabled && voiceTimingPrefs.backchannelEnabled}
               counterpartBusy={counterpartBusy}
@@ -2308,6 +2343,7 @@ export default function Conversation() {
               counterpartName={scenario?.npc_name}
               turnFailures={turnFailures}
               counterpartVoiceStopped={voiceStopped}
+              onHandsFreeChange={setHandsFreeListening}
               returnedText={returnedText}
             />
           </div>

@@ -66,6 +66,11 @@
   color: var(--cs-text-muted, #a1a1aa);
 }
 
+/* The last seconds of a turn that is nearly as long as a turn can be. */
+.hands-free-detail.is-limit {
+  color: var(--cs-event, #fbbf24);
+}
+
 /* The dot that says the microphone is live. */
 .hands-free-live {
   flex: none;

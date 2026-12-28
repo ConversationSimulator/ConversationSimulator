@@ -111,6 +111,7 @@ difficulty:
       description: "Priya wants this over with. She gives you one short line at a time, and anything that sounds like pushing lands hard."
 events:
   - id: priya_relaxes
+    label: Priya is relaxing
     when:
       type: variable_above
       variable: exit_quality
@@ -122,6 +123,7 @@ events:
       is in the RULING.
     repeat: false
   - id: clean_exit_moment
+    label: This is a good place to say goodbye
     when:
       type: variable_above
       variable: exit_quality
@@ -132,6 +134,7 @@ events:
       RULING.
     repeat: false
   - id: pressure_detected
+    label: Priya feels pressed and is closing off
     when:
       type: variable_above
       variable: player_pressure
@@ -143,6 +146,7 @@ events:
       What she says is in the RULING.
     repeat: true
   - id: discomfort_high
+    label: Priya is uncomfortable
     when:
       type: variable_above
       variable: priya_discomfort

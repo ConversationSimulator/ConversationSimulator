@@ -115,6 +115,7 @@ difficulty:
       description: Rosa speaks at full native speed, volunteers nothing, and moves on quickly — sink or swim.
 events:
   - id: comprehension_low
+    label: Rosa is making it easier to follow
     when:
       type: variable_below
       variable: comprehension
@@ -127,6 +128,7 @@ events:
       encouraging.
     repeat: false
   - id: repair_strategy_used
+    label: Rosa is happy to say it again
     when:
       type: variable_above
       variable: repair_count
@@ -139,6 +141,7 @@ events:
       When they do not, just continue the conversation.
     repeat: true
   - id: confidence_building
+    label: Rosa is talking more freely with you
     when:
       type: variable_above
       variable: confidence
@@ -178,9 +181,11 @@ logic:
     and said por favor or gracias on the way.
   explain:
     - "Your bill was kept in code. An item went on it when you ordered it by its name on the menu: with a quantity (un cortado, dos magdalenas), with an order word (quisiera, me pone, para mí), or just the name (el cruasán, por favor). A plain sí to something Rosa offered ordered it too."
-    - "Asking about an item (¿cuánto cuesta...?, ¿tienen...?) ordered nothing, and neither did turning one down."
+    - "Asking about an item (¿cuánto cuesta...?, ¿tienen...?) ordered nothing, and neither did turning one down or saying what you had another day."
+    - "Taking an item back took it off the bill: cancela el cortado, mejor sin el zumo, el cruasán no, un té en vez del cortado. A no to one more (no quiero otro café) took nothing off."
+    - "Naming something that was already on your bill did not order it again, so saying your order over, or going over it before paying, cost nothing. One more had to be asked for as one more (otro café con leche, un cortado más, un cortado para mi amiga) or by its new number (dos cafés con leche)."
     - "Every price Rosa said was the menu's, and the total was added up by the simulator, never by Rosa."
-    - "The visit ended when you asked for the bill (¿cuánto es?, la cuenta) and then paid or said goodbye. Asking for it with nothing ordered ended nothing."
+    - "The visit ended when you asked for the bill (¿cuánto es?, la cuenta), or said sí when Rosa asked whether to bring it, and then paid or said goodbye. If you ordered more after that, or asked her something, she gave you the new total, or an answer, first. Asking for it with nothing ordered ended nothing."
     - "It counted as a success if, by then, you had done three things: ordered from the menu, asked Rosa at least one question, and said por favor or gracias."
     - "Asking Rosa to repeat or slow down was never held against you."
     - "Comprehension and Confidence are how the conversation felt. They set Rosa's pace. Comprehension under 20 ended the visit early; nothing else about them decided the outcome."
@@ -228,17 +233,49 @@ logic:
       detect:
         phrases:
           - cuánto es
+          - cuánto sería
+          - cuánto era
           - cuánto le debo
           - cuánto te debo
           - cuánto debo
+          - qué te debo
+          - qué le debo
+          - cuánto cuesta todo
+          - cuánto vale todo
+          - cuánto sale todo
+          - el total
           - la cuenta
           - me cobras
           - me cobra
+          - cobrar
           - cobrarme
+          - cóbrame
+          - cóbreme
           - quiero pagar
           - quisiera pagar
+          - me gustaría pagar
+          - voy a pagar
           - puedo pagar
           - para pagar
+          - the bill
+          - the check
+          - how much is it
+          - how much do i owe
+        # "Todavía no quiero la cuenta."
+        without:
+          - todavía no
+          - aún no
+          - no quiero la cuenta
+          - no quiero pagar
+        # A yes to "¿Te traigo la cuenta?" asks for it.
+        yes_to:
+          - la cuenta
+          - te cobro
+          - le cobro
+          - quieres pagar
+          - vas a pagar
+          - the bill
+          - the check
     # How the visit ends once the bill is out: paying, a goodbye or a thank
     # you. Not something to tick off, so it is not shown as one.
     - id: paid
@@ -267,58 +304,99 @@ logic:
       - id: cafe_solo
         label: café solo
         price: 1.40
-        phrases: [café solo, cafés solos, espresso, expreso]
+        phrases:
+          - café solo
+          - café negro
+          - café sin leche
+          - cafecito solo
+          - cafelito solo
+          - espresso
+          - expreso
+          - black coffee
+          - coffee without milk
         counts_as: ordered
       - id: cortado
         label: cortado
         price: 1.50
-        phrases: [cortado, cortados]
+        phrases: [cortado, café cortado, cortadito]
         counts_as: ordered
       - id: cafe_con_leche
         label: café con leche
         price: 1.80
-        phrases: [café con leche, cafés con leche]
+        phrases: [café con leche, café de leche, cafecito con leche, cafelito con leche, coffee with milk]
         counts_as: ordered
       - id: te
         label: té
         price: 1.60
-        # "té" without its accent is the pronoun "te": the article goes with it.
-        phrases: [un té, otro té, el té, dos tés, tés, taza de té]
+        # Accents are not told apart, so "té" is also the pronoun "te". A name
+        # this short counts only where the pronoun cannot stand: before a stop,
+        # "y", "con"...
+        phrases:
+          - té
+          - un té
+          - otro té
+          - el té
+          - tés
+          - taza de té
+          - quiero té
+          - quisiera té
+          - té verde
+          - té negro
+          - té con leche
+          - té con limón
+          - tea
         counts_as: ordered
       - id: zumo
         label: zumo de naranja natural
         price: 3.00
-        phrases: [zumo de naranja natural, zumo de naranja, zumos de naranja, zumo, zumos, jugo de naranja]
+        phrases:
+          - zumo de naranja natural
+          - zumo de naranja
+          - zumo natural
+          - zumo
+          - zumito de naranja
+          - zumito
+          - sumo de naranja
+          - jugo de naranja
+          - jugo
+          - orange juice
         counts_as: ordered
       - id: cruasan
         label: cruasán
         price: 1.80
-        phrases: [cruasán, cruasanes, croissant, croissants]
+        phrases: [cruasán, croissant, croasán, curasán, croisán]
         counts_as: ordered
       - id: napolitana
         label: napolitana de chocolate
         price: 2.00
-        phrases: [napolitana de chocolate, napolitanas de chocolate, napolitana, napolitanas]
+        phrases: [napolitana de chocolate, napolitana]
         counts_as: ordered
       - id: magdalena
         label: magdalena
         price: 1.20
-        phrases: [magdalena, magdalenas]
+        phrases: [magdalena, madalena]
         counts_as: ordered
       - id: tarta_de_queso
         label: tarta de queso
         price: 3.50
-        phrases: [tarta de queso, tartas de queso, tarta]
+        phrases: [tarta de queso, tarta, pastel de queso, cheesecake, cheese cake]
         counts_as: ordered
       - id: pincho_de_tortilla
         label: pincho de tortilla
         price: 3.00
-        phrases: [pincho de tortilla, pinchos de tortilla, pincho, tortilla]
+        phrases:
+          - pincho de tortilla
+          - pincho
+          - pinchito de tortilla
+          - pinchito
+          - tortilla de patatas
+          - tortilla española
+          - tortilla
         counts_as: ordered
       - id: tostada
         label: tostada con tomate
         price: 2.50
-        phrases: [tostada con tomate, tostadas con tomate, tostada, tostadas, pan con tomate]
+        phrases: [tostada con tomate, tostada, pan con tomate, pan tumaca, toast with tomato, toast]
         counts_as: ordered
     frames:
       - quisiera
@@ -346,6 +424,23 @@ logic:
       bill:
         - "Son {total}, por favor."
         - "En total son {total}."
+      # What Rosa asks about something that is not on the bill yet. When the
+      # reply already asks it, the simulator adds nothing.
+      which:
+        - "¿Cuál te pongo: {items}?"
+        - "¿Cuál prefieres: {items}?"
+      how_many:
+        - "¿Cuántas unidades de {items} te pongo?"
+        - "¿Cuántas unidades de {items} quieres?"
+      not_sold:
+        - "De eso no tenemos. Tenemos {items}. ¿Te apetece?"
+        - "Lo siento, de eso no hay. Hay {items}. ¿Te apetece?"
+      in_place:
+        - "¿Te pongo {items} en lugar de algo que ya has pedido, o además?"
+        - "¿Quieres {items} en lugar de algo que ya has pedido, o además?"
+      which_off:
+        - "¿Cuál te quito: {items}?"
+        - "¿Cuál quieres que te quite: {items}?"
   stages:
     - id: counter
       label: At the counter

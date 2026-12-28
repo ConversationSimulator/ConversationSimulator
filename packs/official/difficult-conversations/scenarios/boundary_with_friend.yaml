@@ -114,6 +114,7 @@ difficulty:
       description: "Jamie is hurt and sharp. Little is said straight, every wobble is seized on, and the mood can turn fast."
 events:
   - id: first_pushback
+    label: Jamie is hurt and looking for another way
     when:
       type: variable_above
       variable: pressure
@@ -124,6 +125,7 @@ events:
       RULING.
     repeat: false
   - id: guilt_play
+    label: Jamie is making you feel guilty
     when:
       type: variable_above
       variable: pressure
@@ -134,6 +136,7 @@ events:
       malice. What Jamie says or asks is in the RULING.
     repeat: false
   - id: reluctant_acceptance
+    label: Jamie is coming to accept it
     when:
       type: variable_above
       variable: acceptance
@@ -144,6 +147,7 @@ events:
       the RULING.
     repeat: false
   - id: rapport_drop_warning
+    label: Jamie has pulled back
     when:
       type: variable_below
       variable: rapport

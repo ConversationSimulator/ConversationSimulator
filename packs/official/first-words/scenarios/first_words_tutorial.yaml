@@ -72,6 +72,7 @@ difficulty:
       description: The only difficulty level — all mechanics are shown at full disclosure, no time pressure.
 events:
   - id: warm_moment
+    label: Alex is enjoying this conversation
     when:
       type: variable_above
       variable: engagement

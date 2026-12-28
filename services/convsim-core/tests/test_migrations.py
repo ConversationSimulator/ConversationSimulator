@@ -397,9 +397,11 @@ def test_0019_adds_error_code_to_an_existing_database(tmp_path):
 
 def test_0020_gives_an_existing_session_room_for_its_logic_state(tmp_path):
     """Migration 0020 applies to a database that already holds sessions: the
-    rows survive, gain a logic_state_json column that reads NULL (a session
-    played before its scenario had logic starts from the scenario's opening
-    state), and the turn pipeline's reader takes the migrated row."""
+    rows survive, gain a logic_state_json column that reads NULL, and the turn
+    pipeline's reader takes the migrated row. One with turns behind it goes on
+    without the rules: nothing says what was offered in it, and read as the
+    scenario's opening state it would start the negotiation over. One not
+    begun yet starts from the opening state."""
     import json
     import sqlite3
 
@@ -435,7 +437,11 @@ def test_0020_gives_an_existing_session_room_for_its_logic_state(tmp_path):
             "summary": "One figure.",
             "negotiation": {"player_wants": "lower", "plausible": [1, 100], "opening": 50, "ladder": [40]},
         })
-        assert session_logic_state(logic, row).position == 50
+        assert session_logic_state(logic, row) is None
+        conn.execute("UPDATE turn_sessions SET turn_count = 0 WHERE session_id = 'old'")
+        unplayed = conn.execute("SELECT * FROM turn_sessions WHERE session_id = 'old'").fetchone()
+        assert session_logic_state(logic, unplayed).position == 50
+        conn.execute("UPDATE turn_sessions SET turn_count = 3 WHERE session_id = 'old'")
 
         conn.execute(
             "UPDATE turn_sessions SET logic_state_json = ? WHERE session_id = 'old'",

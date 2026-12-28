@@ -147,7 +147,11 @@ def _check_disk_space(models_dir: str, required_gb: float) -> CheckResult:
             id="disk-space",
             name="Disk space",
             status="pass",
-            message=f"{free_gb:.1f} GB free — {required_gb:.1f} GB needed.",
+            message=(
+                f"{free_gb:.1f} GB free — {required_gb:.1f} GB needed."
+                if required_gb > 0
+                else f"{free_gb:.1f} GB free. The AI model came with the app and needs none of it."
+            ),
             severity=severity,
             autofix=autofix,
             detail={"free_gb": round(free_gb, 2), "required_gb": round(required_gb, 2)},
@@ -396,9 +400,10 @@ async def run_preflight(request: Request) -> PreflightResponse:
     active_cfg = get_active_config(conn)
     active_model_id: Optional[str] = active_cfg.get("model_id")
     required_gb = _required_model_gb(conn, active_model_id)
-    if not active_model_id and bundled_model_id(conn, config) is not None:
+    if bundled_model_id(conn, config) is not None:
         # The model "Set me up" installs came with the app: nothing is written
-        # to disk for it.
+        # to disk for it, whichever model is in use now. This check once held
+        # a player with a full disk back from switching to the included model.
         required_gb = 0.0
 
     # Synchronous checks (fast I/O or DB) + async voice check in parallel

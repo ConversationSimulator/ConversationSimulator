@@ -437,6 +437,9 @@ KOKORO_SPEAKER_IDS: dict[str, int] = {
     "bf_isabella": 22,
     "bm_george": 26,
     "bm_lewis": 27,
+    "ef_dora": 28,
+    "em_alex": 29,
+    "ff_siwis": 30,
 }
 
 STT_COMPONENT = VoiceComponent(

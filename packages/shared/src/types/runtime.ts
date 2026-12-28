@@ -1,6 +1,13 @@
 export interface RuntimeReadiness {
   llm_ready: boolean;
   llm_model_name: string | null;
+  /**
+   * The model is there and the engine that runs it is not: it could not start,
+   * or it stopped. `last_error` says which. What helps is starting it again
+   * (POST /api/runtime/engine/start), not setting up a model. Omitted by older
+   * cores.
+   */
+  engine_failed?: boolean;
   stt_ready: boolean;
   tts_ready: boolean;
   tts_voice_name: string | null;
@@ -30,6 +37,8 @@ export interface HealthResponse {
   /** Omitted by older cores and the interim TS backend; treat as 'full'. */
   edition?: Edition;
   demo?: DemoInfo | null;
+  /** The conversations Home opens on in either edition, in display order. Omitted by older cores. */
+  featured_scenario_ids?: string[];
   /** The recommended model's registry id when it came with the install (store builds). Omitted by older cores. */
   bundled_model_id?: string | null;
 }

@@ -115,6 +115,7 @@ difficulty:
       description: "Sam is tired and hard to read. Almost nothing is volunteered, every misstep lands hard, and the evening is short."
 events:
   - id: genuine_spark
+    label: Sam is warming to you
     when:
       type: variable_above
       variable: sam_interest
@@ -126,6 +127,7 @@ events:
       asks is in the RULING.
     repeat: false
   - id: personal_share
+    label: Sam feels at ease with you
     when:
       type: variable_above
       variable: comfort
@@ -136,6 +138,7 @@ events:
       than as a declaration. What Sam shares is in the RULING.
     repeat: false
   - id: oversharing_check
+    label: That was a little much for Sam
     when:
       type: variable_above
       variable: awkwardness
@@ -147,6 +150,7 @@ events:
       asks is still in the RULING.
     repeat: true
   - id: connection_stall
+    label: The conversation has gone flat
     when:
       type: variable_below
       variable: connection

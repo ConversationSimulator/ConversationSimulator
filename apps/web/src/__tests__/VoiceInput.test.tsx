@@ -33,11 +33,13 @@ function makeMicState(overrides: Partial<ReturnType<typeof useMicCapture>> = {})
     recordingSeconds: 0,
     error: null,
     stream: null,
+    lost: null,
     requestPermission: vi.fn(),
     startRecording: vi.fn(),
     stopRecording: vi.fn(),
     cancelRecording: vi.fn(),
     releaseStream: vi.fn(),
+    loseStream: vi.fn(),
     ...overrides,
   }
 }
@@ -333,7 +335,7 @@ describe('VoiceInput — push-to-talk upload flow', () => {
     const blob = await deliver()
 
     expect(vi.mocked(apiClient.uploadAudio)).toHaveBeenCalledOnce()
-    expect(vi.mocked(apiClient.uploadAudio)).toHaveBeenCalledWith(blob, undefined)
+    expect(vi.mocked(apiClient.uploadAudio)).toHaveBeenCalledWith(blob, undefined, undefined)
   })
 
   it('sends the transcript straight away, with no review panel', async () => {
@@ -466,7 +468,17 @@ describe('VoiceInput — push-to-talk upload flow', () => {
     render(<VoiceInput language="fr" />)
     const blob = await deliver()
 
-    expect(vi.mocked(apiClient.uploadAudio)).toHaveBeenCalledWith(blob, 'fr')
+    expect(vi.mocked(apiClient.uploadAudio)).toHaveBeenCalledWith(blob, 'fr', undefined)
+  })
+
+  it('says which conversation the recording belongs to', async () => {
+    // The engine writes a price said short in full, by the conversation's own figures.
+    const { deliver } = captureAudioReady()
+
+    render(<VoiceInput language="en" sessionId="sess-42" />)
+    const blob = await deliver()
+
+    expect(vi.mocked(apiClient.uploadAudio)).toHaveBeenCalledWith(blob, 'en', 'sess-42')
   })
 
   it('shows an upload error alert when uploadAudio rejects', async () => {
@@ -720,9 +732,7 @@ describe('VoiceInput — hands-free conversation loop', () => {
     const { mic, vad, advance } = setupHandsFree()
     render(<VoiceInput inputMode="hands-free" counterpartName="Dana" />)
 
-    // The guard between the other person finishing and the microphone opening.
-    expect(mic.startRecording).not.toHaveBeenCalled()
-    await advance(400)
+    await advance(100)
 
     expect(vad.startLevelMonitor).toHaveBeenCalledOnce()
     expect(mic.startRecording).toHaveBeenCalledOnce()
@@ -856,6 +866,7 @@ describe('VoiceInput — hands-free conversation loop', () => {
         onRawStt={onRawStt}
         onRecordingStart={onRecordingStart}
         language="en"
+        sessionId="sess-42"
       />,
     )
     await advance(400)
@@ -870,7 +881,7 @@ describe('VoiceInput — hands-free conversation loop', () => {
     const blob = await deliverAudio()
 
     expect(vi.mocked(apiClient.uploadAudio)).toHaveBeenCalledOnce()
-    expect(vi.mocked(apiClient.uploadAudio)).toHaveBeenCalledWith(blob, 'en')
+    expect(vi.mocked(apiClient.uploadAudio)).toHaveBeenCalledWith(blob, 'en', 'sess-42')
     expect(onSubmit).toHaveBeenCalledOnce()
     expect(onSubmit).toHaveBeenCalledWith('I can do fourteen thousand.', { handsFree: true })
     expect(onRawStt).toHaveBeenCalledWith({
@@ -958,8 +969,10 @@ describe('VoiceInput — hands-free conversation loop', () => {
     await advance(200)
 
     expect(onSubmit).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toHaveTextContent(/could not be transcribed/i)
+    expect(screen.getByText(/could not be transcribed/i)).toBeInTheDocument()
     expect(statusPhase()).toBe('listening')
+    // Shown and not read out: the microphone is open again, and would hear it.
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('pauses listening when speech-to-text is not installed, and typing still works', async () => {
@@ -1177,7 +1190,7 @@ describe('VoiceInput — hands-free conversation loop', () => {
 
     await quiet(1_500)
     expect(onSubmit).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toHaveTextContent(/could not be transcribed/i)
+    expect(screen.getByText(/could not be transcribed/i)).toBeInTheDocument()
     expect(statusPhase()).toBe('listening')
     expect(mic.startRecording).toHaveBeenCalledTimes(2)
   })
@@ -1252,6 +1265,82 @@ describe('VoiceInput — hands-free conversation loop', () => {
     fireEvent.click(screen.getByRole('button', { name: /resume listening/i }))
     await advance(100)
     expect(statusPhase()).toBe('listening')
+  })
+
+  // A clicked button keeps the focus, and a focused button takes Space and
+  // Enter for itself: the next Enter would press the microphone control
+  // again and pause, when the screen says Enter sends.
+  it('keeps its keys after the microphone control was clicked with the mouse', async () => {
+    const onSubmit = vi.fn()
+    const { mic, advance, speak, quiet, deliverAudio } = setupHandsFree()
+    vi.mocked(apiClient.uploadAudio).mockResolvedValue({ ok: true, data: { transcript: 'Deal.', status: 'ok' } })
+    render(<VoiceInput inputMode="hands-free" onSubmit={onSubmit} />)
+    await advance(400)
+
+    // Pause and resume with the mouse, as a click really goes: the button
+    // takes the focus, and the click says a pointer made it.
+    for (const name of [/pause listening/i, /resume listening/i]) {
+      const control = screen.getByRole('button', { name })
+      control.focus()
+      fireEvent.click(control, { detail: 1 })
+      await advance(100)
+    }
+    expect(statusPhase()).toBe('listening')
+    expect(screen.getByTestId('hands-free-mic')).not.toHaveFocus()
+
+    await speak(800)
+    await quiet(600)
+    fireEvent.keyDown(document.activeElement ?? document, { key: 'Enter', code: 'Enter' })
+    await advance(50)
+    expect(statusPhase()).not.toBe('paused')
+    expect(mic.stopRecording).toHaveBeenCalledOnce()
+    await deliverAudio()
+    expect(onSubmit).toHaveBeenCalledWith('Deal.', { handsFree: true })
+  })
+
+  it('leaves the focus where a keyboard put it', async () => {
+    const { advance } = setupHandsFree()
+    render(<VoiceInput inputMode="hands-free" />)
+    await advance(400)
+
+    // Enter or Space on a focused button is a click with no pointer in it.
+    const control = screen.getByRole('button', { name: /pause listening/i })
+    control.focus()
+    fireEvent.click(control, { detail: 0 })
+    await advance(100)
+    expect(statusPhase()).toBe('paused')
+    expect(screen.getByTestId('hands-free-mic')).toHaveFocus()
+  })
+
+  it('leaves the focus in the text box when that is what was clicked', async () => {
+    const { advance } = setupHandsFree()
+    render(<VoiceInput inputMode="hands-free" />)
+    await advance(400)
+
+    const input = screen.getByRole('textbox', { name: /your response/i })
+    input.focus()
+    fireEvent.click(input, { detail: 1 })
+    expect(input).toHaveFocus()
+  })
+
+  it('sends on Enter from the microphone control when a keyboard has it in focus', async () => {
+    const onSubmit = vi.fn()
+    const { mic, advance, speak, quiet, deliverAudio } = setupHandsFree()
+    vi.mocked(apiClient.uploadAudio).mockResolvedValue({ ok: true, data: { transcript: 'Deal.', status: 'ok' } })
+    render(<VoiceInput inputMode="hands-free" onSubmit={onSubmit} />)
+    await advance(400)
+    await speak(800)
+    await quiet(600)
+
+    const control = screen.getByTestId('hands-free-mic')
+    control.focus()
+    fireEvent.keyDown(control, { key: 'Enter', code: 'Enter' })
+    await advance(50)
+    expect(statusPhase()).not.toBe('paused')
+    // Once, not twice: the page's own handler leaves a focused button alone.
+    expect(mic.stopRecording).toHaveBeenCalledOnce()
+    await deliverAudio()
+    expect(onSubmit).toHaveBeenCalledWith('Deal.', { handsFree: true })
   })
 
   it('does not treat Space as a hotkey while the player is typing', async () => {
@@ -1341,17 +1430,25 @@ describe('VoiceInput — hands-free conversation loop', () => {
     expect(mic.stopRecording).toHaveBeenCalledOnce()
   })
 
-  it('sends what was captured when the recording reaches its length cap', async () => {
+  it('lets a long answer run for two minutes, counts the end down, and sends it at a pause', async () => {
     const onSubmit = vi.fn()
-    const { mic, advance, speak, deliverAudio } = setupHandsFree()
+    const { mic, advance, speak, quiet, deliverAudio } = setupHandsFree()
     vi.mocked(apiClient.uploadAudio).mockResolvedValue({ ok: true, data: { transcript: 'A very long story.', status: 'ok' } })
     render(<VoiceInput inputMode="hands-free" onSubmit={onSubmit} />)
     await advance(400)
 
-    // Talking without a pause for a minute.
-    await speak(60_000)
-    expect(mic.stopRecording).toHaveBeenCalledOnce()
+    // Talking without a pause for a minute and a half.
+    await speak(90_000)
+    expect(screen.getByTestId('hands-free-detail')).toHaveTextContent('Take your time. Pauses are fine.')
+    await speak(20_000)
+    expect(screen.getByTestId('hands-free-detail')).toHaveTextContent('This turn has 11 s left.')
+    await speak(13_000)
+    expect(screen.getByTestId('hands-free-detail')).toHaveTextContent('This turn is at its limit.')
+    expect(mic.stopRecording).not.toHaveBeenCalled()
 
+    // Their first breath after that sends it.
+    await quiet(500)
+    expect(mic.stopRecording).toHaveBeenCalledOnce()
     await deliverAudio()
     expect(onSubmit).toHaveBeenCalledWith('A very long story.', { handsFree: true })
   })
@@ -1498,7 +1595,9 @@ describe('VoiceInput — hands-free conversation loop', () => {
     render(<VoiceInput inputMode="hands-free" />)
     await advance(500)
 
-    expect(mic.startRecording).not.toHaveBeenCalled()
+    // What was recorded until then is thrown away, not sent.
+    expect(mic.cancelRecording).toHaveBeenCalled()
+    expect(mic.stopRecording).not.toHaveBeenCalled()
     expect(vad.setMode).toHaveBeenLastCalledWith('ptt')
     expect(screen.getByTestId('hands-free-unavailable')).toHaveTextContent(/uses push-to-talk/i)
     expect(screen.queryByTestId('hands-free-status')).not.toBeInTheDocument()
@@ -1527,23 +1626,27 @@ describe('VoiceInput — hands-free conversation loop', () => {
     expect(screen.getByTestId('hands-free-detail')).toHaveTextContent(/after 4 s of quiet/)
   })
 
-  it('announces whose turn it is, and nothing while the player is speaking', async () => {
+  it('announces the other person’s turn, and nothing while the microphone is open', async () => {
     const { advance, speak, quiet } = setupHandsFree()
     const { rerender } = render(<VoiceInput inputMode="hands-free" counterpartBusy counterpartName="Dana" />)
     await advance(500)
     const live = screen.getByTestId('hands-free-announce')
     expect(live).toHaveAttribute('aria-live', 'polite')
-    expect(live).toHaveTextContent('Dana’s turn. Your microphone is off.')
+    expect(live).toHaveTextContent('Dana’s turn. Your microphone is off, and opens by itself when they finish.')
 
+    // The microphone opens: a line read out now would be recorded as the
+    // player's own words, so there is none. The screen still says whose turn it is.
     rerender(<VoiceInput inputMode="hands-free" counterpartBusy={false} counterpartName="Dana" />)
     await advance(400)
-    expect(live).toHaveTextContent('Your turn. Your microphone is on.')
+    expect(statusPhase()).toBe('listening')
+    expect(live).toBeEmptyDOMElement()
+    expect(screen.getByTestId('hands-free-title')).toHaveTextContent('Your turn')
 
-    // Hearing and the wait do not change what was announced.
+    // Nor while the player speaks, nor while the quiet is counted.
     await speak(600)
-    expect(live).toHaveTextContent('Your turn. Your microphone is on.')
+    expect(live).toBeEmptyDOMElement()
     await quiet(1_000)
-    expect(live).toHaveTextContent('Your turn. Your microphone is on.')
+    expect(live).toBeEmptyDOMElement()
   })
 })
 

@@ -50,10 +50,16 @@ How a staged conversation moves:
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from .amounts import format_amount, same
+from .amounts import Amount, counted_in, format_amount, same
+from .bill import BillRead, read_asked, read_bill
+from .bill_families import families
+from .bill_asked import asks_about, items_in, offered_again, wrong_choice
+from .bill_names import HOW_MANY, IN_PLACE, NOT_SOLD, WHICH, WHICH_OFF
+from .bill_prices import asks_a_price, mispriced
+from .bill_said import misstated
 from .model import (
     ANY_REPLY,
     METER_COUNT,
@@ -70,22 +76,36 @@ from .model import (
     Tier,
 )
 from .reading import (
+    MOVED,
     MOVES,
     REFUSES,
     Offer,
+    accepts_with_more,
+    agreements,
     asks_again,
+    asks_for_better,
+    asks_for_deal,
+    asks_question,
+    between_us,
     claims_limit,
     confirms,
+    count_said,
     echoes,
     facts_named,
     false_comparison,
     false_range_claim,
+    ends_on,
+    figure_offered,
+    figure_put_forward,
     figure_said,
     find_moves,
-    item_offered,
+    moves_asked,
     joins_range,
+    market_said,
+    measured_from,
     names_a_record,
     restates,
+    accepting_sentences,
     npc_accepts,
     npc_change,
     npc_commits,
@@ -93,21 +113,38 @@ from .reading import (
     npc_mentions,
     on_record,
     npc_splits,
+    nothing_else,
+    only_a_yes,
+    opens_with_yes,
     percent_changes,
     place_in_range,
+    presses_offer,
     player_accepts,
-    player_agrees_loosely,
+    phrase_hit,
+    phrase_refused,
+    phrase_with_figure,
     price_figures,
     read_offer,
-    read_order,
     relative_figures,
     said_of_listener,
+    settles,
+    says_goodbye,
+    says_no,
+    says_no_deal,
+    says_yes,
     stands_in_range,
     says_withheld,
     split_sentences,
     stands_firm,
+    stays_at,
+    still_offers,
     straighten,
+    takes_deal_as_made,
+    takes_standing,
+    waits_for_answer,
+    wrong_side,
 )
+from .text import only_opens
 
 # Ruling kinds.
 NONE = "none"              # the scenario has no negotiation
@@ -138,6 +175,8 @@ WHY_BETWEEN = "between_offers"                  # a figure between two standing 
 WHY_OVERBID = "overbid"
 WHY_MET = "already_met"                         # the character is at the figure the player asked for
 WHY_NAMED = "named_figure"                      # a figure the line names without offering it: the character asks
+WHY_ASK_DEAL = "asked_for_deal"                 # a yes that does not plainly take the figure: the character asks
+WHY_NO_TERMS = "terms_refused"                  # the last offer's figure, asked for without its terms
 
 
 @dataclass
@@ -177,10 +216,52 @@ class LogicState:
     #: A bill the engine keeps (``logic.order``): item id -> how many, and
     #: whether its total has been given.
     tab: Dict[str, int] = field(default_factory=dict)
+    #: How many of each sort, where the player asked for an item by sort:
+    #: {"onigiri": {"鮭": 2, "梅": 1}}. Known of all there are, or not here.
+    sorts: Dict[str, Dict[str, int]] = field(default_factory=dict)
     billed: bool = False
     #: The one item the character's last line offered in a question: a plain
     #: yes orders it.
     offered: Optional[str] = None
+    #: The items on the bill that the character's last line asked about
+    #: without offering one more ("¿Un café con leche?"): the answer says
+    #: what the order is, and orders nothing again.
+    checked: Tuple[str, ...] = ()
+    #: The one item on the bill that the character's last line asked whether
+    #: to take off ("¿Te quito el zumo?"): a plain yes takes it off.
+    dropping: Optional[str] = None
+    #: The one item that the character's last line asked how many are wanted
+    #: of ("¿Cuántos cruasanes?"): a number in the answer says so.
+    counting: Optional[str] = None
+    #: A word that several items share, and which is meant is still to be
+    #: said: "dos cafés" are ("*cafe", 2). ``0`` where the character only
+    #: asked ("¿solo o con leche?"), and ``-1`` where it asked which one to
+    #: take off. ("*", -1) is one of anything on the bill ("¿qué te quito?").
+    #: The answer "con leche" settles it.
+    choosing: Optional[Tuple[str, int]] = None
+    #: What the character's last line asked whether the player wants in place
+    #: of something on the bill, or as well, and how many: ("te", 1).
+    placing: Tuple[Tuple[str, int], ...] = ()
+    #: What one question of the character's last line offered at once ("¿Un
+    #: té y un cruasán?"): a plain yes orders all of it, or takes it all off
+    #: where ``choosing`` says that this is what was asked.
+    together: Tuple[str, ...] = ()
+    #: What that line gave to choose from ("¿Un té o un zumo?"): a plain yes
+    #: does not say which.
+    between: Tuple[str, ...] = ()
+    #: How many of an item that line's question says ("¿Dos cruasanes?"), and
+    #: ``0`` where a yes would not say how many ("¿Quieres cruasanes?").
+    amounts: Tuple[Tuple[str, int], ...] = ()
+    #: How what it offered could come, in that line's own words ("¿con
+    #: chocolate o de vainilla?"): an answer that says one of them takes it.
+    how: Tuple[str, ...] = ()
+    #: Whether the last thing that line asked is about something else ("¿Los
+    #: quieres calientes?"): a number in the answer is not said of the order.
+    aside: bool = False
+    #: The items the talk was last of, in either side's line.
+    about: Tuple[str, ...] = ()
+    #: The moves that a yes to that line makes (``Move.yes_to``).
+    yes_makes: Tuple[str, ...] = ()
     # How it ended, once decided here.
     outcome: Optional[Dict[str, Any]] = None
     #: One row per turn: what was offered, what was ruled, what was said.
@@ -205,8 +286,21 @@ class LogicState:
             "spoken": list(self.spoken),
             "heard": list(self.heard),
             "tab": dict(self.tab),
+            "sorts": {item: dict(by) for item, by in self.sorts.items()},
             "billed": self.billed,
             "offered": self.offered,
+            "checked": list(self.checked),
+            "dropping": self.dropping,
+            "counting": self.counting,
+            "choosing": list(self.choosing) if self.choosing else None,
+            "placing": [list(pair) for pair in self.placing],
+            "together": list(self.together),
+            "between": list(self.between),
+            "amounts": [list(pair) for pair in self.amounts],
+            "how": list(self.how),
+            "aside": self.aside,
+            "about": list(self.about),
+            "yes_makes": list(self.yes_makes),
             "outcome": copy.deepcopy(self.outcome),
             "rows": copy.deepcopy(self.rows),
         }
@@ -229,6 +323,22 @@ class LogicState:
                 return []
             return [float(v) for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
 
+        def word_and_number(value: Any, least: int) -> Optional[Tuple[str, int]]:
+            if not isinstance(value, (list, tuple)) or len(value) != 2:
+                return None
+            word, count = value
+            sound = isinstance(word, str) and isinstance(count, int) and not isinstance(count, bool) and count >= least
+            return (word, count) if sound else None
+
+        def words_and_numbers(key: str, least: int) -> Tuple[Tuple[str, int], ...]:
+            values = data.get(key)
+            pairs = [word_and_number(pair, least) for pair in (values if isinstance(values, (list, tuple)) else ())]
+            return tuple(pair for pair in pairs if pair is not None)
+
+        def words(key: str) -> Tuple[str, ...]:
+            values = data.get(key)
+            return tuple(v for v in values if isinstance(v, str)) if isinstance(values, (list, tuple)) else ()
+
         moves: Dict[str, List[int]] = {}
         raw_moves = data.get("moves")
         for key, turns in (raw_moves.items() if isinstance(raw_moves, dict) else ()):
@@ -236,11 +346,15 @@ class LogicState:
                 moves[key] = [t for t in turns if isinstance(t, int) and not isinstance(t, bool)]
         spent = data.get("spent")
         rows = data.get("rows")
-        raw_tab = data.get("tab")
-        tab = {
-            key: count for key, count in (raw_tab.items() if isinstance(raw_tab, dict) else ())
-            if isinstance(key, str) and isinstance(count, int) and not isinstance(count, bool) and count > 0
-        }
+
+        def counts(values: Any) -> Dict[str, int]:
+            return {
+                key: count for key, count in (values.items() if isinstance(values, dict) else ())
+                if isinstance(key, str) and isinstance(count, int) and not isinstance(count, bool) and count > 0
+            }
+
+        raw_sorts = data.get("sorts")
+        sorts = {key: counts(by) for key, by in (raw_sorts.items() if isinstance(raw_sorts, dict) else ())}
         return cls(
             moves=moves,
             stage=whole("stage"),
@@ -258,9 +372,22 @@ class LogicState:
             agreed=number("agreed"),
             spoken=numbers("spoken"),
             heard=numbers("heard"),
-            tab=tab,
+            tab=counts(data.get("tab")),
+            sorts={key: by for key, by in sorts.items() if isinstance(key, str) and by},
             billed=bool(data.get("billed")),
             offered=data.get("offered") if isinstance(data.get("offered"), str) else None,
+            checked=words("checked"),
+            dropping=data.get("dropping") if isinstance(data.get("dropping"), str) else None,
+            counting=data.get("counting") if isinstance(data.get("counting"), str) else None,
+            choosing=word_and_number(data.get("choosing"), -1),
+            placing=words_and_numbers("placing", 1),
+            together=words("together"),
+            between=words("between"),
+            amounts=words_and_numbers("amounts", 0),
+            how=words("how"),
+            aside=bool(data.get("aside")),
+            about=words("about"),
+            yes_makes=words("yes_makes"),
             outcome=copy.deepcopy(data.get("outcome")) if isinstance(data.get("outcome"), dict) else None,
             rows=[r for r in copy.deepcopy(rows) if isinstance(r, dict)] if isinstance(rows, list) else [],
         )
@@ -336,10 +463,28 @@ class Ruling:
     #: it, where that was a percentage.
     named: Optional[float] = None
     named_text: str = ""
+    #: The total it was said as, where the line gave one that takes in what
+    #: was agreed before ("6,300 in all").
+    named_total: Optional[float] = None
+    #: The line hangs something on the figure the reply asks about, which the
+    #: deal would not have in it: a condition, an extra, a part of the whole.
+    attached: bool = False
     #: That figure, when the reply is to ask whether it is the player's
     #: offer, and the question in the scenario's own words.
     asks: Optional[float] = None
     question: str = ""
+    #: The character's own figure, when the reply is to ask whether the
+    #: player takes it: the line said yes without saying to what, or named
+    #: the figure without plainly taking it. ``question`` has the words.
+    asks_deal: Optional[float] = None
+    #: What that question follows: "yes" (a yes that names nothing),
+    #: "named" (the figure, not plainly taken), "terms" (the figure,
+    #: with something said of it that its terms may not be), "picked"
+    #: (one of two standing offers, called by its terms and no more) or
+    #: "met" (the character has come to the figure the player asked for).
+    asks_deal_after: str = ""
+    #: The yes in the line answers that question, asked in the last reply.
+    answers_deal: bool = False
     #: Moves code found in the player's line.
     moves: Tuple[str, ...] = ()
     #: The offer counts as a new one: a first offer, or a real improvement.
@@ -354,6 +499,16 @@ class Ruling:
     fallback: str = ""
     #: The reply must not close a deal.
     forbid_accept: bool = False
+    #: The line puts a figure of the player's own to the character, which this
+    #: reply does not take: "that works for me" would take it. And whether it
+    #: does so in a question ("Would you take 13,000?"), which a yes answers.
+    put_to_it: bool = False
+    put_as_question: bool = False
+    #: The player's figure as it stands after this line, and every figure the
+    #: character has made its own so far, the first one included: what a
+    #: reply may measure ("we're $1,500 apart", "I've come down $900").
+    their_figure: Optional[float] = None
+    own_figures: Tuple[float, ...] = ()
     #: The stage the reply is played in (an index into ``logic.stages``), and
     #: what in the player's line completed the stage before it, if anything
     #: did: a move id, or ``ANY_REPLY``.
@@ -381,8 +536,36 @@ class Ruling:
     pending: bool = False
     #: What the player's line puts on the bill: (item id, how many).
     ordered: Tuple[Tuple[str, int], ...] = ()
-    #: The bill's total, when the reply has to state it.
+    #: What it takes off the bill: (item id, how many), never more than
+    #: the bill had.
+    cancelled: Tuple[Tuple[str, int], ...] = ()
+    #: The items on the bill that it names again without ordering one more.
+    kept: Tuple[str, ...] = ()
+    #: Every item on the menu that it names, whatever it does with them.
+    mentioned: Tuple[str, ...] = ()
+    #: Items it asks for that did not go on the bill, and why (``BillRead.unclear``).
+    unclear: Tuple[Tuple[str, str], ...] = ()
+    #: "Dos cafés", and which is still to be said (``BillRead.choosing``).
+    choosing: Optional[Tuple[str, int]] = None
+    #: "Mejor un té", and in place of what is still to be said (``BillRead.placing``).
+    placing: Tuple[Tuple[str, int], ...] = ()
+    #: The items that the line is about: those it names, and where it only
+    #: asks for a price those the talk was of. "Son 1,80 €" is the total of
+    #: the bill, unless it is the price of one of these.
+    talk: Tuple[str, ...] = ()
+    #: How many of each sort of an item the bill then has (``BillRead.sorts``).
+    sorts: Tuple[Tuple[str, Tuple[Tuple[str, int], ...]], ...] = ()
+    #: What the reply has to ask about ``unclear``: the reason, the items, and
+    #: the question in the scenario's own words. A reply that does not ask it
+    #: is finished with that.
+    questions: Tuple[Tuple[str, Tuple[str, ...], str], ...] = ()
+    #: The bill with this line taken in: (item id, how many). None where the
+    #: scenario keeps none.
+    on_bill: Optional[Tuple[Tuple[str, int], ...]] = None
+    #: The bill's total, when the reply has to state it, and the scenario's
+    #: own line that does.
     bill: Optional[float] = None
+    bill_line: str = ""
     #: The player's line only asks to hear the last line again
     #: (``asks_again``): it is not their reply. The stage does not count it,
     #: no move the model judges is taken from it, and the character says its
@@ -429,7 +612,12 @@ class Ruling:
             "meets": self.meets,
             "named": self.named,
             "asks": self.asks,
+            "asks_deal": self.asks_deal,
+            "attached": self.attached,
             "ordered": [[item, count] for item, count in self.ordered],
+            "cancelled": [[item, count] for item, count in self.cancelled],
+            "kept": list(self.kept),
+            "unclear": [[item, why] for item, why in self.unclear],
             "bill": self.bill,
             "pending": self.pending,
             "again": self.again,
@@ -468,15 +656,38 @@ def _plain(neg: Negotiation, value: float) -> str:
     return format_amount(value, "usd" if neg.unit.startswith("usd") else neg.unit)
 
 
+@dataclass(frozen=True)
+class _Terms:
+    """What a ruling calls the two figures and what is done with them, by who pays."""
+
+    mine: str      # the character's own figure
+    offers: str    # what the player does by naming one
+    offering: str
+    offered: str
+    offer: str     # ...and what that figure is
+    take: str      # what the character does with a figure it agrees to
+
+
+_PAID_TERMS = _Terms("", "offers", "offering", "offered", "an offer", "take")
+#: To a small model "your fee" is the fee it earns, and a client told of it
+#: starts to speak as the developer. What a payer puts down is its offer, and
+#: what it is asked for is an ask.
+_PAYER_TERMS = _Terms("offer", "asks for", "asking for", "asked for", "an ask", "pay")
+
+
+def _terms_of(neg: Negotiation) -> _Terms:
+    return _PAYER_TERMS if neg.pays else replace(_PAID_TERMS, mine=neg.label)
+
+
 def _compare(neg: Negotiation, offer: float, position: float) -> str:
     """The comparison spelled out, so no reader has to do it: "X is $N LOWER than ..."."""
     if neg.nothing_yet(position):
         return f"You have put no {neg.label} on the table, and {_fmt(neg, offer)} is that much more than nothing"
     if same(offer, position):
-        return f"{_fmt(neg, offer)} is the same as your {neg.label}"
+        return f"{_fmt(neg, offer)} is the same as your {_terms_of(neg).mine}"
     word = "LOWER" if offer < position else "HIGHER"
     gap = abs(offer - position)
-    return f"{_fmt(neg, offer)} is {_plain(neg, gap)} {word} than your {neg.label} of {_fmt(neg, position)}"
+    return f"{_fmt(neg, offer)} is {_plain(neg, gap)} {word} than your {_terms_of(neg).mine} of {_fmt(neg, position)}"
 
 
 def _standing(
@@ -533,6 +744,30 @@ def _standing(
     )
 
 
+def _named_stand(neg: Negotiation, party: str, own: float, heard: Sequence[float]) -> str:
+    """Where the figures in the player's line stand against the range, said as the character's own is.
+
+    "13,900, that's what my neighbor paid" puts no offer on the table, and
+    the character may still answer it. Left to compare, a small model called
+    $13,900 "just a bit outside the comps" of $13,500 to $14,200. The ends of
+    the range are left out, and so is a sum too far from it to be a price (a
+    $500 deposit). "" when there is nothing to place.
+    """
+    if neg.span is None:
+        return ""
+    low, high = neg.span
+    named = f"the range of {_plain(neg, low)} to {_plain(neg, high)}"
+    said: List[str] = []
+    for value in heard:
+        if same(value, own) or same(value, low) or same(value, high) or not low / 2 <= value <= high * 2:
+            continue
+        place = place_in_range(value, neg.span)
+        said.append(
+            f"{_plain(neg, value)}, which {party} names, is {place if place == 'within' else place.upper()} {named}."
+        )
+    return " ".join(said[:2])
+
+
 def _short_of(neg: Negotiation) -> str:
     """Why an offer is not enough, from the character's side of the table."""
     return "less than you will take" if neg.player_wants == "lower" else "more than you will agree to"
@@ -572,8 +807,18 @@ _DEFAULT_LINES: Dict[str, Tuple[str, ...]] = {
         "{price} is as far as I can go.",
         "I meant it: {price} is my final offer.",
     ),
-    ACCEPT: ("{price}. You have a deal.",),
+    ACCEPT: ("{price}{note}. You have a deal.",),
 }
+
+#: ...and those that name whose figure it is, for a character who pays it.
+_PAYER_LINES: Dict[str, Tuple[str, ...]] = {
+    HOLD: ("I can pay {price}. That is where I am.", *_DEFAULT_LINES[HOLD][1:]),
+    LOWBALL: ("{offer} is a long way from a serious figure. I can pay {price}.", *_DEFAULT_LINES[LOWBALL][1:]),
+}
+
+
+def _default_lines(neg: Negotiation, kind: str) -> Tuple[str, ...]:
+    return _PAYER_LINES.get(kind, _DEFAULT_LINES[kind]) if neg.pays else _DEFAULT_LINES[kind]
 
 # What a character says while it has offered nothing (``opening: 0``):
 # ``negotiation.lines.nothing`` replaces it.
@@ -597,10 +842,91 @@ _DEFAULT_CHOICE = (
 _WHICH = "Which of the two will you take?"
 
 
-def _question(neg: Negotiation, value: float) -> str:
-    """What the character asks about a figure the player named without offering it."""
-    doing = "offering" if neg.player_wants == "lower" else "asking for"
-    return f"Are you {doing} {_fmt(neg, value)}?"
+#: What the character asks for when the player has hung something on a figure.
+_ALONE = "with nothing else attached"
+
+
+def _question(neg: Negotiation, value: float, *, attached: bool = False) -> str:
+    """What the character asks about a figure the player named without offering it, or not alone."""
+    paying = neg.player_wants == "lower"
+    if attached:
+        return f"Is that {_fmt(neg, value)}{'' if paying else ' for all of it'}, {_ALONE}?"
+    return f"Are you {'offering' if paying else 'asking for'} {_fmt(neg, value)}?"
+
+
+#: What the character asks of a player who has agreed to do it for nothing,
+#: without having said so in as many words.
+_NOTHING_QUESTION = "So that's a yes, at no extra cost?"
+
+
+def _spellings(words: Iterable[str]) -> Tuple[str, ...]:
+    """``words`` as a line may write them: "18 month" is also "18-month" and "18 months"."""
+    out: List[str] = []
+    for word in words:
+        word = " ".join(word.split())
+        forms = [word]
+        if word[-1:].isalpha() and not word.lower().endswith("s"):
+            forms.append(word + "s")
+        for form in forms:
+            for spelling in (form, form.replace("-", " "), "-".join(form.split())):
+                if spelling and spelling not in out:
+                    out.append(spelling)
+    return tuple(out)
+
+
+def _plain_words(neg: Negotiation) -> Tuple[str, ...]:
+    """The words that name the deal that stands without a last offer's terms."""
+    return _spellings(neg.final.without_terms) if neg.final is not None else ()
+
+
+def _terms_words(logic: ScenarioLogic) -> Tuple[str, ...]:
+    """The words by which the player's line names what a last offer comes with.
+
+    The offer's own list (``final.terms``), or the phrases of the moves by
+    which the player puts the terms forward. None when the offer comes
+    with nothing.
+    """
+    neg = logic.negotiation
+    if neg is None or neg.final is None or not neg.final.conditional:
+        return ()
+    words: List[str] = list(neg.final.terms)
+    if not words:
+        for move_id in neg.final.on:
+            move = logic.move(move_id) if move_id != OFFER else None
+            if move is not None:
+                words.extend(move.phrases)
+    return _spellings(words)
+
+
+def _held_terms(logic: ScenarioLogic) -> Tuple[str, ...]:
+    """The words a reply is held to when it says a last offer that comes with terms.
+
+    Only the scenario's own list (``final.terms``): a move's phrases are
+    how a player proposes the terms ("a longer lease", "two years"), and
+    not how the offer states them. A scenario that lists none has its
+    replies held to none: its own lines were written with no such check.
+    """
+    neg = logic.negotiation
+    if neg is None or neg.final is None or not neg.final.conditional:
+        return ()
+    return _spellings(neg.final.terms)
+
+
+def _deal_question(neg: Negotiation, value: float, *, with_terms: bool = False, attached: bool = False) -> str:
+    """What the character asks before it takes a yes for a deal at its own figure."""
+    if neg.nothing_yet(value):
+        return _NOTHING_QUESTION
+    note = f", {neg.final.note}" if with_terms and neg.final is not None and neg.final.note else ""
+    return f"So do we have a deal at {_fmt(neg, value)}{note}{f', {_ALONE}' if attached else ''}?"
+
+
+def _comes_with(logic: ScenarioLogic) -> Tuple[str, ...]:
+    """What the character's own offers come with, as the player may name it: no more than they offer already."""
+    neg = logic.negotiation
+    if neg is None or neg.final is None:
+        return ()
+    note = tuple(part.strip() for part in neg.final.note.split(",") if part.strip())
+    return (*note, *_terms_words(logic), *_plain_words(neg))
 
 
 def choice_variants(neg: Negotiation) -> Tuple[str, ...]:
@@ -625,7 +951,7 @@ _DEFAULT_NUMBERS_FALLBACK = (
 
 def line_variants(neg: Negotiation, kind: str) -> Tuple[str, ...]:
     """The wordings of the line for ``kind``: the scenario's, else the engine's."""
-    return tuple(neg.lines.get(kind) or _DEFAULT_LINES[kind])
+    return tuple(neg.lines.get(kind) or _default_lines(neg, kind))
 
 
 def _line(
@@ -647,7 +973,7 @@ def _line(
         holds = line_variants(neg, HOLD)
         template = holds[variant % len(holds)]
         if "{offer}" in template:
-            template = _DEFAULT_LINES[HOLD][0]
+            template = _default_lines(neg, HOLD)[0]
     note = ""
     # The last offer's terms: with the offer itself, and with a deal that carries them.
     if (kind in (FINAL, HOLD_FINAL) or with_terms) and neg.final is not None and neg.final.note:
@@ -666,6 +992,11 @@ def _offered(neg: Negotiation, offer: Offer) -> str:
         return (
             f"{offer.text} over {_fmt(neg, neg.percent_of)}, which comes to {_fmt(neg, offer.value)}"
         )
+    if offer.how == "total" and neg.on_top_of is not None:
+        return (
+            f"{_fmt(neg, offer.value + neg.on_top_of)} in all, which is the {_fmt(neg, neg.on_top_of)} "
+            f"already agreed and {_fmt(neg, offer.value)} on top of it"
+        )
     if offer.how == "confirmed":
         return f"{_fmt(neg, offer.value)}, in answer to your question"
     return _fmt(neg, offer.value)
@@ -675,9 +1006,9 @@ def _sayable_facts(logic: ScenarioLogic) -> List[float]:
     return [float(f.value) for f in logic.facts if f.is_number and f.sayable]
 
 
-def _shared_facts(logic: ScenarioLogic) -> List[float]:
-    """The figures both sides know: on the brief, and in the character's prompt."""
-    return [float(f.value) for f in logic.facts if f.is_number and f.public and f.sayable]
+def _shared_facts(logic: ScenarioLogic) -> Dict[float, str]:
+    """The figures both sides know, on the brief and in the character's prompt, each with its name there."""
+    return {float(f.value): f.label for f in logic.facts if f.is_number and f.public and f.sayable}
 
 
 def _dedupe(values: Iterable[Optional[float]]) -> Tuple[float, ...]:
@@ -709,6 +1040,11 @@ def _ruling_lines(
     named: Optional[float] = None,
     named_text: str = "",
     asks: Optional[float] = None,
+    asks_deal: Optional[float] = None,
+    question: str = "",
+    asks_deal_after: str = "",
+    attached: bool = False,
+    heard: Sequence[float] = (),
 ) -> Tuple[str, ...]:
     party = neg.player_party
     named_text = named_text or (_fmt(neg, named) if named is not None else "")
@@ -716,35 +1052,79 @@ def _ruling_lines(
         # "8% over $1,450 a month, which comes to $1,566 a month, without...".
         named_text += ","
     Party = party[:1].upper() + party[1:]
-    label = neg.label
+    label, words = neg.label, _terms_of(neg)
+    mine = words.mine
     lines: List[str] = []
+    # What is hung on a figure is not the character's to grant: it says so, and asks for the figure alone.
+    hung = "with something more attached to it: a condition, an extra, a part of the whole, or other terms"
+    alone = (
+        f"The {label} is all you deal over: do not agree to what is attached, and do not promise any of it."
+    )
     # What the final offer comes with, once it has been made.
     terms = f" ({neg.final.note})" if final_offered and neg.final is not None and neg.final.note else ""
-    if plain is not None and kind in (HOLD, HOLD_FINAL):
+    if plain is not None and kind in (HOLD, HOLD_FINAL, LOWBALL):
         # Two offers stand: the last one, with its terms, and the figure
         # before it, without them.
         if why == WHY_WHICH:
             lines.append(
                 f"In the line below, {party} says yes, but does not say to which of your two offers."
             )
+        elif why == WHY_NO_TERMS and offer is not None:
+            lines.append(
+                f"In the line below, {party} asks for {_fmt(neg, offer.value)} without what it comes "
+                f"with{terms}. You have offered {_fmt(neg, offer.value)} only with those terms, so you "
+                "do NOT accept it without them."
+            )
+        elif why == WHY_ASK_DEAL and asks_deal is not None and asks_deal_after == "picked":
+            which = f"{_fmt(neg, asks_deal)}{terms}" if same(asks_deal, position) else (
+                f"{_fmt(neg, asks_deal)}, the one without those terms"
+            )
+            lines.append(
+                f"In the line below, {party} names one of your two offers, {which}, without saying "
+                "plainly that they take it. No deal is made yet: you ask."
+            )
+        elif why == WHY_ASK_DEAL and asks_deal is not None:
+            lines.append(
+                f"In the line below, {party} names {_fmt(neg, asks_deal)}, one of your two offers, "
+                f"{hung}. {alone} No deal is made yet: you ask."
+                if attached else
+                f"In the line below, {party} names {_fmt(neg, asks_deal)}, one of your two offers, but "
+                + (
+                    f"says something else of it than what it comes with{terms}. "
+                    if asks_deal_after == "terms" else "not in words that plainly take it. "
+                )
+                + "No deal is made yet: you ask."
+            )
         elif offer is not None:
-            lines.append(f"In the line below, {party} offers {_offered(neg, offer)}.")
+            lines.append(f"In the line below, {party} {words.offers} {_offered(neg, offer)}.")
         elif named is not None:
             lines.append(
-                f"In the line below, {party} mentions {named_text} without plainly offering it. "
-                f"A figure that only comes up is not an offer: do not agree to it, and do not say "
-                f"{party} offered it."
+                f"In the line below, {party} names {named_text} {hung}. {alone}"
+                if attached else
+                f"In the line below, {party} mentions {named_text} without plainly {words.offering} it. "
+                f"A figure that only comes up is not {words.offer}: do not agree to it, and do not say "
+                f"{party} {words.offered} it."
             )
         else:
             lines.append(f"In the line below, {party} names no new {label}.")
         lines.append(
             f"You have two offers on the table and nothing better to give: {_fmt(neg, position)}{terms}, "
             f"which is your final offer, or {_fmt(neg, plain)} without those terms."
-            + (f" {_fmt(neg, offer.value)} is neither, so you do NOT accept it." if offer is not None else "")
+            + (
+                f" {_fmt(neg, offer.value)} is neither, so you do NOT accept it."
+                if offer is not None and why != WHY_NO_TERMS else ""
+            )
         )
         if why == WHY_WHICH:
             lines.append(
                 f"State both offers and ask which of the two {party} is taking. No deal is made yet."
+            )
+        elif asks_deal is not None:
+            lines.append(f"State both offers, then end your reply by asking {party} plainly: \"{question}\"")
+        elif kind == LOWBALL:
+            lines.append(
+                "It is too far out to be a serious figure: say so plainly. Then say where you "
+                f"stand, and let {party} choose."
             )
         else:
             lines.append(f"Say where you stand, firmly and without heat, and let {party} choose.")
@@ -771,13 +1151,13 @@ def _ruling_lines(
         return tuple(lines)
     if kind == ACCEPT and why == WHY_ACCEPTED_PLAIN and plain is not None:
         lines.append(
-            f"In the line below, {party} takes your {label} of {_fmt(neg, plain)}, without the terms "
+            f"In the line below, {party} takes your {mine} of {_fmt(neg, plain)}, without the terms "
             f"of your final offer. ACCEPT: the deal is made at {_fmt(neg, plain)}. Confirm it plainly "
             f"and close. Say the figure {_fmt(neg, plain)}."
         )
     elif kind == ACCEPT and why == WHY_ACCEPTED_WORDS:
         lines.append(
-            f"In the line below, {party} accepts your {label} of {_fmt(neg, position)}{terms}. ACCEPT: the "
+            f"In the line below, {party} accepts your {mine} of {_fmt(neg, position)}{terms}. ACCEPT: the "
             f"deal is made at {_fmt(neg, position)}. Confirm it plainly and close. Say the figure "
             f"{_fmt(neg, position)}."
         )
@@ -785,33 +1165,39 @@ def _ruling_lines(
         past = "MORE" if neg.player_wants == "lower" else "LESS"
         lines.append(
             f"In the line below, {party} names {_fmt(neg, offer.value)}, which is {past} than your "
-            f"own {label} of {_fmt(neg, position)}. You deal straight: you do not take them up on a "
-            f"slip. Tell them your {label} is {_fmt(neg, position)} and ask if they will take it. "
+            f"own {mine} of {_fmt(neg, position)}. You deal straight: you do not take them up on a "
+            f"slip. Tell them your {mine} is {_fmt(neg, position)} and ask if they will take it. "
             "No deal is made yet."
         )
     elif kind == ACCEPT and offer is not None:
         lines.append(
-            f"In the line below, {party} offers {_offered(neg, offer)}. Your {label} was "
-            f"{_fmt(neg, position)}. {_fmt(neg, offer.value)} is a figure you will take. ACCEPT: "
+            f"In the line below, {party} {words.offers} {_offered(neg, offer)}. "
+            + ("You had offered nothing yet. " if nothing else f"Your {mine} was {_fmt(neg, position)}. ")
+            + f"{_fmt(neg, offer.value)} is a figure you will {words.take}. ACCEPT: "
             f"agree to {_fmt(neg, offer.value)} in plain words and close. Say the figure "
             f"{_fmt(neg, offer.value)}. Do not ask for more."
         )
     else:
-        if named is not None and offer is None and why in (WHY_NAMED, WHY_NOTHING):
+        if named is not None and offer is None and attached:
             lines.append(
-                f"In the line below, {party} mentions {named_text} without plainly offering it, "
-                "and gives you no new reason to move. A figure that only comes up is not an offer: "
-                f"do not agree to it, do not move toward it, and do not say {party} offered it."
+                f"In the line below, {party} names {named_text} {hung}. {alone} Do not agree to "
+                f"{_fmt(neg, named)} in this reply either: you ask first."
+            )
+        elif named is not None and offer is None and why in (WHY_NAMED, WHY_NOTHING):
+            lines.append(
+                f"In the line below, {party} mentions {named_text} without plainly {words.offering} it, "
+                f"and gives you no new reason to move. A figure that only comes up is not {words.offer}: "
+                f"do not agree to it, do not move toward it, and do not say {party} {words.offered} it."
             )
         elif named is not None and offer is None:
             lines.append(
-                f"In the line below, {party} mentions {named_text} without plainly offering it. "
-                "A figure that only comes up is not an offer: do not agree to it, and do not say "
-                f"{party} offered it."
+                f"In the line below, {party} mentions {named_text} without plainly {words.offering} it. "
+                f"A figure that only comes up is not {words.offer}: do not agree to it, and do not say "
+                f"{party} {words.offered} it."
             )
         elif offer is not None:
             first = (
-                f"In the line below, {party} offers {_offered(neg, offer)}. "
+                f"In the line below, {party} {words.offers} {_offered(neg, offer)}. "
                 f"{_compare(neg, offer.value, position)}: it is {_short_of(neg)}, so you do NOT accept it."
             )
             if why == WHY_REPEAT and best_offer is not None:
@@ -823,6 +1209,22 @@ def _ruling_lines(
                     "they are going backwards."
                 )
             lines.append(first)
+        elif why == WHY_ASK_DEAL and attached and not nothing:
+            lines.append(
+                f"In the line below, {party} takes your {mine} of {_fmt(neg, position)} {hung}. {alone} "
+                "No deal is made yet: you ask."
+            )
+        elif why == WHY_ASK_DEAL and asks_deal_after == "named":
+            lines.append(
+                f"In the line below, {party} names your {mine} of {_fmt(neg, position)}, but not in "
+                "words that plainly take it. No deal is made yet: you ask."
+            )
+        elif why == WHY_ASK_DEAL:
+            lines.append(
+                f"In the line below, {party} seems to say yes, but not in words that plainly take "
+                + ("the work on for nothing. " if nothing else f"your {mine} of {_fmt(neg, position)}. ")
+                + "A yes like that closes nothing: no deal is made yet, and you ask."
+            )
         elif why == WHY_NOTHING:
             lines.append(
                 f"In the line below, {party} names no new {label} and gives you no new reason to move."
@@ -835,7 +1237,7 @@ def _ruling_lines(
             lines.append(
                 "It is too far out to answer with a concession. Say plainly that it is not a "
                 "serious figure. "
-                + ("You still offer nothing." if nothing else f"Your {label} stays {_fmt(neg, position)}.")
+                + ("You still offer nothing." if nothing else f"Your {mine} stays {_fmt(neg, position)}.")
                 + (_no_limit_talk(neg) if more else "")
             )
         elif kind == COUNTER and figure is not None:
@@ -843,20 +1245,23 @@ def _ruling_lines(
             # step", a small model says "one step down from my original
             # price" of a second concession.
             start = "" if nothing else f" from {_fmt(neg, position)}"
+            move = f"{_step_verb(neg)}{start} to {_fmt(neg, figure)}"
+            if neg.pays:
+                move = f"offer to pay {_fmt(neg, figure)}" + ("" if nothing else f", up{start}")
             lines.append(
-                f"Your move: {_step_verb(neg)}{start} to {_fmt(neg, figure)}. Say the figure "
+                f"Your move: {move}. Say the figure "
                 f"{_fmt(neg, figure)} in your reply, as a concession you would rather not make."
                 + (_no_limit_talk(neg) if more else "")
             )
         elif kind == FINAL and figure is not None:
             note = f" ({neg.final.note})" if neg.final and neg.final.note else ""
             lines.append(
-                f"Your move: make your final offer, {_fmt(neg, figure)}{note}. Say the figure "
+                f"Your move: make your final offer, {'to pay ' if neg.pays else ''}{_fmt(neg, figure)}{note}. Say the figure "
                 f"{_fmt(neg, figure)} and that it is your last offer."
             )
             if neg.final is not None and neg.final.conditional:
                 lines.append(
-                    f"It comes only with those terms: say them. Without them your {label} stays "
+                    f"It comes only with those terms: say them. Without them your {mine} stays "
                     f"{_fmt(neg, position)}."
                 )
         elif kind == HOLD_FINAL:
@@ -877,12 +1282,14 @@ def _ruling_lines(
             )
         else:
             lines.append(
-                f"Your {label} stays {_fmt(neg, position)}. Do not change it, and do not agree "
+                f"Your {mine} stays {_fmt(neg, position)}. Do not change it, and do not agree "
                 "to any other figure."
                 + (_no_limit_talk(neg) if more else "")
             )
         if asks is not None:
-            lines.append(f"End your reply by asking {party} plainly: \"{_question(neg, asks)}\"")
+            lines.append(f"End your reply by asking {party} plainly: \"{question or _question(neg, asks)}\"")
+        elif asks_deal is not None:
+            lines.append(f"End your reply by asking {party} plainly: \"{question}\"")
         elif meets is not None and kind in (COUNTER, FINAL):
             lines.append(
                 f"That is the {label} {party} asked for, and you go no further than it. Say that it "
@@ -904,7 +1311,8 @@ def _ruling_lines(
     if neg.nothing_yet(own):
         last = f"You may not offer or agree to any {label} in this reply."
     else:
-        last = f"The only {label} you may offer or agree to in this reply: {_fmt(neg, own)}."
+        agree = "agree to pay" if neg.pays else "agree to"
+        last = f"The only {label} you may offer or {agree} in this reply: {_fmt(neg, own)}."
     if others:
         last += (
             " Figures already on the table, which you may mention but not offer: "
@@ -919,6 +1327,9 @@ def _ruling_lines(
             if same(value, own) and not any(same(value, end) for end in neg.span or ())
         ],
     )
+    theirs = _named_stand(neg, party, own, heard)
+    if theirs:
+        lines.append(theirs)
     if standing:
         lines.append(standing)
     return tuple(lines)
@@ -1017,6 +1428,26 @@ def _stage_flow(
     return _advance(logic, state, trigger, found)
 
 
+def _still_served(
+    order: Order, state: LogicState, read: BillRead, by: Optional[str], found: Sequence[str], text: str
+) -> bool:
+    """Whether a line that would end a visit to the counter has to be answered first.
+
+    What it puts on the bill, takes off or leaves open is owed a new total or
+    a question. And a customer who asks something is waiting for the answer,
+    unless they say goodbye with it. Where any line at all would do
+    (``ANY_REPLY``), one that still speaks of the menu, orders without saying
+    what ("ponme una") or asks for the bill once more is no last word either.
+    """
+    if read.ordered or read.unclear or any(state.tab.get(item) for item, _ in read.cancelled):
+        return True
+    if says_goodbye(text):
+        return False
+    if waits_for_answer(text):
+        return True
+    return by == ANY_REPLY and (order.bill_on in found or bool(read.named) or phrase_hit(text, order.frames))
+
+
 def _granted(state: LogicState) -> frozenset:
     """The moves that have already moved the conversation on.
 
@@ -1094,25 +1525,157 @@ def tab_text(order: Order, tab: Mapping[str, int]) -> str:
     )
 
 
+#: What the character is told of an item that was asked for and not added.
+_NOT_ADDED = {
+    WHICH: (
+        "The customer's line below leaves open whether they want: {labels}. Nothing is added for it. "
+        "Ask which of them they want, by name."
+    ),
+    HOW_MANY: "The customer's line below does not say how many they want of: {labels}. None is added. Ask how many.",
+    NOT_SOLD: (
+        "The customer's line below asks for a kind of {labels} that is not on the menu. Nothing is added "
+        "for it. Say what the menu has, and ask whether they want that."
+    ),
+    IN_PLACE: (
+        "The customer's line below may want {labels} in place of something on the bill, or as well as it. The bill "
+        "stays as it is. Ask them which: in place of what, or as well."
+    ),
+    WHICH_OFF: (
+        "The customer's line below takes something off the bill and leaves open which: {labels}. Nothing is taken "
+        "off. Ask which of them."
+    ),
+}
+
+
+def _called(order: Order, item_ids: Sequence[str], by_word: bool = True) -> List[str]:
+    """The names of the items. ``by_word``: "café", where they are all that share the word."""
+    shared = [family for family in families(order) if by_word and set(family.members) <= set(item_ids)]
+    covered = {item_id for family in shared for item_id in family.members}
+    return [
+        *(family.item.label for family in shared),
+        *(order.item(item_id).label for item_id in item_ids if item_id not in covered),  # type: ignore[union-attr]
+    ]
+
+
+def _apart(order: Order, why: str, item_ids: Sequence[str]) -> List[Tuple[str, ...]]:
+    """``item_ids``, open for the reason ``why``, as they are asked about: together only where one of them is to be named."""
+    groups = [family.members for family in families(order) if set(family.members) <= set(item_ids)]
+    covered = {item_id for members in groups for item_id in members}
+    rest = tuple(item_id for item_id in item_ids if item_id not in covered)
+    if why in (WHICH, WHICH_OFF):
+        return [*groups, *([rest] if rest else [])]
+    return [*groups, *((item_id,) for item_id in rest)]
+
+
+def _order_questions(
+    order: Order, unclear: Sequence[Tuple[str, str]], turn: int,
+) -> Tuple[Tuple[str, Tuple[str, ...], str], ...]:
+    """What the player's line leaves open: why, the items, and the scenario's own question about them."""
+    out: List[Tuple[str, Tuple[str, ...], str]] = []
+    for why in _NOT_ADDED:
+        for items in _apart(order, why, [item_id for item_id, reason in unclear if reason == why]):
+            line = order.question(why, _called(order, items, why in (HOW_MANY, IN_PLACE)), turn + len(out))
+            if line:
+                out.append((why, items, line))
+    return tuple(out)
+
+
+def _owed_questions(logic: ScenarioLogic, ruling: Ruling, text: str) -> List[str]:
+    """The questions the ruling calls for that the character's ``text`` does not ask in any words."""
+    order = logic.order
+    if order is None:
+        return []
+    return [line for why, items, line in ruling.questions if not asks_about(order, text, why, items)]
+
+
 def _order_lines(
     order: Order, tab: Mapping[str, int], ordered: Sequence[Tuple[str, int]], *, asked: bool, due: bool,
-    again: bool = False,
+    again: bool = False, cancelled: Sequence[Tuple[str, int]] = (), kept: Sequence[str] = (),
+    had: Optional[Mapping[str, int]] = None, checked: Sequence[str] = (),
+    unclear: Sequence[Tuple[str, str]] = (), choosing: Optional[Tuple[str, int]] = None,
+    named: Sequence[str] = (),
 ) -> List[str]:
     """What the ruling says about the bill: what is on it, and what it comes to.
 
     ``again``: the line only asks to hear the last line again, so there is no
-    order in it to be mistaken about.
+    order in it to be mistaken about. ``kept``: items on the bill that the
+    line names again, or says yes to, without ordering one more. ``had``:
+    the bill before the line, and ``checked`` what on it the character's
+    last line asked about. ``unclear``: what the line asks for that is not on
+    the bill for it, and why. ``choosing``: a word that several items share,
+    and which of them the customer wants is still to be said. ``named``: every
+    item the line names, whatever it says of it.
     """
+    before = had or {}
+    taken_off = {item_id for item_id, _ in cancelled}
     lines: List[str] = []
+    if cancelled:
+        gone = ", ".join(
+            f"{count} × {order.item(item_id).label}"  # type: ignore[union-attr]
+            for item_id, count in cancelled
+        )
+        lines.append(
+            f"The customer's line below takes off the bill: {gone}. They no longer want it. Say that it is off, by "
+            "name, in a few words."
+        )
     if ordered:
         said = ", ".join(
             f"{count} × {order.item(item_id).label}"  # type: ignore[union-attr]
+            + (
+                f" (on top of the {before[item_id]} already on the bill)"
+                if before.get(item_id) and item_id not in taken_off else ""
+            )
             for item_id, count in ordered
         )
         lines.append(f"The customer's line below orders: {said}. Confirm it by name, in a few words.")
+    if kept:
+        same = ", ".join(
+            f"{tab.get(item_id, 0)} × {order.item(item_id).label}"  # type: ignore[union-attr]
+            for item_id in kept if tab.get(item_id)
+        )
+        # Said over with nothing else in the line, and not as the answer
+        # to a question about it: the customer may have meant one more.
+        over = (
+            not ordered and not cancelled and not unclear and not asked and not due
+            and not any(item_id in checked for item_id in kept)
+        )
+        if same and over:
+            lines.append(
+                f"The customer's line below names what is already on the bill ({same}) and does "
+                "not ask for one more: nothing is added. Say it is already on the order, and ask "
+                "whether they want one more of it."
+            )
+        elif same:
+            lines.append(
+                f"The customer's line below is about what is already on the bill ({same}) and "
+                "asks for no more of it: nothing is added."
+            )
+    for reason, said in _NOT_ADDED.items():
+        these = [item_id for item_id, why in unclear if why == reason]
+        labels = ", ".join(_called(order, these, by_word=reason not in (WHICH, WHICH_OFF)))
+        if labels:
+            lines.append(said.format(labels=labels))
+    waiting = next((family for family in families(order) if choosing and family.id == choosing[0]), None)
+    if waiting is not None and not any(why == WHICH and item_id in waiting.members for item_id, why in unclear):
+        labels = ", ".join(order.item(item_id).label for item_id in waiting.members)  # type: ignore[union-attr]
+        lines.append(
+            f"Before this line the customer asked for {waiting.item.label}, and has not said which: {labels}. "
+            "Nothing is added for it. Answer the line, then ask again which of them they want."
+        )
     total = format_amount(order.total(tab), order.unit)
     if tab:
         lines.append(f"On the customer's bill now: {tab_text(order, tab)}. It comes to {total}.")
+        # Told only what is new, a model offers the coffee it was asked for
+        # two lines ago: "Un cruasán. ¿Y para beber, un café con leche?"
+        touched = {*(item_id for item_id, _ in (*ordered, *cancelled, *unclear)), *kept, *named}
+        earlier = ", ".join(
+            f"{tab[item_id]} × {order.item(item_id).label}"  # type: ignore[union-attr]
+            for item_id in before if tab.get(item_id) and item_id not in touched
+        )
+        if earlier and not (again or asked or due or choosing):
+            lines.append(f"Ordered earlier, and settled: {earlier}. Do not offer it or ask about it again.")
+    elif cancelled:
+        lines.append("Nothing is left on the customer's bill.")
     else:
         lines.append("Nothing is on the customer's bill yet.")
     if due:
@@ -1124,11 +1687,11 @@ def _order_lines(
         lines.append(
             "The customer asked for the bill, and nothing has been ordered: there is no total to give."
         )
-    elif not ordered and not again:
+    elif not ordered and not cancelled and not again and not kept and not unclear:
         lines.append(
-            "The line below adds nothing to the bill. If it tries to order something, that has "
-            "not been taken: ask which item on the menu they mean, by name. If it orders "
-            "nothing, just answer it."
+            "The line below changes nothing on the bill. If it tries to order something or to "
+            "take something off, that has not been taken: ask which item on the menu they mean, "
+            "by name. If it does neither, just answer it."
         )
     lines.append("The only prices you may say are the menu's" + (", and that total." if tab else "."))
     return lines
@@ -1252,10 +1815,37 @@ def _stage_lines(
     return tuple(lines)
 
 
+def _all_of(order: Order, named: Sequence[str]) -> Tuple[str, ...]:
+    """The items ``named``, with every one that a word like "café" may stand for in its place."""
+    members = {family.id: family.members for family in families(order)}
+    return tuple(dict.fromkeys(item for each in named for item in members.get(each, (each,))))
+
+
+def _yes_makes(logic: ScenarioLogic, state: LogicState) -> Tuple[str, ...]:
+    """The moves that a yes to the character's last line makes. The bill, once given, is not asked for by one."""
+    given = logic.order.bill_on if logic.order is not None and state.billed else None
+    return tuple(move for move in state.yes_makes if move != given)
+
+
 def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: int) -> Ruling:
     """Read the player's line and rule on it. Changes nothing."""
     player_text = straighten(player_text)
-    found = tuple(find_moves(logic, player_text, state.offered))
+    # The line is read with the bill in hand, and with what the character's
+    # last line offered and asked about it.
+    read = (
+        read_bill(
+            logic.order, player_text, state.offered, state.tab, state.checked, state.dropping, state.counting,
+            state.choosing, state.placing, state.together, state.between, state.amounts, state.how, state.aside,
+            state.sorts,
+        )
+        if logic.order is not None else None
+    )
+    offers = (state.offered, *state.together, *state.between)
+    found = tuple(find_moves(
+        logic, player_text, read, next((item for item in offers if item), None), state.tab,
+        own=(logic.negotiation.opening, *state.spoken) if logic.negotiation is not None else (),
+        yes_makes=_yes_makes(logic, state),
+    ))
     guard = logic.guard
     heard_now: List[float] = []
     if guard is not None:
@@ -1271,6 +1861,11 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
             and asks_again(player_text)
         )
         flow = _stage_flow(logic, state, found, again=heard_again)
+        if (
+            flow.closes and logic.order is not None and read is not None
+            and _still_served(logic.order, state, read, flow.done_by, found, player_text)
+        ):
+            flow = _Flow(index=state.stage)
         # Unless it did something after all: a move in it moved the stage on,
         # or asked for what the stage holds back until it is earned.
         heard_again = heard_again and flow.done_by is None and flow.asked is None
@@ -1299,18 +1894,34 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
         # The bill: what the line orders, and the total where the reply owes it.
         order = logic.order
         ordered: Tuple[Tuple[str, int], ...] = ()
+        cancelled: Tuple[Tuple[str, int], ...] = ()
+        kept: Tuple[str, ...] = ()
         bill: Optional[float] = None
         order_lines: List[str] = []
         prices: List[float] = []
-        if order is not None:
-            ordered = tuple(read_order(order, player_text, state.offered))
+        on_bill: Optional[Tuple[Tuple[str, int], ...]] = None
+        if order is not None and read is not None:
+            ordered, kept = read.ordered, read.kept
             tab = dict(state.tab)
+            # What comes off first, and never more than the bill has: an item
+            # that was not ordered has nothing to cancel.
+            gone: List[Tuple[str, int]] = []
+            for item_id, count in read.cancelled:
+                have = tab.get(item_id, 0)
+                taken = have if count is None else min(count, have)
+                if taken > 0:
+                    gone.append((item_id, taken))
+                    if have > taken:
+                        tab[item_id] = have - taken
+                    else:
+                        del tab[item_id]
+            cancelled = tuple(gone)
             for item_id, count in ordered:
                 tab[item_id] = tab.get(item_id, 0) + count
             asked_bill = order.bill_on is not None and order.bill_on in found
             due = (
                 bool(tab) and ends is None and not pending
-                and (asked_bill or (state.billed and bool(ordered)))
+                and (asked_bill or (state.billed and bool(ordered or cancelled)))
             )
             total = order.total(tab)
             bill = total if due else None
@@ -1318,16 +1929,24 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
             prices += [item.price * tab[item.id] for item in order.items if tab.get(item.id)]
             if tab:
                 prices.append(total)
+            on_bill = tuple(tab.items())
             if ends is None:
                 order_lines = _order_lines(
                     order, tab, ordered, asked=asked_bill, due=due, again=heard_again,
+                    cancelled=cancelled, kept=kept, had=state.tab, checked=state.checked,
+                    unclear=read.unclear, choosing=read.choosing, named=read.named,
                 )
-        own = ""
+        questions: Tuple[Tuple[str, Tuple[str, ...], str], ...] = ()
+        if order is not None and read is not None and ends is None and not pending and not flow.closes:
+            questions = _order_questions(order, read.unclear, turn)
+        own = bill_line = ""
         if bill is not None and order is not None and order.bill_lines:
             # The scenario's own way of giving the bill.
-            own = order.bill_lines[turn % len(order.bill_lines)].replace(
+            own = bill_line = order.bill_lines[turn % len(order.bill_lines)].replace(
                 "{total}", format_amount(bill, order.unit)
             )
+        elif questions:
+            pass  # the question is the whole of the line
         elif playing and stage is not None and flow.missing and stage.unmet_lines:
             # The scenario's own answer to an ask that has not been earned.
             asked_before = (
@@ -1349,12 +1968,29 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
         elif guard is not None:
             variants = (logic.numbers.fallback if logic.numbers else ()) or _DEFAULT_NUMBERS_FALLBACK
             own = variants[turn % len(variants)]
+        if questions:
+            own = " ".join(line for line in (own, *(line for *_, line in questions)) if line)
+        talk: Tuple[str, ...] = ()
+        if order is not None and read is not None:
+            talk = _all_of(order, read.named) + (state.about if asks_a_price(player_text) else ())
         return Ruling(
             turn=turn, kind=NONE, moves=found,
             allowed=_dedupe([*facts, *state.heard, *heard_now, *prices]),
+            said=_dedupe([*state.heard, *heard_now]),
+            talk=talk,
             fallback=own,
             ordered=ordered,
+            cancelled=cancelled,
+            kept=kept,
+            mentioned=read.named if read is not None else (),
+            unclear=read.unclear if read is not None else (),
+            choosing=read.choosing if read is not None else None,
+            placing=read.placing if read is not None else (),
+            sorts=read.sorts if read is not None else (),
+            questions=questions,
+            on_bill=on_bill,
             bill=bill,
+            bill_line=bill_line,
             pending=pending,
             lines=(
                 *_stage_lines(
@@ -1390,29 +2026,89 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
         plain = state.plain_position
 
     # The character has come to the player's own figure: all that is left is
-    # the handshake, and it is read more readily.
+    # the handshake.
     met = plain is None and state.last_offer is not None and same(state.last_offer, position)
+    comes_with = _comes_with(logic)
     offer = read_offer(
         neg, player_text, position, state.last_offer,
-        also=position if met else plain, known=_shared_facts(logic),
+        also=position if met else plain, known=_shared_facts(logic), comes_with=comes_with,
     )
     # A figure the line only names is no offer. Nothing is ruled on it, and no
     # yes is read into a line that leaves that open: the character asks.
     named: Optional[float] = None
     named_text = ""
+    named_total: Optional[float] = None
+    # Whether the line hangs something on the figure it names, or on its yes.
+    attached = False
+    last_row: Dict[str, Any] = state.rows[-1] if state.rows else {}
+    if offer is not None and offer.how == "total" and isinstance(last_row.get("asked_offer"), (int, float)) and same(
+        offer.value, float(last_row["asked_offer"])
+    ):
+        # "Right, 6,300 in all", to "so that's 1,500 for the new pages?".
+        offer = replace(offer, clear=True)
+    # The character's own figure, said as what it comes to with what was agreed
+    # before: "so 6,800 in all, deal", with 2,000 on the table.
+    in_all = neg.on_top_of is not None and any(same(value - neg.on_top_of, position) for value in heard_now)
+    restated = in_all and offer is not None and offer.how == "total" and same(offer.value, position)
+    if restated:
+        offer = None
     if offer is not None and not offer.clear:
+        if offer.how == "total" and neg.on_top_of is not None:
+            named_total = offer.value + neg.on_top_of
         named, named_text, offer = offer.value, _offered(neg, offer), None
+    # Words that name the deal ("Deal.", "I'll take it"), and a yes that is
+    # nothing but a yes ("Sure.", "That works for me").
+    explicit = player_accepts(player_text, comes_with)
+    # "Nothing else." is a yes to "with nothing else attached?", and to no other question.
+    yes = says_yes(player_text) or (bool(last_row.get("attached")) and nothing_else(player_text))
     # The figure the character asked about in its last reply: a yes to that
     # question makes it the offer. Never a yes to the figure on the table.
-    asked = state.rows[-1].get("asked_offer") if state.rows else None
+    asked = last_row.get("asked_offer")
     if (
         offer is None and named is None and isinstance(asked, (int, float))
-        and (confirms(player_text) or player_accepts(player_text))
+        and (confirms(player_text) or explicit or yes)
     ):
         offer = Offer(value=float(asked), text=_fmt(neg, float(asked)), how="confirmed")
-    in_words = offer is None and named is None and (
-        player_accepts(player_text) or (met and player_agrees_loosely(player_text))
+    elif (
+        offer is not None and isinstance(asked, (int, float)) and same(offer.value, float(asked))
+        and not offer.firm and not offer.qualified and not offer.attached
+    ):
+        # The figure the character asked about, said again in answer to the
+        # question: that is the offer, whatever words it comes back in.
+        offer = replace(offer, firm=True)
+    # The figure of its own the character last asked the player to take,
+    # while it still stands: a yes to that question is the deal.
+    asked_deal: Optional[float] = None
+    pending_deal = last_row.get("asked_deal")
+    if isinstance(pending_deal, (int, float)) and not isinstance(pending_deal, bool) and (
+        same(pending_deal, position) or (plain is not None and same(pending_deal, plain))
+    ):
+        asked_deal = float(pending_deal)
+    # No yes is read from a line that names a figure better for the player
+    # than the one it would take: "You said 14,600. Deal." is a deal at what?
+    other_figure = any(
+        neg.better_for_player(value, position) and not (plain is not None and same(value, plain))
+        and not (in_all and neg.on_top_of is not None and same(value - neg.on_top_of, position))
+        for value in heard_now
     )
+    wordless = offer is None and named is None and not other_figure
+    # Words that name the deal take it wherever they are said. A plain yes
+    # takes it only in answer to the character's own question, or once the
+    # character stands at the figure the player asked for. A missed yes
+    # costs the player one more line; a yes heard where none was said ends
+    # the conversation.
+    in_words = wordless and not in_all and (explicit or (yes and (met or asked_deal is not None)))
+    # Any other yes is a yes to something, and not plainly to the figure:
+    # the character asks. (On the first line a yes answers the greeting,
+    # unless the greeting asked for the thing at no charge.)
+    unsure_yes = (
+        wordless and (yes or restated or (in_all and explicit)) and not in_words
+        and (bool(state.rows) or neg.nothing_yet(position))
+    )
+    if wordless and not in_words and not unsure_yes and accepts_with_more(player_text, comes_with):
+        # "Deal, if you throw in the mats": a yes to the figure, and to more
+        # than the figure. The character asks whether it stands alone.
+        unsure_yes = attached = True
 
     next_step: Optional[float] = neg.ladder[state.steps] if state.steps < len(neg.ladder) else None
     final_ready = next_step is None and neg.final is not None and not state.final_offered
@@ -1434,28 +2130,116 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
     else:
         threshold = position
 
+    # The last offer's terms, turned down in this line: the words for them
+    # are there, and the move is not ("I don't want 18 months").
+    terms_refused = not terms_now and (
+        any(
+            (term := logic.move(m)) is not None and bool(term.phrases)
+            and phrase_refused(player_text, term.phrases)
+            for m in term_moves
+        )
+        or phrase_refused(player_text, _terms_words(logic))
+    )
+
+    # Two offers stand, and the line may take one by what it is called: its
+    # figure, the words for its terms, or both ("1,540 on 18 months works
+    # for me", "the twelve-month one"). Never both offers at once.
+    picked: Optional[float] = None
+    picked_how = ""
+    if plain is not None and neg.final is not None and guard is not None:
+        terms_words = _terms_words(logic)
+        picks_final = takes_standing(
+            player_text, guard, figure=position, phrases=terms_words,
+            other_figure=plain, other_phrases=_plain_words(neg),
+        )
+        picks_plain = takes_standing(
+            player_text, guard, figure=plain, phrases=_plain_words(neg),
+            other_figure=position, other_phrases=terms_words,
+        )
+        if picks_final is not None and picks_plain is None:
+            picked, picked_how = position, picks_final
+        elif picks_plain is not None and picks_final is None:
+            picked, picked_how = plain, picks_plain
+
     kind = HOLD
     why = WHY_NOTHING
     figure: Optional[float] = None
     earned_by: Optional[str] = None
     offer_is_new = False
     with_terms = False
+    # The figure of its own the character is to ask the player to take.
+    asks_deal: Optional[float] = None
+    asks_deal_after = ""
+    answers_deal = False
 
-    if in_words and plain is not None:
+    # What a figure plainly offered would do: close the deal at the figure
+    # that stood before the last offer, or at the player's own.
+    takes_plain = offer is not None and plain is not None and same(offer.value, plain)
+    takes = (
+        offer is not None
+        and not neg.better_for_player(position, offer.value)
+        and not neg.better_for_player(offer.value, threshold)
+    )
+    if (
+        offer is not None and (takes_plain or takes) and not offer.firm
+        and not takes_plain and not same(offer.value, position)
+    ):
+        # A figure of the player's own that would close the deal, said in
+        # words that do not commit to it ("my budget is", "I was thinking")
+        # or with strings attached. No deal is closed on that: it is a
+        # figure that came up, and the character asks whether it is the offer.
+        named, named_text, attached, offer = offer.value, _offered(neg, offer), offer.attached, None
+        takes = False
+
+    if (in_words or unsure_yes) and plain is not None:
         # Two offers stand. A yes with no figure the reading took as an offer
         # goes to the one the line points at, and asks when it points at neither.
         says_plain = any(same(value, plain) for value in heard_now)
         says_final = any(same(value, position) for value in heard_now)
-        just_offered = bool(state.rows) and state.rows[-1].get("ruling") == FINAL
-        if says_plain and not says_final:
+        just_offered = last_row.get("ruling") == FINAL
+        elsewhere = (
+            asked_deal is not None
+            and ((says_plain and not same(asked_deal, plain)) or (says_final and same(asked_deal, plain)))
+        )
+        if asked_deal is not None and not elsewhere:
+            # The character asked for one of the two, and the yes answers it.
+            answers_deal = not explicit
+            if same(asked_deal, plain):
+                kind, why, figure = ACCEPT, WHY_ACCEPTED_PLAIN, plain
+            else:
+                kind, why, figure, with_terms = ACCEPT, WHY_ACCEPTED_WORDS, position, True
+        elif explicit and says_plain and not says_final:
             kind, why, figure = ACCEPT, WHY_ACCEPTED_PLAIN, plain
-        elif (says_final and not says_plain) or terms_now or just_offered:
+        elif explicit and not terms_refused and (
+            (says_final and not says_plain) or terms_now or just_offered
+        ):
             kind, why, figure, with_terms = ACCEPT, WHY_ACCEPTED_WORDS, position, True
         else:
             kind, why = HOLD_FINAL, WHY_WHICH
     elif in_words:
         kind, why, figure = ACCEPT, WHY_ACCEPTED_WORDS, position
         with_terms = state.final_offered and conditional
+        answers_deal = asked_deal is not None and not explicit
+    elif (
+        offer is not None and plain is not None and terms_refused and same(offer.value, position)
+    ):
+        # The last offer's figure, wanted without what it comes with: that
+        # is not an offer the character has made.
+        kind, why = HOLD_FINAL, WHY_NO_TERMS
+    elif offer is not None and (takes_plain or takes) and (
+        not offer.firm
+        or (offer.qualified and plain is not None and same(offer.value, position) and not terms_now)
+    ):
+        # The character's own figure, named in words that do not plainly
+        # take it, or with something said of it that its terms may not
+        # be ("I'll take 1,540 for twelve months", of a figure that
+        # comes with eighteen). No deal is closed on that either: the
+        # character asks, and the question says the terms.
+        asks_deal = offer.value
+        with_terms = conditional and state.final_offered and same(offer.value, position)
+        asks_deal_after = "named" if not offer.firm or not with_terms else "terms"
+        attached = offer.attached
+        kind, why, offer = (HOLD_FINAL if state.final_offered else HOLD), WHY_ASK_DEAL, None
     elif offer is not None and plain is not None and same(offer.value, plain):
         # The deal as it stood before the terms were offered is still there.
         kind, why, figure = ACCEPT, WHY_ACCEPTED_PLAIN, plain
@@ -1537,6 +2321,26 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
             # A real offer, and nothing left that an offer alone can earn.
             why = WHY_NO_ROOM
 
+    if picked is not None and kind != ACCEPT and why != WHY_NO_TERMS:
+        # One of the two standing offers, taken by name. Said in so many
+        # words, or in answer to the character's own question (which of
+        # the two, or whether that one is a deal), it is the deal. Only
+        # named, it is something to ask about: "The 18-month one." So is
+        # the other offer named in answer to a question about this one.
+        to_final = same(picked, position)
+        asked_this = asked_deal is not None and same(asked_deal, picked)
+        answering = asked_this or last_row.get("why") == WHY_WHICH
+        offer, earned_by, offer_is_new = None, None, False
+        if picked_how == "taken" or answering:
+            kind, figure, with_terms = ACCEPT, picked, to_final
+            why = WHY_ACCEPTED_WORDS if to_final else WHY_ACCEPTED_PLAIN
+            asks_deal, asks_deal_after = None, ""
+            in_words = True
+            answers_deal = picked_how != "taken" and asked_this
+        else:
+            kind, why = HOLD_FINAL, WHY_ASK_DEAL
+            asks_deal, with_terms, asks_deal_after = picked, to_final, "picked"
+
     meets: Optional[float] = None
     if (
         (kind == COUNTER or (kind == FINAL and not conditional))
@@ -1558,6 +2362,17 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
         and not (neg.lowball is not None and neg.better_for_player(named, neg.lowball))
     ):
         why, asks = WHY_NAMED, named
+    if unsure_yes and plain is None and kind in (HOLD, HOLD_FINAL) and why == WHY_NOTHING:
+        why, asks_deal, asks_deal_after = WHY_ASK_DEAL, position, "yes"
+        with_terms = state.final_offered and conditional
+    elif why == WHY_MET and kind == HOLD and asks is None and asks_deal is None:
+        # The character stands at the player's own figure. All that is left
+        # is the yes, so the reply asks for it in so many words.
+        asks_deal, asks_deal_after = position, "met"
+    deal_terms = with_terms
+    if kind != ACCEPT:
+        # Terms are part of a deal, and no deal is made in this reply.
+        with_terms = False
     allowed = _dedupe([
         figure, position, plain, *state.spoken, *facts, *state.heard, *heard_now,
         offer.value if offer is not None else None, named,
@@ -1569,15 +2384,43 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
         variant=sum(1 for row in state.rows if row.get("ruling") == kind),
         with_terms=with_terms,
     )
-    question = _question(neg, asks) if asks is not None else ""
-    if question:
+    # A figure of the player's own that this reply does not take. Words that
+    # only agree ("That works for me") would take it, and the reply may not
+    # use them. (Nor to "can you come down?", when it does not come down.)
+    stands_at = figure if figure is not None else position
+    theirs_now = [*heard_now, *([offer.value] if offer is not None else []), *([named] if named is not None else [])]
+    puts = kind != ACCEPT and meets is None and (
+        any(
+            neg.better_for_player(value, stands_at) and not (plain is not None and same(value, plain))
+            for value in theirs_now
+        )
+        or (kind in (HOLD, HOLD_FINAL, LOWBALL) and (
+            asks_for_better(player_text)
+            or (
+                state.last_offer is not None and neg.better_for_player(state.last_offer, stands_at)
+                and presses_offer(player_text)
+            )
+        ))
+    )
+    attached = attached and (asks is not None or asks_deal is not None)
+    question = _question(neg, asks, attached=attached) if asks is not None else ""
+    if asks_deal is not None:
+        # Where the character stands is in the question itself.
+        fallback = question = _deal_question(neg, asks_deal, with_terms=deal_terms, attached=attached)
+        if asks_deal_after == "met":
+            fallback = f"{_fmt(neg, asks_deal)} is the figure you asked for. {question}"
+    elif question:
         fallback = f"{fallback} {question}"
-    two_offers = plain is not None and kind in (HOLD, HOLD_FINAL)
+    # A lowball changes nothing about them: both are said again, each with
+    # what it comes with, and never the last offer's figure alone.
+    two_offers = plain is not None and kind in (HOLD, HOLD_FINAL, LOWBALL)
     if two_offers and plain is not None:
         fallback = _choice_line(
             neg, price=position, plain=plain, ask=why == WHY_WHICH,
             variant=sum(1 for row in state.rows if row.get("ruling") == kind),
         )
+        if asks_deal is not None:
+            fallback = f"{fallback} {question}"
     # Whether anything is left to give once this reply is said: a step of the
     # ladder, or the last offer. Not asked of a step that stops at the
     # player's own figure, where the ruling itself says "no further", or of
@@ -1597,6 +2440,9 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
         allowed=allowed, best_offer=state.best_offer,
         plain=plain, final_offered=state.final_offered, with_terms=with_terms, meets=meets,
         more=more, named=named, named_text=named_text, asks=asks,
+        asks_deal=asks_deal, question=question, asks_deal_after=asks_deal_after, attached=attached,
+        # "8% over my rent" names a figure as well.
+        heard=_dedupe([*heard_now, offer.value if offer is not None else None, named]),
         # The facts the character may say, by name, apart from its own
         # opening figure: what its figure may turn out to be equal to.
         facts=[
@@ -1629,8 +2475,13 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
         meets=meets is not None,
         named=named,
         named_text=named_text,
+        named_total=named_total,
+        attached=attached,
         asks=asks,
         question=question,
+        asks_deal=asks_deal,
+        asks_deal_after=asks_deal_after,
+        answers_deal=answers_deal,
         moves=found,
         offer_is_new=offer_is_new,
         earned_by=earned_by,
@@ -1638,6 +2489,12 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
         lines=lines,
         fallback=fallback,
         forbid_accept=kind != ACCEPT,
+        put_to_it=puts,
+        put_as_question=puts and asks_question(player_text),
+        their_figure=(
+            offer.value if offer is not None else named if named is not None else state.last_offer
+        ),
+        own_figures=_dedupe([neg.opening, *state.spoken, position, figure]),
         ends=ends,
         more_to_give=more,
     )
@@ -1653,12 +2510,17 @@ P_DIFFERENCE = "false_difference"  # states a distance that is not one
 P_SPLIT = "split"                  # proposes to split the difference
 P_COMPARISON = "false_comparison"  # says a lower figure is higher, or the reverse
 P_DEAL = "ungranted_deal"          # closes a deal the ruling does not grant
-P_MISSING = "figure_missing"       # never states the figure the ruling calls for
+P_MISSING = "figure_missing"       # never states the figure, or asks the question, the ruling calls for
 P_CLOSING = "says_closing"         # says what the scenario's own last line is about to say
 P_LIMIT = "false_limit"            # says it can go no further, with more still to give
 P_RANGE = "false_range"            # puts a figure inside a range it is outside, or past the wrong end
 P_ATTRIBUTED = "wrong_attribution"  # says the player put forward a figure the player never said
 P_FACT = "wrong_fact"              # calls a fact by its name and gives it a figure that is not its own
+P_REFUSED = "refuses_ruling"       # turns down the figure the ruling has the character offer or accept
+P_TERMS = "wrong_terms"            # says a last offer without its terms, or its terms of another figure
+P_BILL = "wrong_bill"              # says of the customer's bill what is not so
+P_SIDE = "wrong_side"              # speaks as the one who is paid of what it pays, or the reverse
+P_STAYS = "says_nothing_moved"     # speaks of the figure it has just moved to as where it already stood
 
 
 @dataclass(frozen=True)
@@ -1667,6 +2529,8 @@ class Problem:
 
     code: str
     text: str
+    #: It is the sentence before the last one that is wrong, and it took this one to tell.
+    earlier: bool = False
 
 
 def _percent_gaps(values: Sequence[float], others: Sequence[float]) -> List[float]:
@@ -1678,6 +2542,21 @@ def _percent_gaps(values: Sequence[float], others: Sequence[float]) -> List[floa
                 out.append(100.0 * abs(a - b) / a)
                 out.append(100.0 * abs(a - b) / b)
     return out
+
+
+def _gaps_from(
+    neg: Negotiation, ruling: Ruling, measured: Tuple[str, bool], stands: Sequence[float]
+) -> Optional[List[float]]:
+    """The true distances from what a line measures from (``measured_from``), or None where it does not say."""
+    base, of_listener = measured
+    if base in ("low", "high") and neg.span is not None:
+        start = neg.span[0] if base == "low" else neg.span[1]
+    elif base == "first":
+        start = neg.opening
+    else:
+        return None
+    theirs = (ruling.their_figure,) if ruling.their_figure is not None else ()
+    return [abs(start - value) for value in (theirs if of_listener else (*stands, *theirs))]
 
 
 def _names(guard: NumberGuard, amount: Amount, target: float) -> bool:
@@ -1700,8 +2579,14 @@ def _figure_problem(
     previous_mention = False
     # Said of the listener ("you came down to $2,100"), a figure is referred
     # to and not put forward. Whether it is the listener's is checked after.
+    # Nor is one given as what others go for.
     of_listener = {(a.start, a.end) for a, _ in said_of_listener(text, guard)}
+    of_others = {(a.start, a.end) for a in market_said(text, guard)} if negotiating else set()
+    # "We're $2,300 apart" says how far, where a fee could be that much too.
+    how_far = {(a.start, a.end) for a in between_us(text, guard)} if negotiating else set()
     for amount in npc_figures(text, guard):
+        if (amount.start, amount.end) in how_far:
+            continue
         unit = "percent" if amount.kind == "percent" else guard.unit
         shown = format_amount(amount.value, unit)
         if amount.percent is not None:
@@ -1743,6 +2628,7 @@ def _figure_problem(
             mention = (
                 npc_mentions(text, amount, joins_mention=joins)
                 or (amount.start, amount.end) in of_listener
+                or (amount.start, amount.end) in of_others
                 or (any(is_figure(value) for value in record) and on_record(text, amount))
             )
         previous, previous_mention = amount, mention
@@ -1770,6 +2656,19 @@ def _asks_about(text: str, guard: NumberGuard, value: float) -> bool:
     return False
 
 
+def _settled(order: Order, ruling: Ruling) -> List[str]:
+    """What is on the bill and nothing in the player's line is about."""
+    about = {
+        *(item for item, _ in (*ruling.ordered, *ruling.unclear, *ruling.placing)), *ruling.kept, *ruling.mentioned,
+    }
+    if ruling.choosing is not None:
+        about.add(ruling.choosing[0])
+    for family in families(order):
+        if family.id in about:
+            about.update(family.members)
+    return [item for item, _ in ruling.on_bill or () if item not in about]
+
+
 def find_problem(
     logic: ScenarioLogic, ruling: Ruling, text: str, *, complete: bool = False
 ) -> Optional[Problem]:
@@ -1795,6 +2694,28 @@ def find_problem(
             P_CLOSING,
             "the reply says what your closing words, which follow it, already say",
         )
+    if logic.order is not None and ruling.on_bill is not None:
+        # "¡Marchando un café!" is no claim while the reply goes on to ask which.
+        unclear = {item for item, _ in ruling.unclear}
+        opened = [item for item, why in ruling.unclear if why not in (WHICH, WHICH_OFF)]
+        opened += [family.id for family in families(logic.order) if not unclear.isdisjoint(family.members)]
+        leaving = [item for item, why in ruling.unclear if why == WHICH_OFF]
+        wrong = misstated(
+            logic.order, text, dict(ruling.on_bill), [item for item, _ in ruling.cancelled], opened, leaving,
+            ordered=dict(ruling.ordered),
+        )
+        if wrong is not None:
+            return Problem(P_BILL, wrong.text, wrong.earlier)
+        choice = [item for item, why in ruling.unclear if why == WHICH]
+        twice = wrong_choice(logic.order, text, choice)
+        if twice is not None:
+            labels = " or ".join(item.label for item in logic.order.items if item.id in choice)
+            return Problem(P_BILL, f"the reply asks which {twice} the customer wants, and what their line leaves open is: {labels}")
+        again = offered_again(logic.order, text, _settled(logic.order, ruling), leaving)
+        if again is not None:
+            return Problem(
+                P_BILL, f"the reply offers {again} as if it were not ordered, and it is on the customer's bill already"
+            )
     guard = logic.guard
     if guard is None:
         return None
@@ -1815,6 +2736,23 @@ def find_problem(
     problem = _figure_problem(guard, ruling, text, negotiating, own, record)
     if problem is not None:
         return problem
+    if logic.order is not None and ruling.on_bill is not None:
+        # Each price is the menu's, and may still be said of the wrong thing.
+        wrong = mispriced(
+            logic.order, text, guard, dict(ruling.on_bill), giving=ruling.bill is not None, facts=_sayable_facts(logic),
+            talk=ruling.talk, heard=ruling.said,
+        )
+        if wrong is not None:
+            return Problem(P_BILL, wrong.text)
+    if negotiating and neg is not None and (neg.pays or neg.paid):
+        said = wrong_side(text, guard, pays=neg.pays)
+        if said is not None:
+            payer, payee = ("you pay", neg.player_party) if neg.pays else (f"{neg.player_party} pays", "you")
+            return Problem(
+                P_SIDE,
+                f'the reply says "{said}", which is for the other side to say: {payer} the {neg.label}, '
+                f"and it is paid to {payee}",
+            )
     # "Our current rent of $1,575", where the current rent is $1,450 and
     # $1,575 is what is proposed: a figure on the table, under the wrong name.
     for name, amount, value in facts_named(
@@ -1844,6 +2782,12 @@ def find_problem(
             P_MISSING,
             f"the reply does not state {format_amount(ruling.bill, guard.unit)}, the total of the bill",
         )
+    owed = _owed_questions(logic, ruling, text) if complete else []
+    if owed:
+        return Problem(
+            P_MISSING,
+            f'the reply does not ask about what the customer\'s line leaves open: "{owed[0]}"',
+        )
 
     # A comparison the numbers contradict: the mistake the engine exists to
     # prevent. Once a deal is being made the character's own figure is the
@@ -1852,7 +2796,8 @@ def find_problem(
         refs = [own] if ruling.kind == ACCEPT else list(_dedupe([ruling.position_before, ruling.figure]))
         claim = false_comparison(
             text, guard, own=refs, opening=neg.opening,
-            offer=ruling.offer.value if ruling.offer is not None else None,
+            # What the player put forward this turn, or the figure the line only named.
+            offer=ruling.offer.value if ruling.offer is not None else ruling.named,
         )
     else:
         claim = false_comparison(text, guard, own=(), opening=None, offer=None)
@@ -1887,6 +2832,15 @@ def find_problem(
                 f"it is {stands(figure, neg.span)} it",
             )
 
+        for amount in market_said(text, guard):
+            low, high = neg.span
+            if not low - 0.005 <= amount.value <= high + 0.005:
+                return Problem(
+                    P_RANGE,
+                    f"the reply says others go for {format_amount(amount.value, guard.unit)}; the range is "
+                    f"{_plain(neg, low)} to {_plain(neg, high)}, and that is {place_in_range(amount.value, neg.span)} it",
+                )
+
     if negotiating and own is not None and ruling.position_before is not None:
         # A change to the figure is a figure too: "I'll knock another 500 off"
         # puts a price on the table as surely as naming it. The character may
@@ -1895,12 +2849,22 @@ def find_problem(
         position = ruling.position_before
         step = abs(own - position)
         gaps = [abs(a - b) for a in (position, own) for b in ruling.allowed]
+        # The distances between figures the character has stood at.
+        stood = ruling.own_figures or (position, own)
+        moved = [abs(a - b) for a in stood for b in stood if not same(a, b)]
         unit = "usd" if guard.unit.startswith("usd") else guard.unit
         for amount in relative_figures(text, guard):
             shown = format_amount(amount.value, unit)
             doing = npc_change(text, amount)
             if doing == REFUSES:
                 continue  # "I can't knock a thousand off" moves nothing
+            if doing == MOVED:
+                # "I've already come down $900 from the sticker": true or not.
+                if any(same(amount.value, gap) for gap in moved):
+                    continue
+                return Problem(
+                    P_CHANGE, f"the reply says the {neg.label} has already changed by {shown}; it has not"
+                )
             if doing == MOVES:
                 if step > 0 and same(amount.value, step):
                     continue
@@ -1911,7 +2875,8 @@ def find_problem(
                 # A count, and no sum: "three more is fair", of three pages,
                 # and "20 more horsepower". Too little to be a step here.
                 continue
-            if not any(gap > 0 and same(amount.value, gap) for gap in gaps):
+            measured = _gaps_from(neg, ruling, measured_from(text, amount), (position, own))
+            if not any(gap > 0 and same(amount.value, gap) for gap in (gaps if measured is None else measured)):
                 return Problem(
                     P_DIFFERENCE,
                     f"the reply states a difference of {shown} that is not the distance "
@@ -1928,12 +2893,28 @@ def find_problem(
                 return Problem(
                     P_CHANGE, f"the reply changes the figure by {shown}, a move the ruling does not make"
                 )
+            if doing == MOVED:
+                if any(abs(amount.value - gap) <= 1.0 for gap in _percent_gaps(stood, stood)):
+                    continue
+                return Problem(
+                    P_CHANGE, f"the reply says the {neg.label} has already changed by {shown}; it has not"
+                )
             if not any(abs(amount.value - gap) <= 1.0 for gap in _percent_gaps((position, own), ruling.allowed)):
                 return Problem(
                     P_DIFFERENCE,
                     f"the reply states a difference of {shown} that is not the distance "
                     "between any two figures on the table",
                 )
+        # "We're only $500 apart", of two figures $1,500 apart.
+        if neg is not None:
+            theirs_at = ruling.their_figure
+            apart = [abs(a - theirs_at) for a in (position, own)] if theirs_at is not None else []
+            for amount in between_us(text, guard):
+                if not any(same(amount.value, gap) for gap in apart):
+                    return Problem(
+                        P_DIFFERENCE,
+                        f"the reply says you and {neg.player_party} are {format_amount(amount.value, unit)} apart; you are not",
+                    )
         if npc_splits(text):
             return Problem(
                 P_SPLIT, "the reply proposes to split the difference: a figure nobody has named"
@@ -1947,15 +2928,54 @@ def find_problem(
             "the reply says how far you can or cannot go, which the ruling tells you to say "
             "nothing about",
         )
-    if negotiating and ruling.forbid_accept and own is not None and npc_accepts(text):
-        # "Fifteen even and you've got a deal" proposes; "You've got a deal",
-        # with the character's own figure nowhere in the reply, accepts.
-        if not figure_said(text, guard, own):
-            return Problem(P_DEAL, "the reply agrees to a deal the ruling does not grant")
+    if negotiating and ruling.forbid_accept and own is not None:
+        # "Fifteen even and you've got a deal" proposes: the deal is said of the
+        # character's own figure, in the same breath. "You've got a deal", in a
+        # sentence that does not say that figure, takes whatever the player
+        # last said, wherever else in the reply the figure turns up.
+        mine = (own, *ruling.also_own)
+        for sentence in accepting_sentences(text):
+            if not any(figure_said(sentence, guard, value) for value in mine):
+                return Problem(P_DEAL, "the reply agrees to a deal the ruling does not grant")
+        for agreed in agreements(text, complete=complete):
+            # "That works for me", after the character's own figure, is said of that.
+            of_its_own = any(
+                figure_said(agreed.sentence, guard, value)
+                or (not agreed.closes and figure_said(agreed.before, guard, value))
+                for value in mine
+            )
+            if (agreed.closes or ruling.put_to_it) and not of_its_own:
+                return Problem(P_DEAL, "the reply agrees to a deal the ruling does not grant")
+        if ruling.put_to_it and (
+            (complete and only_a_yes(text)) or (ruling.put_as_question and opens_with_yes(text))
+        ):
+            return Problem(P_DEAL, "the reply says yes to a figure the ruling does not take")
+    if negotiating and ruling.kind == ACCEPT and still_offers(text):
+        return Problem(
+            P_REFUSED,
+            "the reply holds your offer out, or the deal, as if it were still open; it has just been "
+            "taken, and the ruling has you confirm the deal",
+        )
+    if negotiating and ruling.kind == ACCEPT and says_no_deal(text):
+        return Problem(
+            P_REFUSED, "the reply speaks as if there were no deal; the player has just agreed to one",
+        )
+    if negotiating:
+        mismatch = _terms_problem(logic, ruling, text, complete=complete)
+        if mismatch is not None:
+            return mismatch
     if complete and ruling.asks is not None and not _asks_about(text, guard, ruling.asks):
         return Problem(
             P_MISSING,
             f"the reply does not ask whether {format_amount(ruling.asks, guard.unit)} is their offer",
+        )
+    if (
+        complete and ruling.asks_deal is not None and neg is not None
+        and not asks_for_deal(text, guard, ruling.asks_deal, nothing=neg.nothing_yet(ruling.asks_deal))
+    ):
+        return Problem(
+            P_MISSING,
+            "the reply does not end by asking whether that is a deal, as the ruling tells you to",
         )
     if complete and ruling.speaks_figure and ruling.figure is not None:
         if not figure_said(text, guard, ruling.figure):
@@ -1964,6 +2984,169 @@ def find_problem(
                 f"the reply does not state {format_amount(ruling.figure, guard.unit)}, "
                 "the figure the ruling calls for",
             )
+    if (
+        negotiating and neg is not None and ruling.figure is not None
+        and ruling.kind in (COUNTER, FINAL, ACCEPT) and not neg.nothing_yet(ruling.figure)
+    ):
+        # Saying the ruling's figure is not making the ruling's move. "I can't
+        # go to $15,000" says it and refuses it; "$15,200 is too low. $15,500
+        # is my price" turns down a deal the ledger is about to record. Read
+        # of every sentence as it comes: once a refusal is on screen the
+        # ledger has the character offering what the player saw it refuse.
+        shown = format_amount(ruling.figure, guard.unit)
+        doing = "accept" if ruling.kind == ACCEPT else "offer"
+        said = figure_said(text, guard, ruling.figure)
+        if (
+            said
+            and not figure_put_forward(text, guard, ruling.figure, pays=_side(neg))
+            and not (ruling.kind == ACCEPT and npc_accepts(text))
+        ):
+            return Problem(
+                P_REFUSED, f"the reply turns down {shown}, the figure the ruling has you {doing}"
+            )
+        before = ruling.position_before
+        if (
+            ruling.kind != ACCEPT and before is not None and not same(before, ruling.figure)
+            and not neg.nothing_yet(before) and stays_at(text, guard, ruling.figure, rising=neg.pays)
+        ):
+            return Problem(
+                P_STAYS,
+                f"the reply speaks of {shown} as where you already stood; you stood at "
+                f"{format_amount(before, guard.unit)}, and the ruling has you move to {shown} now",
+            )
+        if (
+            (said or complete) and before is not None
+            and not same(before, ruling.figure) and not neg.nothing_yet(before)
+        ):
+            last = ends_on(text, guard, ruling.figure, before)
+            if last is not None and same(last, before):
+                return Problem(
+                    P_OFFER,
+                    f"the reply ends on {format_amount(before, guard.unit)}, where you stood before; "
+                    f"the ruling has you {doing} {shown}",
+                )
+    if (
+        complete and negotiating and ruling.kind == ACCEPT
+        and not settles(text) and text.strip() != straighten(ruling.fallback).strip()
+    ):
+        # The scenario's own line for a deal closes it in whatever words it has.
+        return Problem(
+            P_REFUSED,
+            "the reply never says the deal is done; the player has just agreed, and the ruling has you confirm it",
+        )
+    return None
+
+
+def _side(neg: Negotiation) -> Optional[bool]:
+    """Whether the character pays the figure (True) or is paid it (False); None where the scenario does not say."""
+    return True if neg.pays else False if neg.paid else None
+
+
+def _terms_at_stake(logic: ScenarioLogic, ruling: Ruling) -> Tuple[Optional[float], Optional[float], bool]:
+    """Which figures a last offer's terms are held to in this reply.
+
+    The figure the terms come with, the figure that stands without them,
+    and whether the reply has to say the terms whatever else it says: it
+    makes the offer, or closes a deal that carries them. (None, None,
+    False) where the terms are not in play: no such offer, or it has not
+    been made yet.
+    """
+    if ruling.kind == FINAL and ruling.figure is not None:
+        return ruling.figure, ruling.position_before, True
+    if ruling.kind == ACCEPT and ruling.figure is not None:
+        return (ruling.figure, None, True) if ruling.with_terms else (None, ruling.figure, False)
+    if ruling.also_own and ruling.position_before is not None:
+        return ruling.position_before, ruling.also_own[0], False
+    return None, None, False
+
+
+def _terms_said(text: str, words: Sequence[str], note: str) -> bool:
+    """Whether the character's ``text`` says what a last offer comes with.
+
+    Terms that have a number in them ("on an 18-month lease") are said by
+    the number: "an 18-month lease", "for eighteen months", "$1,540 on
+    eighteen". "A longer lease" does not say how long, and the player
+    would be taking a deal they were told half of. Terms with no number
+    are said by any of the scenario's words for them. Never after a
+    "not": "but not on an 18-month lease" takes them away.
+    """
+    counted = counted_in(note)
+    if counted:
+        return any(count_said(text, numbers, counts) for numbers, counts in counted)
+    return phrase_hit(text, words, unless_negated=True)
+
+
+def _owes_terms(logic: ScenarioLogic, ruling: Ruling, text: str) -> bool:
+    """Whether ``text``, as the whole reply, says a last offer's figure and never its terms."""
+    words = _held_terms(logic)
+    guard = logic.guard
+    if not words or guard is None:
+        return False
+    with_terms, _, always = _terms_at_stake(logic, ruling)
+    note = logic.negotiation.final.note if logic.negotiation and logic.negotiation.final else ""
+    if with_terms is None or _terms_said(text, words, note):
+        return False
+    # Holding at two offers, the terms are owed once the figure is put
+    # forward again: "my offer stands at $1,540" is half of it.
+    return always or figure_offered(text, guard, with_terms)
+
+
+def _terms_problem(
+    logic: ScenarioLogic, ruling: Ruling, text: str, *, complete: bool
+) -> Optional[Problem]:
+    """A last offer that comes with terms, said without them or on others.
+
+    The figure that only the terms buy ("$1,540 a month, on an 18-month
+    lease") is held to them wherever the character says it. Said with the
+    words for the other deal ("$1,540 on twelve months works"), or the
+    terms said of the figure that stands without them ("on the 18-month
+    lease it is $1,552"), the sentence is refused as it is written. A
+    reply that makes the offer, repeats it or closes on it and never says
+    the terms is refused once it is whole: the player would take a deal
+    they were told half of.
+    """
+    neg, guard = logic.negotiation, logic.guard
+    words = _held_terms(logic)
+    if neg is None or guard is None or neg.final is None or not words:
+        return None
+    with_terms, plain, _ = _terms_at_stake(logic, ruling)
+    if with_terms is None and plain is None:
+        return None
+    note = neg.final.note
+    others = _plain_words(neg)
+    for sentence in split_sentences(text):
+        if asks_question(sentence):
+            continue
+        if plain is not None and not (with_terms is not None and figure_said(sentence, guard, with_terms)):
+            taken_plain = ruling.kind == ACCEPT and ruling.why == WHY_ACCEPTED_PLAIN
+            if phrase_with_figure(sentence, words, guard, plain) or (
+                taken_plain and phrase_hit(sentence, words, unless_negated=True)
+            ):
+                return Problem(
+                    P_TERMS,
+                    f"the reply puts {format_amount(plain, guard.unit)} {note}: those terms "
+                    "are not part of that figure",
+                )
+        if (
+            with_terms is not None and others
+            and phrase_with_figure(sentence, others, guard, with_terms)
+            and not _terms_said(sentence, words, note)
+            and not says_no(sentence)
+        ):
+            return Problem(
+                P_TERMS,
+                f"the reply offers {format_amount(with_terms, guard.unit)} on other terms than "
+                f"it comes with ({note})",
+            )
+    if complete and with_terms is not None and _owes_terms(logic, ruling, text):
+        shown = format_amount(with_terms, guard.unit)
+        if figure_said(text, guard, with_terms):
+            return Problem(
+                P_TERMS, f"the reply says {shown} and never what it comes with ({note}): say the terms"
+            )
+        return Problem(
+            P_TERMS, f"the reply never says {shown}, nor what it comes with ({note}): say both"
+        )
     return None
 
 
@@ -1983,6 +3166,44 @@ _WRONG_WAY_HOLDING = frozenset({P_OFFER, P_CHANGE, P_SPLIT, P_DEAL, P_COMPARISON
 _WRONG_WAY_MOVING = frozenset({P_DEAL, P_COMPARISON, P_WITHHELD})
 
 
+def _go_on(line: str) -> str:
+    """The scenario's ``line`` after a reply's first words: no "¡Muy bien!" follows "¡Perfecto!"."""
+    first, *rest = split_sentences(line)
+    return "".join(rest).strip() if rest and only_opens(first) else line
+
+
+def asks_next(ruling: Ruling) -> str:
+    """The stage's own question, for a reply that would ask one the player has just answered.
+
+    "" where the turn has something else to say (a bill, what an order leaves
+    open, an ending), or where the stage's line asks nothing.
+    """
+    if ruling.kind != NONE or ruling.stage is None or ruling.closes or ruling.ends is not None or ruling.pending:
+        return ""
+    if ruling.bill is not None or ruling.questions or not asks_question(ruling.fallback):
+        return ""
+    return _go_on(ruling.fallback)
+
+
+def goes_on_with(ruling: Ruling) -> Optional[str]:
+    """What a staged reply says in place of a sentence the player has just heard, or None.
+
+    The stage's own question (``asks_next``); on the conversation's last
+    turn, the scenario's last line. "" where that line follows the reply
+    anyway. None where the turn has nothing to put in the sentence's place,
+    so that it stays.
+    """
+    if ruling.kind != NONE or ruling.bill is not None or ruling.questions:
+        return None
+    if ruling.closes:
+        return "" if ruling.pending else ruling.fallback or None
+    return asks_next(ruling) or None
+
+
+#: The most sentences of a reply that are kept when it is cut down. Only a model that goes round in circles writes more.
+MOST_SENTENCES = 40
+
+
 def keep_obedient(logic: ScenarioLogic, ruling: Ruling, text: str) -> str:
     """The sentences of ``text``, from its start, that are worth keeping.
 
@@ -1993,17 +3214,34 @@ def keep_obedient(logic: ScenarioLogic, ruling: Ruling, text: str) -> str:
     a yes when the ruling only moves a step, or a refusal to move when the
     ruling moves.
     """
-    kept = ""
+    parts: List[str] = []
     problem: Optional[Problem] = None
-    for sentence in split_sentences(text):
-        problem = find_problem(logic, ruling, kept + sentence)
+    for sentence in split_sentences(text)[:MOST_SENTENCES]:
+        problem = find_problem(logic, ruling, "".join(parts) + sentence)
         if problem is not None:
+            if problem.earlier:
+                parts = parts[:-1]  # "¡Una napolitana! ¿Algo más?"
             break
-        kept += sentence
+        parts.append(sentence)
+    kept = "".join(parts)
     moving = ruling.kind in (COUNTER, FINAL)
+    if problem is None and ruling.kind == ACCEPT and ruling.figure is not None and logic.guard is not None:
+        # The whole reply obeys, and closes at another figure: "Sold! $15,500
+        # it is." when the deal is at $15,200. The ruling's line after it
+        # would name a second price for the same deal.
+        said = straighten(kept)
+        before = ruling.position_before
+        if (
+            before is not None and not same(before, ruling.figure)
+            and not figure_said(said, logic.guard, ruling.figure)
+            and figure_said(said, logic.guard, before)
+        ):
+            return ""
     if problem is not None:
         if problem.code in (_WRONG_WAY_MOVING if moving else _WRONG_WAY_HOLDING):
             return ""
+        if moving and problem.code == P_REFUSED and (stands_firm(kept) or says_no(kept)):
+            return ""  # "That's more than I can do", before the figure it then refuses
     elif moving and ruling.figure is not None and logic.guard is not None:
         # The whole reply obeys, and never makes the move: it restates the
         # old figure or digs in. The ruling's line after it would contradict it.
@@ -2014,6 +3252,8 @@ def keep_obedient(logic: ScenarioLogic, ruling: Ruling, text: str) -> str:
             )
             if restated or stands_firm(kept):
                 return ""
+    if problem is not None and ruling.kind == NONE and ruling.fallback and not ruling.pending and only_opens(kept):
+        return ""  # "¡Perfecto!" and nothing after it answers nobody
     return kept.rstrip()
 
 
@@ -2021,12 +3261,12 @@ def closing_words(logic: ScenarioLogic, ruling: Ruling, kept: str, *, cut: bool 
     """What the engine adds after ``kept``, the part of a reply that obeyed.
 
     The ruling's own line when nothing is left of the reply; when the reply
-    was to state a figure and what is left does not; and, for a reply that
-    was ``cut`` short while the character was holding, when what is left
-    does not say where it stands. A staged reply cut short in a stage that
-    holds something back gets the stage's line: what was cut was most likely
-    the grant, and the line says what the character does instead. "" when
-    ``kept`` does the ruling's work.
+    was to state a figure, or to ask what an order leaves open, and what is
+    left does not; and, for a reply that was ``cut`` short while the
+    character was holding, when what is left does not say where it stands. A
+    staged reply cut short in a stage that holds something back gets the
+    stage's line: what was cut was most likely the grant, and the line says
+    what the character does instead. "" when ``kept`` does the ruling's work.
     """
     if not ruling.fallback:
         return ""
@@ -2035,19 +3275,51 @@ def closing_words(logic: ScenarioLogic, ruling: Ruling, kept: str, *, cut: bool 
         return ruling.fallback
     guard = logic.guard
     if ruling.kind == NONE:
-        if ruling.bill is not None and guard is not None:
+        owed = _owed_questions(logic, ruling, kept)
+        if ruling.bill is not None and guard is not None and not figure_said(kept, guard, ruling.bill):
             # The reply owes the total: the scenario's own line gives it.
-            return "" if figure_said(kept, guard, ruling.bill) else ruling.fallback
+            owed.insert(0, ruling.bill_line or ruling.fallback)
+        if owed or ruling.bill is not None:
+            return " ".join(owed)
+        if cut and not ruling.pending and only_opens(kept):
+            return _go_on(ruling.fallback)
+        if cut and ruling.on_bill is not None and not asks_question(kept):
+            # At a counter the reply goes on as the scenario does: "¿Algo más?"
+            return asks_next(ruling)
         return ruling.fallback if cut and ruling.withheld else ""
     if guard is None:
         return ""
+    neg = logic.negotiation
+    if neg is not None and _owes_terms(logic, ruling, kept):
+        # The figure is said, and what it comes with is not. The offer
+        # just made is finished with both offers side by side; any other
+        # reply with the ruling's own line, which says the terms.
+        if (
+            ruling.kind == FINAL and ruling.figure is not None and ruling.position_before is not None
+            and figure_said(kept, guard, ruling.figure)
+        ):
+            return _choice_line(neg, price=ruling.figure, plain=ruling.position_before)
+        return ruling.fallback
     if ruling.speaks_figure and ruling.figure is not None:
-        return "" if figure_said(kept, guard, ruling.figure) else ruling.fallback
+        if not figure_said(kept, guard, ruling.figure):
+            return ruling.fallback
+        # The deal is named, and nothing says it is done: the ruling's line
+        # says so, without naming the figure a second time.
+        return _after_figure(ruling.fallback, guard) if ruling.kind == ACCEPT and not settles(kept) else ""
+    if ruling.kind == ACCEPT and not settles(kept):
+        # A deal at nothing (the extra work folded in for free): there is no
+        # figure to say, and the reply still owes the word that it is done.
+        return ruling.fallback
     if ruling.asks is not None and not _asks_about(kept, guard, ruling.asks):
         # The reply owes the question. With where the character stands
         # already said, the question alone; otherwise the whole line.
         stands = ruling.position_before is not None and figure_said(kept, guard, ruling.position_before)
         return ruling.question if stands or not cut else ruling.fallback
+    if ruling.asks_deal is not None and neg is not None and not asks_for_deal(
+        kept, guard, ruling.asks_deal, nothing=neg.nothing_yet(ruling.asks_deal)
+    ):
+        # The reply owes the question, and the question says the figure.
+        return ruling.question
     if not cut:
         return ""
     if ruling.position_before is not None and figure_said(kept, guard, ruling.position_before):
@@ -2055,13 +3327,92 @@ def closing_words(logic: ScenarioLogic, ruling: Ruling, kept: str, *, cut: bool 
     return ruling.fallback
 
 
+def closing_note(logic: ScenarioLogic, ruling: Ruling, state: LogicState, ending: str) -> str:
+    """How the model is told to close a conversation that ends in ``ending``, where the rules know better.
+
+    A negotiation can end as a failure on a deal (the player paid too much),
+    which is no failure of the character's: told only that it had not gone
+    the player's way, it was sorry no deal was made. "" where how it ended
+    says it all.
+    """
+    neg = logic.negotiation
+    if neg is None or ruling.kind == NONE:
+        return ""
+    if state.agreed is not None:
+        if neg.nothing_yet(state.agreed):
+            return f"The two of you have agreed, for no {neg.label} at all: close on that as done, and name no figure."
+        terms = f", {neg.final.note}" if ruling.with_terms and neg.final is not None and neg.final.note else ""
+        return (
+            f"The two of you have a deal at {_fmt(neg, state.agreed)}{terms}: close on that as done, "
+            "and name no other figure."
+        )
+    how = "Time is up, and nothing is agreed" if ending == "timeout" else "It ends here, and nothing is agreed"
+    stands = (
+        f"you have offered no {neg.label}" if state.position is None or neg.nothing_yet(state.position)
+        else f"your {neg.label} is still {_fmt(neg, state.position)}"
+    )
+    return (
+        f"{how}: {stands}. Close it politely and in character. Agree to nothing, make no new offer, and do not "
+        "speak as if they had taken yours."
+    )
+
+
+def keep_closing(logic: ScenarioLogic, ruling: Ruling, said: str, line: str) -> Tuple[str, str]:
+    """The sentences of ``line``, which the character adds to ``said`` to close, that the ruling allows.
+
+    And why the first that it does not allow is left out, or "". A closing
+    line is written with the conversation over, and nothing in it can be
+    taken up again: "Okay, deal. $13,200 it is" would leave the player with
+    a deal the ledger does not have.
+    """
+    # A reply that is out of step itself is no measure of what follows it.
+    before = straighten(said).rstrip()
+    if before and find_problem(logic, ruling, before) is not None:
+        before = ""
+    negotiating = logic.negotiation is not None and ruling.kind != NONE
+    kept, why = "", ""
+    for sentence in split_sentences(line):
+        text = f"{kept.rstrip()} {sentence.strip()}".strip()
+        problem = find_problem(logic, ruling, f"{before} {text}".strip())
+        if problem is None and negotiating and ruling.kind != ACCEPT and takes_deal_as_made(sentence):
+            problem = Problem(P_DEAL, "the closing line speaks of a deal, and none was made")
+        if problem is None:
+            kept = text
+        elif not why:
+            why = problem.text
+    return kept, why
+
+
+def _after_figure(line: str, guard: NumberGuard) -> str:
+    """The ruling's ``line`` past the sentences that open it with the figure, or all of it."""
+    sentences = split_sentences(line)
+    while len(sentences) > 1 and price_figures(sentences[0], guard):
+        sentences = sentences[1:]
+    return "".join(sentences).strip()
+
+
+def _deal_asked_of_one(text: str, guard: NumberGuard, figures: Sequence[float]) -> Optional[float]:
+    """The one of ``figures`` the reply's last sentence asks the player to take, if it is one.
+
+    The question says that figure and no other. One that says none ("Do
+    we have a deal?") is not counted from the sentence before it here:
+    with two offers standing, the last one said is not the one asked for.
+    """
+    sentences = [part for part in split_sentences(straighten(text)) if part.strip()]
+    if not sentences:
+        return None
+    asked = [value for value in figures if asks_for_deal(sentences[-1], guard, value)]
+    return asked[0] if len(asked) == 1 else None
+
+
 def repair_reply(logic: ScenarioLogic, ruling: Ruling, text: str) -> str:
     """``text`` made to obey the ruling, keeping as much of it as is worth keeping.
 
     The sentences that obey, then the ruling's own line where the reply still
-    owes a figure. The result always passes ``check_reply``: if what was
-    kept somehow does not, the ruling's line stands alone. "" only when the
-    ruling has no line of its own and nothing of the reply could be kept.
+    owes a figure or a question. The result always passes ``check_reply``: if
+    what was kept somehow does not, the ruling's line stands alone. "" only
+    when the ruling has no line of its own and nothing of the reply could be
+    kept.
     """
     kept = keep_obedient(logic, ruling, text)
     tail = closing_words(logic, ruling, kept, cut=kept != text.strip())
@@ -2105,6 +3456,7 @@ def lint_lines(logic: ScenarioLogic) -> List[str]:
             )
             if problem is not None:
                 problems.append(f"numbers.fallback[{index}] ({text!r}): {problem}")
+    problems.extend(_lint_questions(logic, facts))
     neg = logic.negotiation
     if neg is None or guard is None:
         return problems
@@ -2164,6 +3516,27 @@ def lint_lines(logic: ScenarioLogic) -> List[str]:
                 problem = f"the line does not state {_fmt(neg, price)}"
             if problem is not None:
                 problems.append(f"lines.{kind}[{index}] ({text!r}): {problem}")
+    if neg.final is not None and neg.final.terms and not phrase_hit(
+        neg.final.note, _held_terms(logic)
+    ):
+        # The note is how the scenario's own lines say the terms: listed
+        # in other words, no line of its own could pass the check.
+        problems.append(
+            f"final.terms ({', '.join(neg.final.terms)}): none of these words is in the note "
+            f"({neg.final.note!r}), which is how the offer's own lines say the terms"
+        )
+    elif neg.final is not None and _held_terms(logic):
+        # A deal on the last offer carries its terms, and the line that
+        # closes it has to say them: "{price}{note}".
+        for index in range(len(line_variants(neg, ACCEPT))):
+            text = _line(neg, ACCEPT, price=last, offer=None, variant=index, with_terms=True)
+            ruling = Ruling(
+                turn=1, kind=ACCEPT, figure=last, position_before=last, with_terms=True,
+                allowed=_dedupe([last, step, *facts]),
+            )
+            problem = check_reply(logic, ruling, text, complete=True)
+            if problem is not None:
+                problems.append(f"lines.{ACCEPT}[{index}] ({text!r}): {problem}")
     if neg.final is not None and neg.final.conditional:
         # The line that states both standing offers, with and without the question.
         for index in range(len(choice_variants(neg))):
@@ -2180,6 +3553,33 @@ def lint_lines(logic: ScenarioLogic) -> List[str]:
                     problem = "the line does not state both figures"
                 if problem is not None:
                     problems.append(f"lines.choice[{index}] ({text!r}): {problem}")
+                    break
+    return problems
+
+
+def _lint_questions(logic: ScenarioLogic, facts: Sequence[float]) -> List[str]:
+    """Why the scenario's own questions about an order would not be known for what they ask, if any would not."""
+    order = logic.order
+    if order is None:
+        return []
+    problems: List[str] = []
+    shared = [family.members for family in families(order)]
+    several = [*shared, tuple(item.id for item in order.items[:2])]
+    each = [*shared, *((item.id,) for item in order.items)]
+    reasons = {why.replace(" ", "_"): why for why in _NOT_ADDED}
+    for key, wordings in order.questions:
+        why = reasons[key]
+        about = {WHICH: several, WHICH_OFF: shared}.get(why, each)
+        for index in range(len(wordings)):
+            for items in about:
+                text = order.question(why, _called(order, items, why in (HOW_MANY, IN_PLACE)), index)
+                ruling = Ruling(
+                    turn=1, kind=NONE, allowed=_dedupe([*facts, *(item.price for item in order.items)]),
+                    unclear=tuple((item_id, why) for item_id in items), questions=((why, items, text),),
+                )
+                problem = check_reply(logic, ruling, text, complete=True)
+                if problem is not None:
+                    problems.append(f"order.lines.{key}[{index}] ({text!r}): {problem}")
                     break
     return problems
 
@@ -2211,11 +3611,9 @@ def derived_variables(logic: ScenarioLogic, state: LogicState) -> Dict[str, int]
     if state.position is None:
         return {}
     out: Dict[str, int] = {}
-    span = abs(neg.best_available - neg.opening) or 1.0
     for name, formula in neg.meters.items():
         if formula == "conceded":
-            moved = abs(state.position - neg.opening)
-            out[name] = _clamp(100.0 * min(moved, span) / span)
+            out[name] = _clamp(100.0 * _share_conceded(neg, state.position))
         elif formula == "gap_closed":
             if state.agreed is not None:
                 out[name] = 100
@@ -2227,6 +3625,28 @@ def derived_variables(logic: ScenarioLogic, state: LogicState) -> Dict[str, int]
                 gap = max(0.0, -neg.sign * (state.position - state.best_offer))
                 out[name] = min(95, _clamp(100.0 * (1.0 - gap / state.first_gap)))
     return out
+
+
+def _share_conceded(neg: Negotiation, position: float) -> float:
+    """The share of its steps the character has taken to stand at ``position``.
+
+    Counted in steps, never in money. The player sees this meter and
+    knows what the character has come down by, so a meter that read the
+    share of the *distance* covered would hand over the last figure:
+    $600 conceded at a reading of 30 is a limit of $2,000, to the dollar.
+    A step is a step whatever its size, and says nothing of the sizes to
+    come. A figure between two steps (the character met the player's
+    own offer) counts as half of the next one.
+    """
+    rungs = [*neg.ladder, *([neg.final.value] if neg.final is not None else [])]
+    if not rungs:
+        return 0.0 if same(position, neg.opening) else 1.0
+    reached = sum(1 for rung in rungs if neg.at_least_as_good_for_player(position, rung))
+    if reached >= len(rungs):
+        return 1.0
+    stood = rungs[reached - 1] if reached else neg.opening
+    part = 0.5 if neg.better_for_player(position, stood) else 0.0
+    return (reached + part) / len(rungs)
 
 
 def _record_meters(logic: ScenarioLogic, state: LogicState) -> Dict[str, int]:
@@ -2313,6 +3733,10 @@ def finish_turn(
             if not any(same(ruling.named, v) for v in new.heard):
                 new.heard.append(ruling.named)
             row["named"] = ruling.named
+            if ruling.named_total is not None:
+                row["named_total"] = ruling.named_total
+            if ruling.attached:
+                row["attached"] = True
             if ruling.asks is not None and _asks_about(npc_text, guard, ruling.asks):
                 # The question was put: a yes to it next turn is the offer.
                 row["asked_offer"] = ruling.asks
@@ -2363,6 +3787,30 @@ def finish_turn(
         if ruling.also_own:
             row["plain"] = ruling.also_own[0]
         row["said"] = bool(said_figure) if ruling.speaks_figure else None
+        if ruling.answers_deal:
+            row["answered_deal"] = True
+        if ruling.kind != ACCEPT:
+            # A question that asks for the deal at the character's figure,
+            # put because the ruling called for it or of the character's own
+            # accord: a plain yes to it next turn is the deal.
+            deal_at = ruling.asks_deal
+            if deal_at is None and ruling.asks is None and not ruling.also_own:
+                deal_at = new.position
+            if deal_at is not None and asks_for_deal(
+                npc_text, guard, deal_at, nothing=neg.nothing_yet(deal_at)
+            ):
+                row["asked_deal"] = deal_at
+            elif deal_at is None and ruling.asks is None and ruling.also_own:
+                # Two offers stand, and the character asked for one of them
+                # of its own accord. The question itself has to say which:
+                # "Do we have a deal?" after both were said asks for neither.
+                asked_of = _deal_asked_of_one(npc_text, guard, (new.position, *ruling.also_own))
+                if asked_of is not None:
+                    row["asked_deal"] = asked_of
+            if ruling.asks_deal_after:
+                row["deal_after"] = ruling.asks_deal_after
+                if ruling.attached:
+                    row["attached"] = True
         if new.agreed is not None:
             tier = _tier_for(neg, new.agreed)
             ending = tier.ending if tier is not None else "success"
@@ -2377,9 +3825,34 @@ def finish_turn(
                 new.outcome["terms"] = neg.final.note
 
     if logic.order is not None:
-        new.offered = item_offered(logic.order, npc_text)
+        for item_id, count in ruling.cancelled:
+            left = new.tab.get(item_id, 0) - count
+            if left > 0:
+                new.tab[item_id] = left
+            else:
+                new.tab.pop(item_id, None)
         for item_id, count in ruling.ordered:
             new.tab[item_id] = new.tab.get(item_id, 0) + count
+        new.sorts = {item_id: dict(by) for item_id, by in ruling.sorts if new.tab.get(item_id) == sum(dict(by).values())}
+        # What the reply asks about, against the bill as it now stands: a
+        # question about what is on it offers nothing new.
+        asked = read_asked(
+            logic.order, npc_text, new.tab, ruling.mentioned, ruling.choosing, ruling.unclear, ruling.placing,
+        )
+        new.offered, new.checked = asked.offered, asked.checked
+        new.dropping, new.counting, new.placing = asked.dropping, asked.counting, asked.placing
+        new.together, new.between, new.amounts = asked.together, asked.between, asked.so_many
+        new.how = asked.how if asked.offered is not None else ()
+        new.aside = asked.aside
+        new.about = (*_all_of(logic.order, ruling.mentioned), *items_in(logic.order, npc_text)) or state.about
+        # "Un café" waits for its answer. One from an earlier line is let go
+        # once the character stops asking.
+        waits = ruling.choosing is not None and (
+            ruling.choosing != state.choosing or ruling.choosing[0] in ruling.mentioned
+        )
+        new.choosing = asked.choosing or (ruling.choosing if waits else None)
+        if ruling.cancelled:
+            row["cancelled"] = [[item_id, count] for item_id, count in ruling.cancelled]
         if ruling.ordered:
             row["ordered"] = [[item_id, count] for item_id, count in ruling.ordered]
         if ruling.bill is not None:
@@ -2387,6 +3860,7 @@ def finish_turn(
             row["bill"] = ruling.bill
             row["bill_said"] = bool(guard is not None and figure_said(npc_text, guard, ruling.bill))
 
+    new.yes_makes = moves_asked(logic, npc_text)
     if logic.stages and not new.stages_done:
         # What the player's line settled before the reply was written.
         index = ruling.stage if ruling.stage is not None else stage_at_start

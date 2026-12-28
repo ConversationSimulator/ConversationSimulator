@@ -612,6 +612,19 @@ class _PackValidator:
             elif problem.startswith("numbers."):
                 pointer = "/logic/numbers/fallback"
                 fix = "Reword the line so it states no amount. See docs/scenario-logic.md."
+            elif problem.startswith("order."):
+                pointer = "/logic/order/lines"
+                fix = (
+                    "Reword the line so it plainly asks that question about the items in {items} "
+                    "('¿Cuántas unidades de {items} quieres?' for how_many) and states no price of "
+                    "its own. See docs/scenario-logic.md."
+                )
+            elif problem.startswith("final."):
+                pointer = "/logic/negotiation/final"
+                fix = (
+                    "List in final.terms the words the note itself uses for the terms "
+                    "('18 month' for 'on an 18-month lease'). See docs/scenario-logic.md."
+                )
             else:
                 pointer = "/logic/negotiation/lines"
                 fix = (

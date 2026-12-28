@@ -76,6 +76,9 @@ export interface RecordingTrim {
   endMs: number | null
 }
 
+/** Speech to be read, with nothing to cut: a push-to-talk recording holds only what was said. */
+export const WHOLE_RECORDING: RecordingTrim = { startMs: 0, endMs: null }
+
 // A cut that would leave less than this is not applied. The cut points come
 // from a clock that is not the recorder's; when the two disagree badly the
 // whole recording is worth more than a sliver of it.
@@ -98,8 +101,25 @@ export function trimSamples(samples: Float32Array, sampleRate: number, trim: Rec
 }
 
 /**
- * Decode a recording and re-encode it as 16 kHz mono WAV, cut to `trim` when
- * one is given.
+ * Quiet put in front of speech that is kept from the very start of its
+ * recording. A player who answers at once, or talks as they press the button,
+ * makes a recording that opens in the middle of sound, and speech-to-text
+ * mishears the start of one: in 72 lines, 66 words of 402 against 48 with this.
+ */
+const LEAD_QUIET_SECONDS = 0.3
+
+function withLeadQuiet(samples: Float32Array, sampleRate: number): Float32Array {
+  const lead = Math.round(LEAD_QUIET_SECONDS * sampleRate)
+  const out = new Float32Array(lead + samples.length)
+  out.set(samples, lead)
+  return out
+}
+
+/**
+ * Decode a recording and re-encode it as 16 kHz mono WAV. With a `trim` it is
+ * speech to be read: it is cut to that, and given a little quiet in front when
+ * that is the start of the recording. Without one it is left as it was made,
+ * for whoever measures it (the microphone's calibration).
  *
  * Rejects when this webview cannot decode the recording. An offline context
  * is used because decoding into one resamples to its rate, and because it
@@ -112,7 +132,10 @@ export async function toWavBlob(recording: Blob, trim?: RecordingTrim): Promise<
   const decoded = await context.decodeAudioData(await recording.arrayBuffer())
   if (decoded.length === 0) throw new Error('The recording is empty.')
   const mono = toMono(decoded)
-  return encodeWav(trim ? trimSamples(mono, decoded.sampleRate, trim) : mono, decoded.sampleRate)
+  if (!trim) return encodeWav(mono, decoded.sampleRate)
+  const kept = trimSamples(mono, decoded.sampleRate, trim)
+  const fromTheStart = trim.startMs <= 0 || kept.length === mono.length
+  return encodeWav(fromTheStart ? withLeadQuiet(kept, decoded.sampleRate) : kept, decoded.sampleRate)
 }
 
 /**

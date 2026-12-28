@@ -60,6 +60,14 @@ a **Logs folder** line with the path on your machine, and **Restart the app**,
 If the Home screen says **The conversation engine is not responding**, the app
 cannot reach the engine at all. Click **Restart the app**.
 
+If it says **The AI engine is not running**, the model is there, but the engine
+that runs it (`llama-server`) could not start or has stopped; the card says
+which. Click **Start it again**. A conversation's brief has the same button,
+**Start the AI engine**, and a message you send in a conversation starts the
+engine too. An engine that cannot start is most often short of memory, so close
+other programs first. If the card says that another app is using a required
+port, see [Port conflicts](#port-conflicts).
+
 ### The conversation engine stopped {#engine-stopped}
 
 When the engine stops while the app is open, for example because the AI model
@@ -82,11 +90,10 @@ stopping**.
    packs, models and past sessions are intact.
 2. If the problem repeats, try a lighter model: open the model manager
    (**Settings → AI engine → Open model manager →**) and choose a smaller one.
-   The new model is used after you quit and reopen the app. The demo has one
-   model; close other applications instead.
-3. If a model switch never takes effect, even after you quit and reopen the
-   app, the engine that stopped may have left its AI model process
-   (`llama-server`, port 7356) running. Replies keep working, because the new
+   The demo has one model; close other applications instead.
+3. If a model switch never takes effect, the engine that stopped may have left
+   its AI model process (`llama-server`, port 7356) running. Replies keep
+   working, because the new
    engine reaches that process over the port, but the new engine does not own
    it and cannot replace it; `app.log` then records
    `llama-server autostart failed: Port 7356 on 127.0.0.1 is already in use`.
@@ -174,14 +181,18 @@ cannot work out from the outside.
 
 **No model is installed yet**
 
-You need a local AI model before conversations can start. On first launch,
-click **Set me up** on the welcome screen. If you are already past the welcome
-screen, the **No model configured** section on the Home screen offers
-**Install a GGUF model →** and **Connect Ollama →**; both open the model
-manager, where **Install recommended model** downloads the default. You can
-also reach the model manager from **Settings → AI engine → Open model
-manager →**. In the demo, the Home screen says **One download and you're in**
-and offers **Install the demo model →**. See
+You need a local AI model before conversations can start. Until there is one, a
+conversation's brief says **Cannot start yet** and its **Start conversation**
+button is greyed out. On first launch, click **Set me up** on the welcome
+screen. If you are already past the welcome screen, the Home screen starts with
+the step that is missing. Where the model came with the app, it says **One step
+and you're in**: click **Get it ready →** (**Get the demo ready →** in the
+demo), and the app checks the file and starts it. In a build without a model,
+the **No model configured** section offers **Install a GGUF model →** and
+**Connect Ollama →**; both open the model manager, where **Install recommended
+model** downloads the default. The demo then says **One download and you're in**
+and offers **Install the demo model →**. You can also reach the model manager
+from **Settings → AI engine → Open model manager →**. See
 [Choosing how to run the AI](/play/ai-engine/) for model options and hardware
 recommendations.
 
@@ -365,44 +376,33 @@ fails on its own step instead (see the next heading). Possible causes:
    **Getting the AI engine** stage before this one, so here the engine is
    present but stopped before it loaded the model. See
    [AI engine binary](#llama-cpp-binary).
-4. **Another program holds the AI model's port.** Setup starts the AI engine
-   unless the app's own engine is already running, so a stray `llama-server`,
-   or any other program on port 7356, makes that start fail with *Port 7356 on
-   127.0.0.1 is already in use*. See [Port conflicts](#port-conflicts).
+4. **Another program holds the AI model's port.** Setup starts the AI engine on
+   the model, in place of another one it may be running, so a stray
+   `llama-server`, or any other program on port 7356, makes that start fail
+   with *Port 7356 on 127.0.0.1 is already in use*. See [Port
+   conflicts](#port-conflicts).
 
 `runtime.log` in the [logs folder](#logs) holds the AI engine's own output from
 its last start, which usually names the reason; **Copy diagnostics** includes
 that part.
 
-**"SIDECAR_START_FAILED: llama-server exited early" after choosing a GGUF file**
+**"The AI engine couldn't start with this model"**
 
-A GGUF file you choose yourself (full version only) does not go through
-setup's install stages. When you click **Use this file**, the app registers the
-file and starts the AI engine on it; if the engine is already running, nothing
-is started at this point. If the engine cannot start the file, the error
-appears under the file path with a **Copy diagnostics** button, for example
-*SIDECAR_START_FAILED: llama-server exited early (code …). Check log: …*. In
-the model manager it appears on a **Request failed** card. The app does not
-check a file you choose against a checksum, so a damaged or truncated download
-fails here: download it again from its source and choose it again. Not enough
-memory for the model can end the same way. Other messages after
-**SIDECAR_START_FAILED** name their own cause: *llama-server executable not
-found in PATH* means the AI engine is not installed (see
-[AI engine binary](#llama-cpp-binary)), *Port 7356 on 127.0.0.1 is already in
-use* means another program holds the AI model's port (see
-[Port conflicts](#port-conflicts)), and *llama-server did not become ready
-within 120.0s* means the engine did not report itself ready in the 120
-seconds the app waits for it.
-
-**"The AI engine couldn't start"**
-
-When you choose a model in **Settings → AI engine** and the engine cannot start
-it, the error reads *The AI engine couldn't start. Restart the app and try
-again; if it keeps happening, open the logs folder from the Support screen.*
-The causes above apply, a damaged GGUF file you chose yourself included. The
-Support screen has no logs button at this release:
-open the logs folder from **Settings → Local folders** (**Open** beside
+This appears when you choose a model in **Settings → AI engine**, or a GGUF
+file of your own with **Use this file** (full version only), and the engine
+cannot run it. It may need more memory than is free, as the message says: close
+other programs and try again, or choose a smaller model. A damaged or truncated
+file fails here too, because the app does not check a file you choose against a
+checksum: download it again from its source and choose it again. The model you
+had before is loaded again and stays your choice, so your conversations go on
+with that one. `runtime.log` in the [logs folder](#logs) usually names the
+reason; open the folder from **Settings → Local folders** (**Open** beside
 **Logs**).
+
+*The AI engine isn't installed yet* means that there is no engine to run the
+file with (see [AI engine binary](#llama-cpp-binary)). If another program holds
+port 7356, the engine cannot start with any model (see [Port
+conflicts](#port-conflicts)).
 
 **The character keeps saying "I'm not sure what to say right now. Could you repeat that?"**
 
@@ -455,8 +455,7 @@ What helps, easiest first:
   for processor-only or low-memory machines and the smallest the app installs.
   Anything smaller is a GGUF file you choose yourself
   (**Settings → AI engine → Open model manager →**, then **Use a local GGUF
-  file**). If the engine is running, the new model is used after you quit and
-  reopen the app. See [Custom GGUF file](/play/ai-engine/#custom-gguf-file).
+  file**). See [Custom GGUF file](/play/ai-engine/#custom-gguf-file).
 - **Close other applications**, so the engine has the processor and memory to
   itself. The demo's panel suggests this, because its model is fixed.
 - **Leave GPU layers blank.** With the field blank the app passes no layer
@@ -535,13 +534,24 @@ so you can send it again; the session is not ended.
   the engine for 5 minutes, checked every 15 seconds whether the reply had been
   saved anyway, and gave up 10 minutes after you sent the message. Send it
   again; if this repeats, the engine is stuck, so restart the app.
-- **RUNTIME_UNAVAILABLE: The AI engine is not responding. Check the runtime in
-  Settings, then try the same turn again — it was not recorded.** The
-  conversation engine could not reach the AI model at all: the built-in
-  engine's `llama-server`, or Ollama if you chose it. With Ollama, check that
-  it is running (`ollama list`). With the built-in engine,
-  **Settings → AI engine** shows its status, and quitting and reopening the app
-  starts it again. Then send the message again.
+- **RUNTIME_UNAVAILABLE**. The conversation engine could not reach the AI
+  model, and the turn was not recorded. For the built-in engine
+  (`llama-server`) the message says what happened, and sending your message
+  again starts the engine again:
+  - *The AI engine stopped.* Send the message again; it can take a minute,
+    because the model is loaded first.
+  - *The AI engine could not start. It may be short of memory.* Close other
+    programs, then send it again.
+  - *The AI engine could not start: another program is using its port.* Close
+    that program, then send it again. See [Port conflicts](#port-conflicts).
+
+  With Ollama it reads *The AI engine is not responding. Check the runtime in
+  Settings*: check that Ollama is running (`ollama list`), then send the
+  message again.
+
+  A message sent while the engine is still loading the model, just after the
+  app has opened or because the engine had stopped, is not refused: it waits,
+  and is answered once the model is loaded.
 - **TURN_IN_PROGRESS: A reply is already being written for this conversation.
   Wait for it to arrive before sending another message.** The engine writes one
   reply at a time per conversation and is still writing the last one, for
@@ -627,9 +637,15 @@ If it does not behave as you expect:
 - **It says the voice stopped before the reply was finished.** The character's
   voice stalled, so the app stopped it and gave you the turn. The whole reply
   is in the transcript, and the next reply is spoken as usual.
+- **It says the microphone was disconnected.** It was unplugged, or the system
+  took it back. Plug one in and listening picks up by itself, or press
+  **Enable mic**. What you were saying at that moment was not sent, so say it
+  again.
+- **It says a turn has a few seconds left.** One turn can be two minutes long.
+  When the time is up it is sent at your next pause, not in the middle of a
+  sentence.
 - **It says it uses push-to-talk.** The app could not measure the microphone's
-  loudness, or the microphone went away. Hold the microphone button or Space
-  to speak.
+  loudness. Hold the microphone button or Space to speak.
 
 The repository's
 [voice setup reference](https://github.com/ConversationSimulator/ConversationSimulator/blob/main/docs/voice-setup.md#talking-in-a-conversation)
@@ -637,8 +653,10 @@ describes each step of a hands-free turn.
 
 If the microphone is the problem, **Voice readiness** shows *permission
 denied* with *Allow microphone access in your browser or OS settings to use
-voice input.* See [Platform notes](/play/platform-notes/) for each system's
-microphone permission. Errors from voice input and output are in `app.log`.
+voice input*, and in a conversation the reply box says *Microphone access
+denied* with a **Try again** button for when you have allowed it. See
+[Platform notes](/play/platform-notes/) for each system's microphone
+permission. Errors from voice input and output are in `app.log`.
 
 ---
 

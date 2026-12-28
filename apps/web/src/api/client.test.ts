@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { api } from './client';
+import { api, apiClient } from './client';
 import type { WsSessionStateEvent, WsNpcTokenEvent } from '@convsim/shared';
 
 function mockFetch(status: number, body: unknown) {
@@ -601,6 +601,32 @@ function setupMockWebSocket(): { instances: MockWsInstance[] } {
   vi.stubGlobal('WebSocket', MockWebSocket);
   return { instances };
 }
+
+describe('apiClient.uploadAudio', () => {
+  it('sends the recording with its language and the conversation it was said in', async () => {
+    mockFetch(200, { transcript: "I'll give you 13,800.", status: 'ok' });
+
+    const result = await apiClient.uploadAudio(new Blob(['x'], { type: 'audio/wav' }), 'en', 'sess-42');
+
+    expect(result.ok).toBe(true);
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(String(url)).toMatch(/\/api\/stt\/upload$/);
+    const form = init?.body as FormData;
+    expect(form.get('audio')).toBeInstanceOf(Blob);
+    expect(form.get('language')).toBe('en');
+    expect(form.get('session_id')).toBe('sess-42');
+  });
+
+  it('leaves out what it was not given', async () => {
+    mockFetch(200, { transcript: 'Hello.', status: 'ok' });
+
+    await apiClient.uploadAudio(new Blob(['x'], { type: 'audio/wav' }));
+
+    const form = vi.mocked(fetch).mock.calls[0][1]?.body as FormData;
+    expect(form.has('language')).toBe(false);
+    expect(form.has('session_id')).toBe(false);
+  });
+});
 
 describe('api.connectSession', () => {
   afterEach(() => {

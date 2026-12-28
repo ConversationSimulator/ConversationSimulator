@@ -26,7 +26,9 @@ from convsim_core.runtime.types import ChatFinal, ChatRequest, ChatToken
 from convsim_core.scenario_logic import begin_turn, finish_turn, initial_state, parse_logic
 from convsim_core.scenarios import ScenarioInfo, get_scenario_info
 from convsim_core.services.branch_service import fork_session
-from convsim_core.services.turn_pipeline import prewarm_next_turn, process_turn
+from convsim_core.services.turn_pipeline import (
+    begun_without_logic, prewarm_next_turn, process_turn, session_logic_state,
+)
 from convsim_core.storage.migrations import run_migrations
 from convsim_prompt.turn_output import SAFE_FALLBACK_UTTERANCE
 
@@ -349,11 +351,12 @@ class TestAnObedientReply:
         result = await _say(conn, _Replies(reply), _FIRST_OFFER)
         # The gap was $2,500 and is now $2,000: a fifth of it is closed.
         assert result.new_state_vars["deal_progress"] == 20
-        # $500 of the $1,600 there is to concede.
-        assert result.new_state_vars["concession_level"] == 31
+        # The first of the four steps he has to give: counted in steps, so the
+        # reading cannot be divided back into the figure he keeps to himself.
+        assert result.new_state_vars["concession_level"] == 25
         assert result.new_state_vars["perceived_fairness"] == 45
-        assert result.visible_state == {"deal_progress": 20, "concession_level": 31}
-        assert result.state_delta == {"perceived_fairness": -5, "deal_progress": 20, "concession_level": 31}
+        assert result.visible_state == {"deal_progress": 20, "concession_level": 25}
+        assert result.state_delta == {"perceived_fairness": -5, "deal_progress": 20, "concession_level": 25}
 
     @pytest.mark.asyncio
     async def test_the_turn_records_how_it_was_decided(self):
@@ -694,6 +697,27 @@ class TestStreaming:
         kinds = _parse_kinds(conn)
         assert "logic_violation_detected" in kinds and "logic_reply_cut" in kinds
 
+    @pytest.mark.parametrize("reply, kept", [
+        # A step given and turned down in one breath: the player would hear a
+        # no while the record says $15,000.
+        ("I hear you. I can't go to $15,000.", "I hear you. "),
+        ("I hear you. Honestly, $15,000 won't work for me.", "I hear you. "),
+        # The step is said, and then the old price after it.
+        (
+            "I hear you. I can come down to $15,000. But honestly, my price is $15,500.",
+            "I hear you. I can come down to $15,000.",
+        ),
+    ])
+    @pytest.mark.asyncio
+    async def test_a_sentence_that_turns_down_the_rulings_own_figure_is_never_shown(self, reply, kept):
+        conn, streamer = _db(), _Streamer()
+        result = await _say(conn, _Replies(reply), _FIRST_OFFER, streamer=streamer)
+        shown = kept if "$15,000" in kept else kept + _COUNTER_LINE
+        assert "".join(streamer.tokens).strip() == shown and result.npc_utterance == shown
+        assert "15,500" not in shown and "can't" not in shown
+        assert _ledger(conn)["position"] == 15000
+        assert "logic_violation_detected" in _parse_kinds(conn)
+
     @pytest.mark.asyncio
     async def test_a_first_sentence_that_breaks_it_is_retried_unseen(self):
         conn = _db()
@@ -827,6 +851,138 @@ class TestAFigureThatOnlyComesUp:
 
 
 # ---------------------------------------------------------------------------
+# A last offer that comes with terms, through a whole turn
+# ---------------------------------------------------------------------------
+
+LEASE = {
+    "summary": "Patricia's rent comes down in steps; her lowest comes only with a longer lease.",
+    "moves": [
+        {"id": "cited_market", "label": "Cited market rents", "detect": {"phrases": ["market", "listings"]}},
+        {
+            "id": "offered_term",
+            "label": "Offered a longer lease",
+            "detect": {"phrases": ["18 month", "18-month", "longer lease"]},
+        },
+    ],
+    "negotiation": {
+        "quantity": {"label": "rent", "unit": "usd_per_month"},
+        "player_wants": "lower",
+        "player_party": "the tenant",
+        "plausible": [1000, 2500],
+        "opening": 1624,
+        "ladder": [1595, 1570],
+        "concede_on": ["offer", "cited_market"],
+        "min_raise": 10,
+        "final": {
+            "value": 1540,
+            "note": "on an 18-month lease",
+            "concede_on": ["offered_term"],
+            "conditional": True,
+            "terms": ["18 month", "eighteen month"],
+            "without_terms": ["12 month", "twelve month"],
+        },
+        "limit": 1540,
+    },
+}
+_LAST_OFFER = "With an 18-month lease I can do $1,540 a month. That is my final offer."
+_BOTH_OFFERS = "My final offer is $1,540 a month, on an 18-month lease. Without those terms, it is $1,570 a month."
+
+
+async def _to_the_last_offer(said: str = _LAST_OFFER, streamer=None):
+    """Down Patricia's two steps, then the longer lease brings out her last offer, which she says as ``said``."""
+    conn = _db()
+    info = _info(LEASE)
+    await _say(conn, _Replies("I can come down to $1,595 a month."), "How about 1,500?", info=info)
+    await _say(conn, _Replies("All right. $1,570 a month."), "Market listings are lower.", info=info)
+    result = await _say(conn, _Replies(said), "What if I signed an 18-month lease?", info=info, streamer=streamer)
+    ledger = _ledger(conn)
+    assert (ledger["position"], ledger["plain_position"], ledger.get("agreed")) == (1540, 1570, None)
+    return conn, info, result
+
+
+class TestALastOfferThatComesWithTerms:
+    @pytest.mark.asyncio
+    async def test_said_with_its_terms_it_goes_out_as_written(self):
+        streamer = _Streamer()
+        conn, _, result = await _to_the_last_offer(streamer=streamer)
+        assert result.npc_utterance == _LAST_OFFER and streamer.finals == [_LAST_OFFER]
+        assert _parse_kinds(conn) == []
+
+    @pytest.mark.asyncio
+    async def test_said_without_them_it_has_them_added(self):
+        said = "That changes things. I can do $1,540 a month."
+        conn, _, result = await _to_the_last_offer(said)
+        assert result.npc_utterance == f"{said} {_BOTH_OFFERS}"
+        assert "logic_violation_detected" in _parse_kinds(conn)
+
+    @pytest.mark.asyncio
+    async def test_a_streamed_line_is_finished_on_the_socket(self):
+        # Sentence by sentence nothing was wrong: the terms could still have
+        # been coming. What was shown stands, and the terms are said after it.
+        said = "That changes things. I can do $1,540 a month."
+        streamer = _Streamer()
+        _, _, result = await _to_the_last_offer(said, streamer)
+        shown = f"{said} {_BOTH_OFFERS}"
+        assert "".join(streamer.tokens) == shown and streamer.finals == [shown]
+        assert result.npc_utterance == shown
+
+    @pytest.mark.asyncio
+    async def test_the_terms_put_on_the_other_figure_are_never_shown(self):
+        streamer = _Streamer()
+        _, _, result = await _to_the_last_offer("I hear you. On an 18-month lease it is $1,570 a month.", streamer)
+        shown = "I hear you. $1,540 a month, on an 18-month lease. That is my final offer."
+        assert "".join(streamer.tokens) == shown and result.npc_utterance == shown
+        assert "1,570" not in "".join(streamer.tokens)
+
+    @pytest.mark.asyncio
+    async def test_it_is_taken_by_name_and_the_deal_is_closed_with_its_terms(self):
+        conn, info, _ = await _to_the_last_offer()
+        runtime = _Replies("Wonderful. $1,540 a month it is.")
+        result = await _say(conn, runtime, "I'll take the 18-month lease.", info=info)
+        _, user = _prompts(runtime)
+        assert "the tenant accepts your rent of $1,540 a month (on an 18-month lease)" in user
+        assert result.ending_type == "success"
+        assert result.npc_utterance == (
+            "Wonderful. $1,540 a month it is. $1,540 a month, on an 18-month lease. You have a deal."
+        )
+        ledger = _ledger(conn)
+        assert (ledger["agreed"], ledger["outcome"]["terms"]) == (1540, "on an 18-month lease")
+
+    @pytest.mark.asyncio
+    async def test_the_other_offer_is_taken_by_name_without_them(self):
+        conn, info, _ = await _to_the_last_offer()
+        runtime = _Replies("Great, $1,570 a month. I'll write up the 18-month lease.")
+        result = await _say(conn, runtime, "I'll take the twelve months.", info=info)
+        assert result.ending_type == "success"
+        assert "18-month" not in result.npc_utterance and "$1,570 a month" in result.npc_utterance
+        ledger = _ledger(conn)
+        assert ledger["agreed"] == 1570 and "terms" not in ledger["outcome"]
+
+    @pytest.mark.asyncio
+    async def test_only_named_it_is_asked_about_and_the_yes_closes_it(self):
+        conn, info, _ = await _to_the_last_offer()
+        asked = await _say(conn, _Replies("Good choice."), "The 18-month one.", info=info)
+        assert asked.ending_type is None and _ledger(conn).get("agreed") is None
+        assert asked.npc_utterance == "Good choice. So do we have a deal at $1,540 a month, on an 18-month lease?"
+        closing = "$1,540 a month on the 18-month lease. I'll draw up the renewal."
+        closed = await _say(conn, _Replies(closing), "Yes.", info=info)
+        assert closed.ending_type == "success" and closed.npc_utterance == closing
+        ledger = _ledger(conn)
+        assert (ledger["agreed"], ledger["rows"][-1]["answered_deal"]) == (1540, True)
+
+    @pytest.mark.asyncio
+    async def test_a_line_that_only_mentions_the_lease_closes_nothing(self):
+        conn, info, _ = await _to_the_last_offer()
+        for line, said in [
+            ("18 months is a long time.", "Take your time. Both offers stand."),
+            ("I'll take the 18-month lease if you fix the dishwasher.", "The dishwasher is not part of this."),
+        ]:
+            result = await _say(conn, _Replies(said), line, info=info)
+            assert result.ending_type is None and _ledger(conn).get("agreed") is None, line
+            assert result.npc_utterance == said
+
+
+# ---------------------------------------------------------------------------
 # The ledger travels with the session
 # ---------------------------------------------------------------------------
 
@@ -846,6 +1002,100 @@ class TestTheLedgerTravels:
         assert _row(conn, first_id)["logic_state_json"] is None
 
     @pytest.mark.asyncio
+    async def test_a_ruling_that_fails_costs_the_turn_its_ruling_and_never_the_ledger(self, monkeypatch):
+        # A figure hundreds of digits long once raised inside the ruling, and
+        # the turn then wrote the ledger back as nothing: every step conceded
+        # so far was forgotten and the negotiation started over. Whatever
+        # fails inside a ruling, the ledger of the turns before it stays.
+        conn = _db()
+        await _say(conn, _Replies("I can come down to $15,000."), _FIRST_OFFER)
+        before = _ledger(conn)
+        assert before["position"] == 15000 and before["steps"] == 1
+
+        def broken(*args: Any, **kwargs: Any) -> None:
+            raise OverflowError("cannot convert float infinity to integer")
+
+        with monkeypatch.context() as patched:
+            patched.setattr("convsim_core.services.turn_pipeline.begin_turn", broken)
+            result = await _say(conn, _Replies("Let me think about that."), "How about this much?")
+        assert result.npc_utterance, "the turn is still played"
+        assert _ledger(conn) == before
+        snapshot = conn.execute(
+            "SELECT state_snapshot_json FROM turn_session_turns WHERE session_id = 's' "
+            "AND state_snapshot_json IS NOT NULL ORDER BY turn_number DESC LIMIT 1"
+        ).fetchone()
+        assert json.loads(snapshot["state_snapshot_json"])["logic_state"] == before
+        # The next turn starts from it: the second step, not the first again.
+        await _say(conn, _Replies("All right. I can do $14,600."), "The comps say fourteen. $13,500.")
+        assert _ledger(conn)["position"] == 14600
+
+    @pytest.mark.asyncio
+    async def test_a_ledger_that_cannot_be_loaded_is_written_back_as_it_was(self, monkeypatch):
+        conn = _db()
+        await _say(conn, _Replies("I can come down to $15,000."), _FIRST_OFFER)
+        before = _ledger(conn)
+
+        def broken(*args: Any, **kwargs: Any) -> None:
+            raise ValueError("the stored state does not parse")
+
+        with monkeypatch.context() as patched:
+            patched.setattr("convsim_core.services.turn_pipeline.session_logic_state", broken)
+            result = await _say(conn, _Replies("Let me think about that."), "How about this much?")
+        assert result.npc_utterance
+        assert _ledger(conn) == before
+
+    @pytest.mark.asyncio
+    async def test_a_conversation_begun_before_the_rules_goes_on_without_them(self):
+        # Two turns played on a version that kept no ledger. Read as the
+        # scenario's opening state, "Deal." closed at the $15,500 sticker,
+        # to a buyer who had just been told $14,000.
+        conn = _db()
+        conn.execute("UPDATE turn_sessions SET turn_count = 2")
+        assert begun_without_logic(_row(conn))
+        runtime = _Replies("$14,000 it is. You've got a deal.")
+        result = await _say(conn, runtime, "Deal.")
+        assert result.npc_utterance == "$14,000 it is. You've got a deal."
+        assert len(runtime.requests) == 1 and result.logic_view is None
+        assert "RULING" not in _prompts(runtime)[1]
+        row = _row(conn)
+        assert (row["logic_state_json"], row["turn_count"]) == (None, 3)
+        assert _events(conn, "scenario_logic") == []
+
+    @pytest.mark.asyncio
+    async def test_a_branch_of_such_a_conversation_has_no_ledger_and_one_at_its_first_turn_has(self):
+        conn = _db()
+        await _say(conn, _Replies("I can come down to $15,000."), _FIRST_OFFER)
+        # The snapshot as the version before the rules wrote it.
+        conn.execute(
+            "UPDATE turn_session_turns SET state_snapshot_json = ? WHERE turn_number = 2",
+            (json.dumps({"state_vars": {}, "fired_events": []}),),
+        )
+        await _say(conn, _Replies("All right. I can do $14,600."), "The comps say fourteen. $13,500.")
+        later, _ = fork_session(parent_session_id="s", fork_turn_number=2, conn=conn)
+        first, _ = fork_session(parent_session_id="s", fork_turn_number=1, conn=conn)
+        logic = _info().logic
+        assert begun_without_logic(_row(conn, later)) and session_logic_state(logic, _row(conn, later)) is None
+        assert session_logic_state(logic, _row(conn, first)).position == 15500
+
+    @pytest.mark.asyncio
+    async def test_a_conversation_stopped_for_safety_on_its_first_turn_keeps_its_opening_state(self):
+        conn = _db()
+        result = await _say(conn, _Replies(), "I want to kill myself.")
+        assert result.ending_type == "safety_stop"
+        assert _ledger(conn)["position"] == 15500 and _ledger(conn)["steps"] == 0
+        assert not begun_without_logic(_row(conn))
+
+    @pytest.mark.asyncio
+    async def test_a_figure_too_long_to_be_a_price_is_no_offer_and_breaks_nothing(self):
+        conn = _db()
+        await _say(conn, _Replies("I can come down to $15,000."), _FIRST_OFFER)
+        for huge in ("9" * 400, "$" + "9" * 400, "9" * 400 + " dollars", "九" * 60 + "円"):
+            await _say(conn, _Replies("I'm staying at $15,000."), f"I'll pay {huge} for it.")
+            ledger = _ledger(conn)
+            assert ledger["position"] == 15000 and ledger["steps"] == 1, huge[:12]
+            assert ledger["agreed"] is None
+
+    @pytest.mark.asyncio
     async def test_a_scenario_without_logic_plays_as_before(self):
         conn = _db()
         info = dataclasses.replace(_info(), logic=None)
@@ -854,6 +1104,73 @@ class TestTheLedgerTravels:
         assert result.logic_view is None
         assert _row(conn)["logic_state_json"] is None
         assert _events(conn, "scenario_logic") == []
+
+
+# ---------------------------------------------------------------------------
+# The line added after a last reply that ends in a question
+# ---------------------------------------------------------------------------
+
+
+class TestTheLineAddedToClose:
+    """A conversation can end on a reply that asks something. One more line is
+    asked of the model then, and it is held to the ruling like the reply was."""
+
+    _HOLDS = "I'm staying at $15,000 on this one. Want to think it over?"
+
+    async def _out_of_time(self, closing: str, *, streamer=None):
+        conn = _db()
+        await _say(conn, _Replies("I can come down to $15,000."), _FIRST_OFFER)
+        runtime = _Replies(self._HOLDS, closing)
+        result = await _say(conn, runtime, "I'll give you $13,000.", max_turns=2, streamer=streamer)
+        assert result.ending_type == "timeout" and _ledger(conn).get("agreed") is None
+        return conn, runtime, result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("closing", [
+        "Okay, deal. $13,000 it is, come by tomorrow and we'll sign.",
+        "Alright, I can do $13,900 with the tires.",
+        "I'll get the paperwork started for you.",
+        "Congratulations on your new car!",
+        "Glad we could come to an agreement.",
+    ])
+    async def test_a_deal_nobody_made_is_not_added(self, closing):
+        conn, _, result = await self._out_of_time(closing)
+        assert result.npc_utterance == self._HOLDS and result.closing_line is None
+        assert "closing_line_skipped" in _parse_kinds(conn)
+
+    @pytest.mark.asyncio
+    async def test_what_the_rules_allow_of_it_is_kept(self):
+        streamer = _Streamer()
+        _, runtime, result = await self._out_of_time(
+            "Alright, I can do $13,900 with the tires. Take care now.", streamer=streamer
+        )
+        assert result.npc_utterance == f"{self._HOLDS} Take care now."
+        assert result.closing_line == "Take care now."
+
+    @pytest.mark.asyncio
+    async def test_the_model_is_told_where_it_was_left(self):
+        _, runtime, result = await self._out_of_time("My price is $15,000. Take care now.")
+        assert result.npc_utterance == f"{self._HOLDS} My price is $15,000. Take care now."
+        asked = _prompts(runtime, 1)[1]
+        assert "nothing is agreed: your price is still $15,000" in asked
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("closing", [
+        "Sorry we couldn't make the numbers work today.",
+        "I'll write it up at $14,200.",
+        "Maybe next time.",
+    ])
+    async def test_a_deal_that_was_made_is_not_unmade(self, closing):
+        # Paid too much, it is a failure for the buyer, and still a sale for Ray.
+        conn = _db()
+        sold = "$15,500, out the door. You've got yourself a deal. Shall we step inside?"
+        runtime = _Replies(sold, closing)
+        result = await _say(conn, runtime, "Deal.")
+        assert (result.ending_type, _ledger(conn)["agreed"]) == ("failure", 15500)
+        assert result.npc_utterance == sold
+        asked = _prompts(runtime, 1)[1]
+        assert "The two of you have a deal at $15,500" in asked
+        assert "did not go the other person's way" not in asked
 
 
 # ---------------------------------------------------------------------------
@@ -1054,6 +1371,78 @@ class TestAStagedConversation:
         assert user.startswith(ahead_user)
         assert "stage 1 of 3" not in ahead_user and "stage 1 of 3" in user
 
+
+# ---------------------------------------------------------------------------
+# What an order leaves open is asked about, whatever the model says
+# ---------------------------------------------------------------------------
+
+CAFE = {
+    "summary": "The simulator keeps the bill.",
+    "moves": [
+        {"id": "ordered", "label": "Ordered from the menu", "detect": {"order": True}},
+        {"id": "asked_bill", "label": "Asked for the bill", "detect": {"phrases": ["cuánto es"]}},
+    ],
+    "order": {
+        "unit": "eur",
+        "items": [
+            {"id": "cafe", "label": "café", "price": 1.40, "phrases": ["café"], "counts_as": "ordered"},
+            {"id": "te", "label": "té", "price": 1.60, "phrases": ["té"], "counts_as": "ordered"},
+        ],
+        "bill_on": "asked_bill",
+        "lines": {
+            "bill": "Son {total}, por favor.",
+            "in_place": "¿Te pongo {items} en lugar de algo que ya has pedido, o además?",
+        },
+    },
+    "stages": [
+        {"id": "counter", "label": "At the counter", "instruction": "Serve them.", "advance_on": ["asked_bill"], "needs": ["ordered"]},
+        {"id": "pay", "label": "Paying", "instruction": "Give the bill.", "advance_on": ["any_reply"], "ends": "success"},
+    ],
+}
+_IN_PLACE = "¿Te pongo té en lugar de algo que ya has pedido, o además?"
+
+
+class TestAnOrderThatLeavesSomethingOpen:
+    @staticmethod
+    async def _with_a_coffee() -> tuple[sqlite3.Connection, ScenarioInfo]:
+        conn, info = _db(), _info(CAFE)
+        await _say(conn, _Replies(_turn("¡Marchando un café!", player_moves={})), "Un café, por favor.", info=info)
+        assert _ledger(conn)["tab"] == {"cafe": 1}
+        return conn, info
+
+    @pytest.mark.asyncio
+    async def test_a_streamed_reply_that_does_not_ask_is_finished_on_the_socket(self):
+        conn, info = await self._with_a_coffee()
+        streamer = _Streamer()
+        runtime = _Replies(_turn("¡Un té! ¿Y para comer?", player_moves={}))
+        result = await _say(conn, runtime, "Mejor un té.", info=info, streamer=streamer)
+        assert "may want té in place of something on the bill, or as well as it" in _prompts(runtime)[1]
+        shown = f"¡Un té! ¿Y para comer? {_IN_PLACE}"
+        assert "".join(streamer.tokens) == shown and streamer.finals == [shown]
+        assert result.npc_utterance == shown and len(runtime.requests) == 1
+        assert "logic_line_added" in _parse_kinds(conn)
+        ledger = _ledger(conn)
+        assert ledger["tab"] == {"cafe": 1} and ledger["placing"] == [["te", 1]]
+        # The answer is read by that question.
+        await _say(conn, _Replies(_turn("¡Marchando!", player_moves={})), "En su lugar.", info=info)
+        assert _ledger(conn)["tab"] == {"te": 1} and _ledger(conn)["placing"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_reply_nobody_has_seen_is_finished_without_a_second_call(self):
+        conn, info = await self._with_a_coffee()
+        runtime = _Replies(_turn("¡Un té! ¿Y para comer?", player_moves={}))
+        result = await _say(conn, runtime, "Mejor un té.", info=info)
+        assert result.npc_utterance == f"¡Un té! ¿Y para comer? {_IN_PLACE}"
+        assert len(runtime.requests) == 1 and "logic_reply_repaired" in _parse_kinds(conn)
+
+    @pytest.mark.asyncio
+    async def test_a_reply_that_asks_in_its_own_words_is_left_alone(self):
+        conn, info = await self._with_a_coffee()
+        streamer = _Streamer()
+        line = "¡Claro! ¿El té en lugar del café, o los dos?"
+        result = await _say(conn, _Replies(_turn(line, player_moves={})), "Mejor un té.", info=info, streamer=streamer)
+        assert result.npc_utterance == line and streamer.finals == [line]
+        assert "logic_line_added" not in _parse_kinds(conn)
 
 
 # ---------------------------------------------------------------------------
@@ -1270,6 +1659,19 @@ class TestANegotiationThatRepeatsItself:
         kinds = _parse_kinds(conn)
         assert "repetition_trimmed" in kinds and "logic_violation_detected" not in kinds
 
+    @pytest.mark.parametrize("streamed", [False, True])
+    @pytest.mark.asyncio
+    async def test_the_words_it_repeats_may_begin_in_the_sentence_before(self, streamed):
+        # Recorded with the default model, a turn after the first line here.
+        conn = _db()
+        await _say(conn, _Replies("Alright, $15,000 — that's what I'll go for."), _FIRST_OFFER)
+        runtime = _Replies("My best number is $15,000. That's what I'll go for.")
+        result = await _say(
+            conn, runtime, "What's your best number?", streamer=_Streamer() if streamed else None,
+        )
+        assert result.npc_utterance.strip() == "My best number is $15,000."
+        assert len(runtime.requests) == 1 and "repetition_trimmed" in _parse_kinds(conn)
+
     @pytest.mark.asyncio
     async def test_a_reply_that_has_not_said_its_figure_yet_is_not_cut_there(self):
         conn = _db()
@@ -1285,7 +1687,7 @@ class TestANegotiationThatRepeatsItself:
     async def test_a_reply_that_repeats_twice_over_gives_way_to_the_rulings_own_line(self):
         conn = _db()
         await self._first_turn(conn)
-        again = "I'm at $15,000, and it's a one-owner car with every service record in the folder."
+        again = "It's a one-owner car with every service record in the folder, friend, so $15,000."
         runtime = _Replies(again, "Like I said, it's a one-owner car with every service record in the folder: $15,000.")
         result = await _say(conn, runtime, "Hmm. I don't know.")
         # One retry, which repeated as much; then the line written for a hold.
@@ -1295,6 +1697,25 @@ class TestANegotiationThatRepeatsItself:
         kinds = _parse_kinds(conn)
         assert "repetition_retry_discarded" in kinds and "repetition_line_used" in kinds
         assert _ledger(conn)["position"] == 15000
+
+    @pytest.mark.parametrize("streamed", [False, True])
+    @pytest.mark.asyncio
+    async def test_a_first_sentence_that_goes_on_to_repeat_is_ended_where_it_does(self, streamed):
+        # Recorded with the default model, a turn after nearly the same line.
+        conn, streamer = _db(), _Streamer() if streamed else None
+        terms = "that's what I'll take for this car with its clean records and low miles."
+        await _say(conn, _Replies("I can do $15,000 — " + terms), _FIRST_OFFER)
+        runtime = _Replies(
+            f"My price is $15,000 — {terms} The comps show it's worth that much, honestly.", "Never asked for.",
+        )
+        result = await _say(conn, runtime, "Hmm. I don't know.", streamer=streamer)
+        said = "My price is $15,000. The comps show it's worth that much, honestly."
+        assert result.npc_utterance == said
+        assert len(runtime.requests) == 1
+        kinds = _parse_kinds(conn)
+        assert "repetition_trimmed" in kinds and "repetition_detected" not in kinds
+        if streamer is not None:
+            assert "".join(streamer.tokens).strip() in ("", said)
 
     @pytest.mark.asyncio
     async def test_the_rulings_own_line_is_not_used_when_it_would_repeat_too(self):
@@ -1315,7 +1736,7 @@ class TestANegotiationThatRepeatsItself:
 
     @pytest.mark.parametrize("streamed", [False, True])
     @pytest.mark.asyncio
-    async def test_a_conversation_played_in_stages_is_left_as_the_model_wrote_it(self, streamed):
+    async def test_a_conversation_played_in_stages_is_not_cut_at_a_statement(self, streamed):
         block = json.loads(json.dumps(REFUND))
         del block["stages"][0]["withhold"]
         info = _info(block)
@@ -1335,3 +1756,157 @@ class TestANegotiationThatRepeatsItself:
         assert result.npc_utterance == line
         kinds = _parse_kinds(conn)
         assert "repetition_trimmed" not in kinds and "repetition_line_used" not in kinds
+
+
+class TestAStagedReplyThatAsksTheSameQuestionTwice:
+    """The player has just answered it. The stage has a question of its own to go on with."""
+
+    ASKED = "Could you clarify how the wider scope justifies this despite the budget?"
+    NEXT = "Is there anything else I should have before I decide what to do with this?"
+
+    def _info(self, line=NEXT) -> ScenarioInfo:
+        block = json.loads(json.dumps(PANEL))
+        # The second reply is played in the second stage.
+        block["stages"][1]["line"] = line
+        return _info(block)
+
+    async def _again(self, conn, info, reply: str, *, player="A recruiter called me last month.", streamer=None):
+        await _say(conn, _Replies(_panel_turn("I see. " + self.ASKED)), "Things are tight at home.", info=info)
+        runtime = _Replies(_panel_turn(reply), _panel_turn("Never asked for."))
+        return await _say(conn, runtime, player, info=info, streamer=streamer), runtime
+
+    @pytest.mark.asyncio
+    async def test_a_streamed_reply_asks_the_stages_question_instead(self):
+        conn, streamer = _db(), _Streamer()
+        result, runtime = await self._again(
+            conn, self._info(), "I appreciate that perspective. " + self.ASKED, streamer=streamer,
+        )
+        shown = "I appreciate that perspective. " + self.NEXT
+        assert "".join(streamer.tokens) == shown and streamer.finals == [shown]
+        assert result.npc_utterance == shown
+        assert len(runtime.requests) == 1, "nothing is asked of the model again"
+        kinds = _parse_kinds(conn)
+        assert "repetition_trimmed" in kinds and "logic_violation_detected" not in kinds
+        assert "repetition_detected" not in kinds
+
+    @pytest.mark.asyncio
+    async def test_the_same_on_a_line_nobody_has_seen(self):
+        conn = _db()
+        result, runtime = await self._again(conn, self._info(), "I appreciate that perspective. " + self.ASKED)
+        assert result.npc_utterance == "I appreciate that perspective. " + self.NEXT
+        assert len(runtime.requests) == 1
+
+    @pytest.mark.parametrize("last, reply, kept", [
+        # The same question in slightly other words: Diane, in talks with the real model.
+        (
+            "I see. Is there anything else you'd like me to consider before we close this discussion?",
+            "I appreciate that. Is there anything else you’d like to add before we close this discussion?",
+            "I appreciate that.",
+        ),
+        # What was asked a turn ago, said again as a statement.
+        (
+            "I see. Is there anything else about your role or impact you’d like to highlight before we move forward?",
+            "I appreciate that. I’ll need to confirm if there’s anything else about your role or impact you’d like "
+            "to highlight before we move forward.",
+            "I appreciate that.",
+        ),
+    ])
+    @pytest.mark.parametrize("streamed", [True, False])
+    @pytest.mark.asyncio
+    async def test_give_or_take_a_few_words_it_is_the_same(self, last, reply, kept, streamed):
+        conn, streamer, info = _db(), _Streamer() if streamed else None, self._info()
+        await _say(conn, _Replies(_panel_turn(last)), "Things are tight at home.", info=info)
+        runtime = _Replies(_panel_turn(reply), _panel_turn("Never asked for."))
+        result = await _say(conn, runtime, "A recruiter called me last month.", info=info, streamer=streamer)
+        assert result.npc_utterance == f"{kept} {self.NEXT}"
+        assert len(runtime.requests) == 1
+        if streamer is not None:
+            assert streamer.finals == [result.npc_utterance] and "".join(streamer.tokens) == result.npc_utterance
+
+    @pytest.mark.parametrize("line", ["You are through to the panel.", None])
+    @pytest.mark.parametrize("streamed", [True, False])
+    @pytest.mark.asyncio
+    async def test_on_the_last_turn_the_scenarios_last_line_takes_its_place(self, streamed, line):
+        conn, streamer = _db(), _Streamer() if streamed else None
+        block = json.loads(json.dumps(PANEL))
+        block["stages"][1]["after_replies"] = 1
+        info = _info(block)
+        said = "I’ll be there with my notebook and a cup of tea if you want to catch up on sparrows."
+        await _say(conn, _Replies(_panel_turn("I see.", gave_specifics=True)), "Twelve people, on time.", info=info)
+        await _say(conn, _Replies(_panel_turn(f"Yes, I'd love that. {said}")), "Then I'd like to.", info=info)
+        runtime = _Replies(_panel_turn(f"Actually, I meant Thursday. {said}"), _panel_turn("Never asked for."))
+        result = await _say(conn, runtime, "See you on Tuesday?", info=info, streamer=streamer)
+        assert result.npc_utterance + (f" {result.closing_line}" if result.closing_line else "") == (
+            "Actually, I meant Thursday. You are through to the panel."
+        )
+        assert len(runtime.requests) == 1
+
+    BIRDS = "I’ll be there with my notebook ready for bird stories."
+
+    @pytest.mark.parametrize("streamed", [True, False])
+    @pytest.mark.asyncio
+    async def test_a_goodbye_is_said_without_the_clause_it_repeats(self, streamed):
+        """Recorded with the default model; its retry had repeated the clause as well."""
+        conn, streamer = _db(), _Streamer() if streamed else None
+        block = json.loads(json.dumps(PANEL))
+        block["stages"][1]["after_replies"] = 1
+        block["stages"][1].pop("line", None)
+        info = _info(block)
+        await _say(conn, _Replies(_panel_turn("I see.", gave_specifics=True)), "Twelve people, on time.", info=info)
+        await _say(
+            conn, _Replies(_panel_turn("Yes, I’d love that. " + self.BIRDS)), "Then I'd like to.", info=info,
+        )
+        runtime = _Replies(
+            _panel_turn(f"Actually, I meant Thursday after class — {self.BIRDS} It’s my turn to order. See you then."),
+            _panel_turn("Never asked for."),
+        )
+        result = await _say(conn, runtime, "See you on Tuesday?", info=info, streamer=streamer)
+        assert result.npc_utterance.startswith("Actually, I meant Thursday after class. It’s my turn to order. See you then.")
+        assert len(runtime.requests) == 1
+        assert "repetition_trimmed" in _parse_kinds(conn)
+
+    @pytest.mark.parametrize("reply, said", [
+        # Whole without it.
+        (
+            "I started watching them after a long hike with my brother — " + BIRDS,
+            "I started watching them after a long hike with my brother.",
+        ),
+        (BIRDS + " It has room for a few more drawings of sparrows, if you bring a pencil.",
+         "It has room for a few more drawings of sparrows, if you bring a pencil."),
+        # Too little is left, or it is a question: the retry's to deal with.
+        ("I meant Thursday then — " + BIRDS, "Something new to say about it."),
+        ("What if I told you that on Thursday after class I’ll be there with my notebook ready for bird stories?",
+         "Something new to say about it."),
+    ])
+    @pytest.mark.asyncio
+    async def test_a_reply_that_is_whole_without_what_was_just_said_needs_no_second_call(self, reply, said):
+        conn, info = _db(), self._info(None)
+        await _say(conn, _Replies(_panel_turn("I see. " + self.BIRDS)), "Things are tight at home.", info=info)
+        runtime = _Replies(_panel_turn(reply), _panel_turn("Something new to say about it."))
+        result = await _say(conn, runtime, "A recruiter called me last month.", info=info)
+        assert result.npc_utterance == said
+        assert len(runtime.requests) == (2 if said.startswith("Something") else 1)
+
+    @pytest.mark.asyncio
+    async def test_a_question_that_is_not_the_same_stays(self):
+        conn, streamer = _db(), _Streamer()
+        line = "I appreciate that perspective. Could you clarify how the wider scope has changed your week?"
+        result, _ = await self._again(conn, self._info(), line, streamer=streamer)
+        assert result.npc_utterance == line
+
+    @pytest.mark.parametrize("own", ["I'm listening.", ASKED, "I see. " + ASKED])
+    @pytest.mark.asyncio
+    async def test_it_stays_where_the_stage_asks_nothing_or_would_repeat_as_well(self, own):
+        conn, streamer = _db(), _Streamer()
+        line = "I appreciate that perspective. " + self.ASKED
+        result, _ = await self._again(conn, self._info(own), line, streamer=streamer)
+        assert result.npc_utterance == line
+
+    @pytest.mark.asyncio
+    async def test_a_player_who_asks_to_hear_it_again_does(self):
+        conn, streamer = _db(), _Streamer()
+        line = "Of course. " + self.ASKED
+        result, _ = await self._again(
+            conn, self._info(), line, player="Sorry, could you say that again?", streamer=streamer,
+        )
+        assert result.npc_utterance == line

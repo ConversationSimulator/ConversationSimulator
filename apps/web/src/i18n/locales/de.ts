@@ -67,14 +67,9 @@ export const de: LocaleMessages = {
       heading: 'Ihre fünf Gespräche',
       subheading:
         'Jedes ist eine echte Figur mit eigener Agenda. Spielen Sie sie in beliebiger Reihenfolge, so oft Sie möchten.',
-      loading: 'Gespräche werden geladen…',
       error: 'Die Gespräche konnten nicht geladen werden. Starten Sie die App neu und versuchen Sie es erneut.',
       empty: 'Noch keine Gespräche verfügbar. Schließen Sie die Einrichtung ab, um sie freizuschalten.',
       ordinal: 'Gespräch {{n}}',
-      role: 'Ihre Rolle: {{role}}',
-      language: 'auf {{language}}',
-      start: 'Starten',
-      startLabel: '{{title}} starten',
     },
     upsell: {
       eyebrow: 'Dies ist die Demo',
@@ -100,6 +95,8 @@ export const de: LocaleMessages = {
         'Lädt das KI-Modell der Demo herunter ({{size}} GB, {{license}}). Funktioniert danach offline.',
       setMeUpBundledDescription:
         'Das KI-Modell der Demo ({{size}} GB, {{license}}) ist enthalten. Wird geprüft und gestartet. Funktioniert offline.',
+      choose: 'Die Demo nutzt ein einziges KI-Modell. Es wird einmal heruntergeladen und läuft dann vollständig auf Ihrem Computer.',
+      chooseBundled: 'Die Demo nutzt ein einziges KI-Modell. Es wurde mit der Demo installiert und läuft vollständig auf Ihrem Computer.',
       badge: 'Demo',
     },
     settings: {
@@ -209,6 +206,8 @@ export const de: LocaleMessages = {
       sending: 'Ihr Mikrofon ist aus, während Ihre Worte gesendet werden.',
       reviewing: 'Es wird nichts gesendet, bis Sie es selbst senden.',
       paused: 'Ihr Mikrofon ist aus. Setzen Sie das Zuhören fort, um weiterzusprechen, oder tippen Sie Ihre Antwort.',
+      limitLeft: 'Für diesen Zug bleiben noch {{seconds}} s. Danach wird er bei Ihrer nächsten Pause gesendet.',
+      limitReached: 'Dieser Zug hat seine Höchstdauer erreicht. Er wird bei Ihrer nächsten Pause gesendet.',
     },
     timer: {
       label: 'Stille, bevor Ihre Worte gesendet werden',
@@ -216,6 +215,7 @@ export const de: LocaleMessages = {
     },
     notice: {
       notHeard: 'Das war nicht zu verstehen. Sagen Sie es bitte noch einmal.',
+      micLost: 'Das Mikrofon wurde getrennt, deshalb wurde das Gesagte nicht gesendet. Sagen Sie es bitte noch einmal.',
       sttUnavailable: 'Die Spracherkennung ist nicht installiert, deshalb ist das Zuhören pausiert. Tippen Sie stattdessen Ihre Antwort.',
       kept: 'Der letzte Zug wurde nicht gespeichert, deshalb wurden Ihre Worte nicht gesendet. Sie stehen im Antwortfeld: Senden Sie sie, wenn Sie so weit sind.',
       voiceStopped: 'Die Stimme hat ausgesetzt, bevor die Antwort zu Ende gesprochen war. Sie sind deshalb wieder dran. Die ganze Antwort steht im Transkript.',
@@ -230,9 +230,8 @@ export const de: LocaleMessages = {
     sendNow: 'Jetzt senden',
     startOver: 'Neu beginnen',
     announce: {
-      lockedNamed: '{{name}} ist dran. Ihr Mikrofon ist aus.',
-      lockedUnnamed: 'Ihr Gegenüber ist dran. Ihr Mikrofon ist aus.',
-      listening: 'Sie sind dran. Ihr Mikrofon ist an.',
+      lockedNamed: '{{name}} ist dran. Ihr Mikrofon ist aus und geht von selbst an, sobald die Antwort zu Ende ist.',
+      lockedUnnamed: 'Ihr Gegenüber ist dran. Ihr Mikrofon ist aus und geht von selbst an, sobald die Antwort zu Ende ist.',
       sending: 'Ihre Worte werden gesendet.',
       reviewing: 'Prüfen Sie Ihre Worte, bevor sie gesendet werden.',
       paused: 'Das Zuhören ist pausiert. Ihr Mikrofon ist aus.',
@@ -242,6 +241,24 @@ export const de: LocaleMessages = {
       detail: 'Danach geht es von selbst an, sobald Sie dran sind.',
     },
     unavailable: 'Freihändiges Zuhören funktioniert in diesem Fenster nicht, deshalb nutzt dieses Gespräch Push-to-talk.',
+    controls: {
+      typeInstead: 'Oder tippen Sie Ihre Antwort …',
+      enableLabel: 'Mikrofonzugriff erlauben, um freihändig zu sprechen',
+      toPushToTalk: 'Freihändig ist an. Aktivieren, um zu Push-to-talk zu wechseln.',
+      toHandsFree: 'Push-to-talk ist an. Aktivieren, um zu freihändig zu wechseln.',
+      settings: 'Einstellungen zum Zuhören',
+      settingsLabel: 'Einstellungen zum Zuhören: Stille und Mikrofonpegel',
+      waitHint: 'Mehr Stille lässt Ihnen mehr Zeit zum Nachdenken. Wenn Sie weitersprechen, beginnt die Zählung immer von vorn.',
+    },
+  },
+  voiceInput: {
+    denied: 'Kein Zugriff auf das Mikrofon. Erlauben Sie ihn in den Datenschutzeinstellungen Ihres Systems und versuchen Sie es erneut, oder tippen Sie Ihre Antwort unten ein.',
+    tryAgain: 'Erneut versuchen',
+    lost: {
+      title: 'Das Mikrofon wurde getrennt.',
+      notSent: 'Das Gesagte wurde nicht gesendet.',
+      detail: 'Es wird von selbst wieder eingeschaltet, sobald eines verfügbar ist. Sie können Ihre Antwort auch tippen.',
+    },
   },
   rules: {
     heading: 'So wird entschieden',
@@ -350,6 +367,22 @@ export const de: LocaleMessages = {
       'Üben Sie Vorstellungsgespräche, Verhandlungen, Sprachen und schwierige Gespräche.',
     primaryActions: 'Hauptaktionen',
     resumeScenario: 'Gespräch fortsetzen',
+    featured: {
+      heading: 'Ein Gespräch beginnen',
+      subheading: 'Gut für den Anfang. In jedem wartet eine echte Figur mit eigener Agenda.',
+      loading: 'Gespräche werden geladen…',
+      role: 'Ihre Rolle: {{role}}',
+      language: 'auf {{language}}',
+      start: 'Starten',
+      startLabel: '{{title}} starten',
+      seeAll: 'Alle {{count}} Gespräche ansehen →',
+    },
+    includedModel: {
+      heading: 'Ein Schritt, und es geht los',
+      description:
+        'Das KI-Modell ist bereits auf Ihrem Computer. Vor der ersten Nutzung wird es kurz geprüft.',
+      action: 'Modell vorbereiten →',
+    },
     yourTraining: 'Ihr Training',
     training: {
       loading: 'Wird geladen…',
@@ -391,6 +424,7 @@ export const de: LocaleMessages = {
       ready: 'Bereit',
       unavailable: 'Nicht verfügbar',
       notInstalled: 'Nicht installiert',
+      notRunning: 'Läuft nicht',
       yes: 'Ja',
       no: 'Nein',
       noneInstalled: 'Keine installiert',
@@ -408,7 +442,7 @@ export const de: LocaleMessages = {
     portConflict: {
       title: 'Eine andere App belegt einen erforderlichen Port',
       message:
-        'Schließen Sie die konfliktverursachende App und starten Sie den Gesprächssimulator neu. Port 7355 muss frei sein.',
+        'Schließen Sie die konfliktverursachende App und starten Sie den Gesprächssimulator neu. Die Ports 7355 und 7356 müssen frei sein.',
       details: 'Details: {{error}}',
       portTroubleshooting: 'Port-Konflikt-Anleitung',
       reportIssue: 'Problem melden',
@@ -416,6 +450,11 @@ export const de: LocaleMessages = {
     lastError: {
       message: 'Letzter Fehler: {{error}}',
       reportIssue: 'Problem melden',
+    },
+    engineFailed: {
+      title: 'Die KI-Engine läuft nicht',
+      start: 'Erneut starten',
+      starting: 'Wird gestartet…',
     },
     recovery: {
       restartEngine: 'Konversations-Engine neu starten',
@@ -715,7 +754,7 @@ export const de: LocaleMessages = {
         bundledDescription: 'Das KI-Modell ({{size}} GB, {{license}}) ist enthalten. Wird geprüft und gestartet. Funktioniert offline.',
         title: 'Einrichten',
         description: 'Lädt das KI-Modell herunter ({{size}} GB, {{license}}). Danach offline nutzbar.',
-        descriptionLoading: 'Lädt das empfohlene KI-Modell herunter. Danach offline nutzbar.',
+        descriptionLoading: 'Richtet das KI-Modell ein. Danach offline nutzbar.',
         badge: 'Empfohlen',
       },
       voiceOffer: {
@@ -745,6 +784,17 @@ export const de: LocaleMessages = {
       heading: 'Wird vorbereitet',
       oneIssue: 'Ein Problem muss gelöst werden, bevor die Einrichtung fortgesetzt werden kann.',
       manyIssues: '{{count}} Probleme müssen gelöst werden, bevor die Einrichtung fortgesetzt werden kann.',
+    },
+    choose: {
+      included: {
+        heading: 'Das mitgelieferte Modell verwenden',
+        description: 'Es ist bereits auf Ihrem Computer. Es wird nichts heruntergeladen: Die App prüft die Datei und startet sie.',
+        action: 'Modell vorbereiten',
+      },
+      inUse: {
+        heading: 'Empfohlenes Modell',
+        status: 'Installiert und einsatzbereit',
+      },
     },
     confirmInstall: {
       bundled: 'Dieses Modell wurde mit der App installiert. Es wird nichts heruntergeladen: Die App prüft die Datei und startet sie.',

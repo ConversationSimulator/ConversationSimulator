@@ -702,6 +702,33 @@ async def test_spanish_is_spoken_as_spanish(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "voice_id, language, spoken",
+    [
+        ("ef_dora", None, "es"), ("ff_siwis", None, "fr"), ("af_heart", None, "en"),
+        # Rosa, for a player who took the café in English.
+        ("ef_dora", "en", "en"), ("af_heart", "fr", "fr"),
+    ],
+)
+async def test_a_voice_speaks_its_own_language_unless_told_another(
+    tmp_path, monkeypatch, voice_id, language, spoken
+):
+    from convsim_core.tts import sherpa_kokoro
+    from convsim_core.tts.types import TtsRequest
+
+    layout = _install_markers(tmp_path / "voice", monkeypatch)
+    fake = _FakeEngine(_synth_engine)
+    monkeypatch.setattr(sherpa_kokoro, "run_engine", fake)
+    worker = SherpaKokoroTtsWorker(layout.root, tmp_path / "cache")
+
+    await worker.synthesize(TtsRequest(text="Taxi.", voice_id=voice_id, language=language))
+    args = fake.calls[0][1]
+    assert f"--kokoro-lang={spoken}" in args
+    assert f"--sid={catalog.KOKORO_SPEAKER_IDS[voice_id]}" in args
+    assert any(a.startswith("--kokoro-lexicon=") for a in args) == (spoken == "en")
+
+
+@pytest.mark.asyncio
 async def test_a_language_the_voices_cannot_speak_falls_back_to_text(tmp_path, monkeypatch):
     from convsim_core.tts import sherpa_kokoro
     from convsim_core.tts.types import TtsRequest, TtsUnavailableError

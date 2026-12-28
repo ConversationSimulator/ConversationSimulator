@@ -40,6 +40,7 @@ function harness(initial: Props = {}, settings: Partial<VadSettings> = {}) {
     onKeep: vi.fn(),
     onProblem: vi.fn(),
     onUnavailable: vi.fn(),
+    onMicrophoneLost: vi.fn(),
     transcribe: vi.fn(async (_audio: Blob, trim: HandsFreeTrim) => {
       trims.push(trim)
       if (stt.gate) await stt.gate
@@ -73,6 +74,7 @@ function harness(initial: Props = {}, settings: Partial<VadSettings> = {}) {
     onKeep: calls.onKeep,
     onProblem: calls.onProblem,
     onUnavailable: calls.onUnavailable,
+    onMicrophoneLost: calls.onMicrophoneLost,
   }
   const hook = renderHook((props: Props) => useHandsFreeLoop({ ...base, ...props }), {
     initialProps: initial,
@@ -117,21 +119,51 @@ afterEach(() => {
 })
 
 describe('useHandsFreeLoop — the microphone', () => {
-  it('is shown as about to open, or locked, from the first render', () => {
-    expect(harness().result.current.phase).toBe('opening')
+  it('is open, or locked, from the first', () => {
+    expect(harness().result.current.phase).toBe('listening')
     expect(harness({ counterpartBusy: true }).result.current.phase).toBe('locked')
     expect(harness({ enabled: false }).result.current.phase).toBe('off')
   })
 
-  it('opens after the guard: measures loudness, then records', async () => {
-    const h = harness()
-    await h.advance(200)
+  it('opens the instant the other person has finished, not at the next tick', async () => {
+    const h = harness({ counterpartBusy: true })
+    await h.advance(320)
     expect(h.calls.startRecording).not.toHaveBeenCalled()
 
-    await h.advance(100)
-    expect(h.calls.startLevelMonitor).toHaveBeenCalledOnce()
+    // No time passes between their last word and this.
+    h.rerender({ counterpartBusy: false })
+    expect(h.track.enabled).toBe(true)
     expect(h.calls.startRecording).toHaveBeenCalledOnce()
+    expect(h.calls.startLevelMonitor).toHaveBeenCalledOnce()
     expect(h.result.current.phase).toBe('listening')
+  })
+
+  it('does not open for an instant when it is switched off as the other person finishes', async () => {
+    const h = harness({ counterpartBusy: true })
+    await h.advance(300)
+    h.rerender({ counterpartBusy: false, enabled: false })
+    await h.advance(300)
+    expect(h.calls.startRecording).not.toHaveBeenCalled()
+    expect(h.calls.startLevelMonitor).not.toHaveBeenCalled()
+    expect(h.result.current.phase).toBe('off')
+  })
+
+  it('does not open when the microphone goes as the other person finishes', async () => {
+    const h = harness({ counterpartBusy: true })
+    await h.advance(300)
+    h.rerender({ counterpartBusy: false, microphone: 'none' })
+    await h.advance(300)
+    expect(h.calls.startRecording).not.toHaveBeenCalled()
+    expect(h.calls.onMicrophoneLost).not.toHaveBeenCalled()
+    expect(h.result.current.phase).toBe('off')
+  })
+
+  it('records before it measures: the loudness meter takes a moment to open', async () => {
+    const h = harness()
+    await h.advance(100)
+    const [recorded] = h.calls.startRecording.mock.invocationCallOrder
+    const [measured] = h.calls.startLevelMonitor.mock.invocationCallOrder
+    expect(recorded).toBeLessThan(measured)
   })
 
   it('carries sound only while the loop is listening', async () => {
@@ -171,28 +203,99 @@ describe('useHandsFreeLoop — the microphone', () => {
   })
 
   it('gives up, and says so, when loudness cannot be measured', async () => {
-    const h = harness()
+    const h = harness({ counterpartBusy: true })
     h.calls.startLevelMonitor.mockReturnValue(false)
+    h.rerender({ counterpartBusy: false })
     await h.advance(300)
 
     expect(h.calls.onUnavailable).toHaveBeenCalledOnce()
-    expect(h.calls.startRecording).not.toHaveBeenCalled()
+    // What was recorded until then is thrown away, not sent.
+    expect(h.calls.cancelRecording).toHaveBeenCalled()
+    expect(h.calls.stopRecording).not.toHaveBeenCalled()
+    expect(h.track.enabled).toBe(true)
   })
 
-  it('gives up when the microphone has gone away', async () => {
-    const h = harness()
+  it('says when the microphone has gone away, and waits for another instead of giving up', async () => {
+    const h = harness({ counterpartBusy: true })
     h.track.readyState = 'ended'
+    h.rerender({ counterpartBusy: false })
     await h.advance(300)
 
-    expect(h.calls.onUnavailable).toHaveBeenCalledOnce()
+    expect(h.calls.onMicrophoneLost).toHaveBeenCalledOnce()
+    expect(h.calls.onUnavailable).not.toHaveBeenCalled()
     expect(h.calls.startRecording).not.toHaveBeenCalled()
+
+    // The caller has none for now, and then finds one.
+    h.rerender({ counterpartBusy: false, microphone: 'none', stream: null })
+    await h.advance(5_000)
+    expect(h.result.current.phase).toBe('off')
+    expect(h.calls.startRecording).not.toHaveBeenCalled()
+
+    const track = { enabled: true, readyState: 'live' }
+    h.rerender({
+      counterpartBusy: false,
+      microphone: 'ready',
+      stream: { getAudioTracks: () => [track] } as unknown as MediaStream,
+    })
+    await h.advance(300)
+    expect(h.result.current.phase).toBe('listening')
+    expect(h.calls.startRecording).toHaveBeenCalledOnce()
+    expect(h.calls.onMicrophoneLost).toHaveBeenCalledOnce()
+  })
+
+  it('notices by itself that the microphone died in the middle of a sentence, and sends none of it', async () => {
+    const h = harness()
+    await h.advance(300)
+    await h.speak(1_000)
+    expect(h.result.current.phase).toBe('hearing')
+
+    h.track.readyState = 'ended'
+    await h.speak(100)
+
+    expect(h.calls.onMicrophoneLost).toHaveBeenCalledOnce()
+    expect(h.calls.cancelRecording).toHaveBeenCalled()
+    expect(h.calls.stopRecording).not.toHaveBeenCalled()
+    expect(h.result.current.notice).toBe('mic_lost')
+    // What the recorder hands over as it dies is not theirs to send either.
+    await h.audio()
+    expect(h.calls.transcribe).not.toHaveBeenCalled()
+    expect(h.calls.onSend).not.toHaveBeenCalled()
+  })
+
+  it('stands aside while the microphone is needed elsewhere, and leaves it switched on for that', async () => {
+    const h = harness()
+    await h.advance(300)
+    h.rerender({ microphone: 'busy' })
+    await h.advance(500)
+    expect(h.calls.stopLevelMonitor).toHaveBeenCalled()
+    expect(h.track.enabled).toBe(true)
+    expect(h.calls.startRecording).toHaveBeenCalledOnce()
+
+    h.rerender({ microphone: 'ready' })
+    await h.advance(300)
+    expect(h.result.current.phase).toBe('listening')
+    expect(h.calls.startRecording).toHaveBeenCalledTimes(2)
+  })
+
+  it('is still paused after the microphone was needed elsewhere, from the first render on', async () => {
+    const h = harness()
+    await h.advance(300)
+    act(() => h.result.current.pause())
+    h.rerender({ microphone: 'busy' })
+    await h.advance(300)
+    h.rerender({ microphone: 'ready' })
+    expect(h.result.current.phase).toBe('paused')
+    await h.advance(1_000)
+    expect(h.result.current).toMatchObject({ phase: 'paused', userPaused: true })
+    expect(h.calls.startRecording).toHaveBeenCalledOnce()
   })
 
   it('gives up when a recording cannot be started', async () => {
-    const h = harness()
+    const h = harness({ counterpartBusy: true })
     h.calls.startRecording.mockImplementation(() => {
       throw new Error('InvalidStateError')
     })
+    h.rerender({ counterpartBusy: false })
     await h.advance(300)
 
     expect(h.calls.onUnavailable).toHaveBeenCalledOnce()
@@ -208,6 +311,26 @@ describe('useHandsFreeLoop — the microphone', () => {
     expect(h.calls.cancelRecording).toHaveBeenCalled()
     expect(h.calls.stopLevelMonitor).toHaveBeenCalled()
     expect(h.calls.stopRecording).not.toHaveBeenCalled()
+  })
+})
+
+describe('useHandsFreeLoop — a long turn', () => {
+  it('counts down its last seconds, in whole seconds', async () => {
+    const h = harness()
+    await h.advance(300)
+    await h.speak(90_000)
+    expect(h.result.current).toMatchObject({ phase: 'hearing', turnLeftSeconds: null })
+    await h.speak(20_000)
+    expect(h.result.current.turnLeftSeconds).toBe(11)
+    await h.speak(12_000)
+    expect(h.result.current).toMatchObject({ phase: 'hearing', turnLeftSeconds: 0 })
+
+    // It ends at the pause, and is sent.
+    await h.quiet(450)
+    expect(h.calls.stopRecording).toHaveBeenCalledOnce()
+    expect(h.result.current.turnLeftSeconds).toBeNull()
+    await h.audio()
+    expect(h.calls.onSend).toHaveBeenCalledOnce()
   })
 })
 
@@ -275,7 +398,7 @@ describe('useHandsFreeLoop — sending', () => {
 
   it('asks for the utterance, with a little either side, not the whole recording', async () => {
     const h = harness()
-    // The microphone opens at 250 ms. Ten seconds of thinking, then speech.
+    // The microphone opens at once. Ten seconds of thinking, then speech.
     await h.advance(300)
     await h.quiet(10_000)
     await h.speak(1_000)

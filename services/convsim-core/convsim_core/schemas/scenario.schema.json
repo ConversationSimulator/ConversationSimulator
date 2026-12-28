@@ -241,6 +241,12 @@
             ]
           },
           "npc_instruction": { "type": "string" },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "What the player reads when the event fires, after the words \"Something changed:\". A few plain words for what is different now, such as \"Ray respects how well prepared you are\". Without one the player is shown the id, written as words."
+          },
           "repeat": {
             "type": "boolean",
             "default": false,
@@ -475,7 +481,7 @@
                     "type": "array",
                     "description": "Whole-word phrases, matched without regard to case or Latin accents.",
                     "minItems": 1,
-                    "maxItems": 40,
+                    "maxItems": 60,
                     "items": { "type": "string", "minLength": 1, "maxLength": 60 }
                   },
                   "with": {
@@ -500,11 +506,29 @@
                   },
                   "unless_negated": {
                     "type": "boolean",
-                    "description": "A phrase after 'not' or 'don't' in its clause does not count. For a phrase that announces an intention ('walk away'), never for one that is itself the act ('gracias')."
+                    "description": "A phrase after 'not' or 'don't' in its clause does not count ('I can't pay cash today'). A new clause with its own subject is not reached ('If you can't do better I'll walk away'), unless it is what the denial is about ('I don't think I'll walk away'). For a phrase that announces an intention or an offer ('walk away', 'cash'), never for one that is itself the act ('gracias')."
                   },
                   "unless_asked": {
+                    "enum": [true, false, "facts"],
+                    "description": "true: a phrase inside a question does not count ('is the replacement the same model?' chooses nothing), for a move that is a decision. facts: it does not count only in a question about how things are ('do other cars have this problem?'), and still does in one that puts something forward ('what if I went to another dealer?')."
+                  },
+                  "unless_followed": {
                     "type": "boolean",
-                    "description": "A phrase inside a question does not count: 'is the replacement the same model?' chooses nothing. For a move that is a decision."
+                    "description": "A phrase with anything after it in the line does not count: 'Never mind.' withdraws the ask, 'never mind the title, it's the pay I care about' does not. For a phrase that ends the conversation. Not with `with`."
+                  },
+                  "yes_to": {
+                    "type": "array",
+                    "description": "What the character asks where a yes is the move as well: 'sí, por favor' to '¿Te traigo la cuenta?' asks for the bill. Words of the question, matched as `phrases` are. Only the last question of the character's line counts, and not one that gives a choice ('something else, or the bill?').",
+                    "minItems": 1,
+                    "maxItems": 60,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+                  },
+                  "without": {
+                    "type": "array",
+                    "description": "A phrase does not count where its clause also says one of these: 'receipt' proves a purchase, 'I lost the receipt' does not.",
+                    "minItems": 1,
+                    "maxItems": 60,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 60 }
                   },
                   "question": {
                     "type": "boolean",
@@ -593,7 +617,7 @@
               },
               "line": {
                 "$ref": "#/$defs/LogicLine",
-                "description": "A line in the NPC's voice that plays this stage, used in place of a reply that granted what the stage withholds. One line, or a list of wordings the engine rotates through. Must not itself grant anything in withhold."
+                "description": "A line in the NPC's voice that plays this stage, used in place of a reply that granted what the stage withholds. One that asks a question is also used when a reply would end on the same question as the reply before it. One line, or a list of wordings the engine rotates through. Must not itself grant anything in withhold."
               }
             }
           }
@@ -647,6 +671,10 @@
                   "type": "number",
                   "exclusiveMinimum": 0,
                   "description": "The amount a percentage is counted from (the current rent, the current salary). With it, '7 percent' in a line is read as the figure that much above it, worked out by the engine and rounded to round_to, and the NPC is held to the same arithmetic."
+                },
+                "on_top_of": {
+                  "$ref": "#/$defs/LogicId",
+                  "description": "The id of a public fact with a figure in the same unit, which the figure being negotiated comes on top of (the fee already under contract). With it, a total that takes it in ('6,300 for all eight pages', on a 4,800 contract) is read as what it adds, worked out by the engine, and the NPC asks whether that is the player's figure."
                 }
               }
             },
@@ -709,6 +737,18 @@
                 "conditional": {
                   "type": "boolean",
                   "description": "The last offer comes with terms (its note, which is then required): 'on an 18-month lease'. The NPC does not take that figure before making the offer, because the terms are what buy it."
+                },
+                "terms": {
+                  "type": "array",
+                  "description": "With conditional: the words the offer's terms go by ('18 month', 'eighteen month', 'longer lease'; plurals and hyphens are read too). The player can take the offer by them ('I'll take the 18-month lease'). Listing them also holds the NPC's replies to the terms: one that makes the offer, repeats it or closes a deal on it must say them, by their number when the note has one ('18-month', 'eighteen months') and otherwise in one of these words, and may not put them on the other figure. At least one must be in the note. Left out, the player can still take the offer by the phrases of the moves in concede_on, and replies are not held to the terms.",
+                  "maxItems": 40,
+                  "items": { "type": "string", "minLength": 1, "maxLength": 80 }
+                },
+                "without_terms": {
+                  "type": "array",
+                  "description": "With conditional: the words for the deal that stands without the terms ('12 month', 'twelve month', 'current lease'). The player can take that deal by them ('I'll take the twelve months'), and a reply that says them of the last offer's figure is refused.",
+                  "maxItems": 40,
+                  "items": { "type": "string", "minLength": 1, "maxLength": 80 }
                 }
               }
             },
@@ -771,7 +811,7 @@
             },
             "meters": {
               "type": "object",
-              "description": "State variables the engine sets from the ledger instead of the model: gap_closed (how much of the distance between the two sides has gone) or conceded (how far down its ladder the NPC has come).",
+              "description": "State variables the engine sets from the ledger instead of the model: gap_closed (how much of the distance between the two sides has gone) or conceded (how many of the steps the NPC has to give it has given: counted in steps, not in money, so the reading cannot be worked back into the last figure).",
               "additionalProperties": { "type": "string", "enum": ["gap_closed", "conceded"] }
             }
           }
@@ -812,7 +852,7 @@
         },
         "order": {
           "type": "object",
-          "description": "A bill the engine keeps (a café, a shop). The NPC takes the order in its own words; which items are on the bill, and what it comes to, are code's. An item is ordered by a sentence that names it with a quantity ('un cortado', 'two croissants') or with one of frames; a question orders only with both; a sentence that asks about an item orders nothing. Every price the NPC says must be an item's or the bill's total.",
+          "description": "A bill the engine keeps (a café, a shop). The NPC takes the order in its own words; which items are on the bill, and what it comes to, are code's. An item is ordered by a line that says how many ('un cortado', 'two croissants'), asks for it in the usual words or one of frames, or says little else; where the words that lead to it are not understood, nothing changes and the NPC asks. Naming an item that is already on the bill does not order it again: one more is asked for as one more ('otro cortado') or by its new number. Words that take an item back, or a plain no to an item on the bill, take it off. Every price the NPC says must be an item's or the bill's total.",
           "required": ["items"],
           "additionalProperties": false,
           "properties": {
@@ -831,7 +871,7 @@
                   "price": { "type": "number", "exclusiveMinimum": 0 },
                   "phrases": {
                     "type": "array",
-                    "description": "How the item is named in the player's line, plural forms included. Matched without regard to case or Latin accents; the longest name wins where two overlap.",
+                    "description": "How the item is named in the player's line. A Latin name is also found in the plural. Matched without regard to case or Latin accents; the longest name wins where two overlap.",
                     "minItems": 1,
                     "maxItems": 20,
                     "items": { "type": "string", "minLength": 1, "maxLength": 60 }
@@ -845,13 +885,13 @@
             },
             "frames": {
               "type": "array",
-              "description": "Words that make a sentence an order when it names an item without a quantity: 'quisiera', 'por favor'. A frame that is itself a question ('もらえますか') also orders in a question without a quantity.",
+              "description": "The scenario's own words for asking for an item, on top of the usual ones in Spanish, English, French, German and Japanese ('quisiera', 'I'd like', 'ください'). With one of them an item is ordered without a quantity.",
               "maxItems": 40,
               "items": { "type": "string", "minLength": 1, "maxLength": 60 }
             },
             "asking": {
               "type": "array",
-              "description": "Words that make a sentence a question about an item, which orders nothing, beyond the built-in ones ('how much is', 'cuánto cuesta', 'tienen').",
+              "description": "The scenario's own words that, said after an item, ask about it, on top of the usual ones ('cuánto cuesta', 'how much is'). An item that is asked about is not ordered.",
               "maxItems": 40,
               "items": { "type": "string", "minLength": 1, "maxLength": 60 }
             },
@@ -866,6 +906,26 @@
                 "bill": {
                   "$ref": "#/$defs/LogicLine",
                   "description": "A line in the NPC's voice that gives the bill, with {total}. Required with bill_on."
+                },
+                "which": {
+                  "$ref": "#/$defs/LogicLine",
+                  "description": "A question in the NPC's voice for a line that leaves open which of several items is meant, with {items}. Like the four below, it is added to a reply that does not ask."
+                },
+                "how_many": {
+                  "$ref": "#/$defs/LogicLine",
+                  "description": "The question for a line that does not say how many, with {items}."
+                },
+                "not_sold": {
+                  "$ref": "#/$defs/LogicLine",
+                  "description": "What the NPC says of a kind that is not on the menu, with {items} for what is."
+                },
+                "in_place": {
+                  "$ref": "#/$defs/LogicLine",
+                  "description": "The question for an item that may be wanted in place of something on the bill, or as well as it, with {items}."
+                },
+                "which_off": {
+                  "$ref": "#/$defs/LogicLine",
+                  "description": "The question for a line that takes something off the bill and leaves open which, with {items}."
                 }
               }
             }

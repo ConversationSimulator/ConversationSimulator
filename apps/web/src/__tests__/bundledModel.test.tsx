@@ -27,6 +27,7 @@ function state(edition: 'demo' | 'full', bundled: boolean, bundledId = MODEL.id)
   return {
     edition,
     demo: edition === 'demo' ? { model_id: MODEL.id, model_bundled: bundled, scenario_ids: [], pack_ids: [] } : null,
+    featuredScenarioIds: null,
     bundledModelId: bundled ? bundledId : null,
     source: 'server',
   }

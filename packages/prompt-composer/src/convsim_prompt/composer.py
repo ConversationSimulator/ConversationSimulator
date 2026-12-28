@@ -344,16 +344,19 @@ def compose_closing_prompt(
     bundle: PromptBundle,
     npc_line: str,
     ending_type: str,
+    *,
+    decided: str = "",
 ) -> PromptBundle:
     """The turn's prompt for the one closing line of a conversation (issue #586).
 
     ``bundle`` is the prompt the NPC's last reply was generated from, and
     ``npc_line`` that reply. The system prompt is reused as it is, so a prompt
     cache keeps all of it; the user turn gains the CLOSING layer, last.
+    ``decided`` is what the scenario's rules decided, when it declares any.
 
     Returns ``bundle`` itself when there is no line to close after.
     """
-    closing_layer = build_closing_layer(npc_line, ending_type)
+    closing_layer = build_closing_layer(npc_line, ending_type, decided)
     if not closing_layer:
         return bundle
     layers = dict(bundle.layer_map)

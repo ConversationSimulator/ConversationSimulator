@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from .amounts import format_amount
+from .amounts import format_amount, same
 from .engine import (
     ACCEPT,
     COUNTER,
@@ -36,6 +36,7 @@ from .engine import (
     HOLD_FINAL,
     LOWBALL,
     WHY_ACCEPTED_PLAIN,
+    WHY_ASK_DEAL,
     WHY_ACCEPTED_WORDS,
     WHY_BACKWARD,
     WHY_BETWEEN,
@@ -43,6 +44,7 @@ from .engine import (
     WHY_MET,
     WHY_NAMED,
     WHY_NEW_REASON,
+    WHY_NO_TERMS,
     WHY_NO_ROOM,
     WHY_OVERBID,
     WHY_REPEAT,
@@ -88,9 +90,20 @@ def brief_lines(logic: ScenarioLogic) -> List[str]:
         lines.append(
             f"The {neg.label} is being negotiated, and the simulator keeps the numbers, not you."
         )
+        if neg.pays:
+            # The one who is paid needs no telling. The one who pays, told of
+            # "your fee", soon speaks as if it were the one earning it.
+            lines.append(
+                f"- You are the one who pays it, and {neg.player_party} is the one who is paid. Offer to "
+                f"pay a figure; never speak as if you were charging it, or doing the work it pays for."
+            )
         lines.append(
             f"- Just before the player's line each turn comes a RULING. It states what {neg.player_party} "
-            f"offers in that line, how it compares with your {neg.label}, and the one move you make."
+            + (
+                "asks for in that line, how it compares with your offer, and the one move you make."
+                if neg.pays else
+                f"offers in that line, how it compares with your {neg.label}, and the one move you make."
+            )
         )
         lines.append(
             f"- Offer or agree to a {neg.label} only if the RULING gives it to you. Never work one "
@@ -146,24 +159,25 @@ def position_lines(logic: ScenarioLogic, state: LogicState) -> List[str]:
     neg = logic.negotiation
     if neg is not None and state.position is not None:
         standing = format_amount(state.position, neg.unit)
+        on_table = "What you have offered to pay" if neg.pays else f"Your {neg.label} on the table"
         if state.agreed is not None:
             lines.append(f"The deal is made at {format_amount(state.agreed, neg.unit)}. Do not reopen it.")
         elif state.final_offered:
             terms = f", {neg.final.note}" if neg.final is not None and neg.final.note else ""
-            lines.append(f"Your {neg.label} on the table: {standing}{terms}. It is your final offer.")
+            lines.append(f"{on_table}: {standing}{terms}. It is your final offer.")
             if state.plain_position is not None and neg.final is not None and neg.final.conditional:
                 lines.append(
-                    f"Without those terms your {neg.label} is "
+                    f"Without those terms your {'offer' if neg.pays else neg.label} is "
                     f"{format_amount(state.plain_position, neg.unit)}. That offer stands too."
                 )
         elif neg.nothing_yet(state.position):
             lines.append(f"You have put no {neg.label} on the table yet.")
         else:
-            lines.append(f"Your {neg.label} on the table: {standing}.")
+            lines.append(f"{on_table}: {standing}.")
         if state.last_offer is not None and state.agreed is None:
             party = neg.player_party
             lines.append(
-                f"{party[:1].upper() + party[1:]}'s last offer: "
+                f"{party[:1].upper() + party[1:]}'s last {'ask' if neg.pays else 'offer'}: "
                 f"{format_amount(state.last_offer, neg.unit)}."
                 + (
                     " You have come to it: all that is left is their yes."
@@ -321,6 +335,25 @@ def _row_text(logic: ScenarioLogic, row: Dict[str, Any], who: str) -> str:
         # the turn was ruled on without it.
         mentioned = format_amount(float(named), neg.unit)
         doing = "offering" if neg.player_wants == "lower" else "asking for"
+        total = row.get("named_total")
+        if isinstance(total, (int, float)) and neg.on_top_of is not None and not row.get("attached"):
+            # "6,300 for all eight pages", on a contract for 4,800.
+            came_to = (
+                f"You named {format_amount(float(total), neg.unit)} in all, which is {mentioned} on top of the "
+                f"{format_amount(neg.on_top_of, neg.unit)} already agreed."
+            )
+            if why != WHY_NAMED:
+                return f"{came_to} {_row_text(logic, {k: v for k, v in row.items() if k != 'named'}, who)}"
+            return f"{came_to} " + (
+                f"{who} asked whether you were {doing} that, and nothing else changed."
+                if row.get("asked_offer") is not None else "Nothing changed."
+            )
+        if row.get("attached"):
+            asked = (
+                f"{who} asked whether that was the {neg.label} on its own, and nothing else changed."
+                if row.get("asked_offer") is not None else "Nothing changed."
+            )
+            return f"You named {mentioned} with something more attached to it, and no deal is closed on that. {asked}"
         if why == WHY_NAMED:
             asked = (
                 f"{who} asked whether you were {doing} it, and nothing else changed."
@@ -344,6 +377,11 @@ def _row_text(logic: ScenarioLogic, row: Dict[str, Any], who: str) -> str:
     note = f", {neg.final.note}" if neg.final is not None and neg.final.note else ""
     terms = note if row.get("with_terms") else ""
     if kind == ACCEPT:
+        if row.get("answered_deal"):
+            if nothing:
+                return f"{who} had asked whether that was a yes at no extra cost, and you said yes."
+            close = "," if terms else ""
+            return f"{who} had asked whether {stands}{terms}{close} was a deal, and you said yes."
         if why == WHY_ACCEPTED_PLAIN:
             return f"You took {stands}, without the terms of {who}'s last offer."
         if nothing:
@@ -352,6 +390,13 @@ def _row_text(logic: ScenarioLogic, row: Dict[str, Any], who: str) -> str:
             return f"You accepted {stands}{terms}."
         return f"You offered {said}{terms}. {who} would have gone at least that far, and took it."
     if kind == LOWBALL:
+        standing = row.get("plain")
+        if isinstance(standing, (int, float)):
+            # Both offers stood, and the last one is not said without its terms.
+            stayed = (
+                f"{who}'s two offers stood: {stands}{note}, or "
+                f"{format_amount(float(standing), neg.unit)} without those terms"
+            )
         return (
             f"You offered {said}: too far out for {who} to treat as serious. "
             f"Nothing said that turn earned a step; {stayed}."
@@ -376,6 +421,43 @@ def _row_text(logic: ScenarioLogic, row: Dict[str, Any], who: str) -> str:
     plain = row.get("plain")
     if why == WHY_WHICH:
         return f"You said yes, but not to which of {who}'s two offers. {who} asked. No deal yet."
+    if why == WHY_ASK_DEAL:
+        asked = (
+            f"{who} asked whether it was a deal" if row.get("asked_deal") is not None
+            else f"{who} did not take it for a deal"
+        )
+        after = row.get("deal_after")
+        own = row.get("asked_deal")
+        named_own = format_amount(float(own), neg.unit) if isinstance(own, (int, float)) else stands
+        if row.get("attached"):
+            on_its_own = " on its own" if row.get("asked_deal") is not None else ""
+            return (
+                f"You said yes to {named_own} with something more attached to it, and no deal is closed on that. "
+                f"{asked}{on_its_own}. No deal yet."
+            )
+        if after == "terms":
+            return (
+                f"You named {named_own}, and said something else of it than what it comes with "
+                f"({note.lstrip(', ')}). {asked} on those terms. No deal yet."
+            )
+        if after == "picked":
+            # One of the two offers, called by its terms: the last offer has them.
+            with_its_terms = note if isinstance(own, (int, float)) and isinstance(
+                position, (int, float)
+            ) and same(float(own), float(position)) else ""
+            return (
+                f"You named one of {who}'s two offers, {named_own}{with_its_terms}, without plainly "
+                f"taking it. {asked}. No deal yet."
+            )
+        if after == "named":
+            return f"You named {named_own} without plainly taking it. {asked}. No deal yet."
+        what = "doing it for nothing" if nothing else stands
+        return f"You said yes, but not in words that plainly took {what}. {asked}. No deal yet."
+    if why == WHY_NO_TERMS:
+        return (
+            f"You asked for {said} without its terms ({note.lstrip(', ')}). {who} had offered it only "
+            "with them, so no deal."
+        )
     if why == WHY_BETWEEN and isinstance(plain, (int, float)):
         return (
             f"You offered {said}, between {who}'s two offers: {stands}{note}, or "
@@ -434,6 +516,8 @@ def _stage_how(logic: ScenarioLogic, stage: Any) -> str:
         )
     if stage.counts_earlier:
         parts.append("Doing it earlier in the conversation counts too.")
+    if logic.order is not None and stage is logic.stages[-1]:
+        parts.append("A line that orders more, takes something off or asks something is answered first.")
     return " ".join(parts)
 
 
@@ -463,8 +547,13 @@ def _stage_row(logic: ScenarioLogic, row: Dict[str, Any]) -> Dict[str, Any]:
     text = ""
     order = logic.order
     bought = ""
+    if order is not None and isinstance(row.get("cancelled"), list):
+        bought = "You took off the bill: " + ", ".join(
+            f"{count} × {order.item(item_id).label if order.item(item_id) else item_id}"
+            for item_id, count in row["cancelled"]
+        ) + "."
     if order is not None and isinstance(row.get("ordered"), list):
-        bought = "You ordered: " + ", ".join(
+        bought = (bought + " " if bought else "") + "You ordered: " + ", ".join(
             f"{count} × {order.item(item_id).label if order.item(item_id) else item_id}"
             for item_id, count in row["ordered"]
         ) + "."

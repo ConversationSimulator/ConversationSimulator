@@ -688,3 +688,87 @@ public_persona:
   demeanor: Neutral
 private_persona: {}
 """
+
+
+# ---------------------------------------------------------------------------
+# Scenario logic: the words for a last offer's terms
+# ---------------------------------------------------------------------------
+
+_OFFICIAL_PACKS = Path(__file__).resolve().parents[3] / "packs" / "official"
+
+
+def _negotiation_pack(tmp_path, scenario: str, change) -> Path:
+    """The shipped negotiation pack, with ``change`` made to one scenario's negotiation block."""
+    import shutil
+
+    import yaml
+
+    pack_dir = tmp_path / "everyday-negotiation"
+    shutil.copytree(_OFFICIAL_PACKS / "everyday-negotiation", pack_dir)
+    path = pack_dir / "scenarios" / f"{scenario}.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    change(doc["logic"]["negotiation"])
+    path.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return pack_dir
+
+
+def _logic_issues(result, rule_id: str):
+    return [issue for issue in result.errors if issue.rule_id == rule_id]
+
+
+def test_the_shipped_negotiation_pack_copied_as_it_is_validates(tmp_path):
+    result = validate_pack_dir(_negotiation_pack(tmp_path, "apartment_lease_renewal", lambda neg: None))
+    assert result.errors == []
+
+
+def test_words_for_a_last_offers_terms_that_its_note_does_not_use_are_refused(tmp_path):
+    # The note is how the scenario's own lines say the terms. Listed in other
+    # words, every one of those lines would fail the check they are held to.
+    pack_dir = _negotiation_pack(
+        tmp_path, "apartment_lease_renewal", lambda neg: neg["final"].update(terms=["two year", "24 month"])
+    )
+    issues = _logic_issues(validate_pack_dir(pack_dir), "LOGIC_LINE_BREAKS_RULING")
+    assert len(issues) == 1
+    assert issues[0].pointer == "/logic/negotiation/final"
+    assert "final.terms (two year, 24 month): none of these words is in the note" in issues[0].message
+
+
+def test_a_closing_line_that_leaves_a_last_offers_terms_out_is_refused(tmp_path):
+    pack_dir = _negotiation_pack(
+        tmp_path, "apartment_lease_renewal",
+        lambda neg: neg["lines"].update(accept="{price}. I'll draw up the renewal."),
+    )
+    issues = _logic_issues(validate_pack_dir(pack_dir), "LOGIC_LINE_BREAKS_RULING")
+    assert len(issues) == 1
+    assert issues[0].pointer == "/logic/negotiation/lines"
+    assert "never what it comes with (on an 18-month lease)" in issues[0].message
+
+
+@pytest.mark.parametrize("key, line", [
+    ("in_place", "¡Marchando {items}!"),
+    ("how_many", "¿Te apetece {items}?"),
+    ("which_off", "¿Prefieres {items}?"),
+])
+def test_a_line_that_does_not_ask_what_an_order_leaves_open_is_refused(tmp_path, key, line):
+    import shutil
+
+    import yaml
+
+    pack_dir = tmp_path / "language-cafe"
+    shutil.copytree(_OFFICIAL_PACKS / "language-cafe", pack_dir)
+    path = pack_dir / "scenarios" / "spanish_coffee.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["logic"]["order"]["lines"][key] = line
+    path.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    issues = _logic_issues(validate_pack_dir(pack_dir), "LOGIC_LINE_BREAKS_RULING")
+    assert len(issues) == 1 and issues[0].pointer == "/logic/order/lines"
+    assert f"order.lines.{key}[0]" in issues[0].message and "{items}" in issues[0].suggested_fix
+
+
+def test_words_for_terms_on_a_last_offer_that_has_none_are_refused(tmp_path):
+    # Ray's last offer has a note ("with four new tires") and no conditions.
+    pack_dir = _negotiation_pack(
+        tmp_path, "used_car_negotiation", lambda neg: neg["final"].update(terms=["new tires"])
+    )
+    issues = _logic_issues(validate_pack_dir(pack_dir), "LOGIC_NOT_ENFORCEABLE")
+    assert len(issues) == 1 and "only a last offer with terms" in issues[0].message

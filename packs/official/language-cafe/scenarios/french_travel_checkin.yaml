@@ -114,6 +114,7 @@ difficulty:
       description: "Marie is busy and speaks at full native speed. She volunteers nothing, corrects nothing, and moves the check-in along."
 events:
   - id: comprehension_low
+    label: Marie is making it easier to follow
     when:
       type: variable_below
       variable: comprehension
@@ -125,6 +126,7 @@ events:
       but kind. Do not make the player feel embarrassed.
     repeat: false
   - id: repair_strategy_used
+    label: Marie is happy to say it again
     when:
       type: variable_above
       variable: repair_count
@@ -135,6 +137,7 @@ events:
       continue. This is excellent communicative behaviour to encourage.
     repeat: true
   - id: confidence_building
+    label: Marie is talking more freely with you
     when:
       type: variable_above
       variable: confidence
@@ -246,6 +249,8 @@ logic:
       detect:
         phrases:
           - s'il vous plaît
+          - sil vous plaît
+          - si vous plaît
           - svp
           - merci
           - je vous en prie

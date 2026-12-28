@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { RefObject } from 'react'
+import type { KeyboardEvent, RefObject } from 'react'
 import type { HandsFreeNotice, HandsFreePhase } from '../lib/handsFreeLoop'
 import { formatNumber, useTranslation } from '../i18n'
 import './HandsFreeStatus.css'
@@ -14,6 +14,8 @@ export interface HandsFreeStatusProps {
   quietMs: number
   /** Quiet needed before the turn is sent. */
   waitMs: number
+  /** Whole seconds left of a turn whose limit is near, 0 once it is reached; null until then. */
+  turnLeftSeconds?: number | null
   /** The character's name when the pack gives one. */
   counterpartName?: string | null
   /**
@@ -66,6 +68,7 @@ export default function HandsFreeStatus({
   userPaused,
   quietMs,
   waitMs,
+  turnLeftSeconds = null,
   counterpartName,
   voiceStopped = false,
   meterRef,
@@ -86,8 +89,17 @@ export default function HandsFreeStatus({
         : t('handsFree.title.lockedUnnamed')
       : t(`handsFree.title.${kind}`)
 
-  const detail =
-    kind === 'listening'
+  const micOpen = kind === 'listening' || kind === 'hearing' || kind === 'pausing'
+  const speaking = kind === 'hearing' || kind === 'pausing'
+  // A turn can only be so long. Its last seconds are counted down, so the
+  // player hears no turn end that they did not see coming.
+  const nearLimit = speaking && turnLeftSeconds !== null
+
+  const detail = nearLimit
+    ? turnLeftSeconds > 0
+      ? t('handsFree.detail.limitLeft', { seconds: formatNumber(turnLeftSeconds, locale) })
+      : t('handsFree.detail.limitReached')
+    : kind === 'listening'
       ? named
         ? t('handsFree.detail.listeningNamed', { name, seconds })
         : t('handsFree.detail.listeningUnnamed', { seconds })
@@ -97,20 +109,20 @@ export default function HandsFreeStatus({
           : t('handsFree.detail.pausingUnnamed', { seconds })
         : t(`handsFree.detail.${kind}`)
 
-  // Said aloud only when whose turn it is changes. Listening, hearing and
-  // the wait share one line on purpose: a screen reader that spoke each time
-  // the player paused would talk over them, and into their microphone.
-  const announcement =
-    kind === 'locked'
+  // Said aloud only while the microphone is off. A screen reader speaks
+  // through the same speakers the microphone listens to: a line read out as
+  // the microphone opened would be recorded as the player's own words and
+  // sent as their turn. So the line for the other person's turn says ahead of
+  // time that the microphone opens by itself, and nothing is read out when it
+  // does, nor while the player is speaking or pausing.
+  const announcement = micOpen
+    ? ''
+    : kind === 'locked'
       ? named
         ? t('handsFree.announce.lockedNamed', { name })
         : t('handsFree.announce.lockedUnnamed')
-      : kind === 'listening' || kind === 'hearing' || kind === 'pausing'
-        ? t('handsFree.announce.listening')
-        : t(`handsFree.announce.${kind}`)
+      : t(`handsFree.announce.${kind}`)
 
-  const micOpen = kind === 'listening' || kind === 'hearing' || kind === 'pausing'
-  const speaking = kind === 'hearing' || kind === 'pausing'
   const locked = kind === 'locked'
 
   const shown = Math.max(0, Math.min(waitMs, quietMs))
@@ -127,6 +139,8 @@ export default function HandsFreeStatus({
       ? t('handsFree.notice.kept')
       : notice === 'stt_unavailable'
         ? t('handsFree.notice.sttUnavailable')
+        : notice === 'mic_lost' && (kind === 'listening' || kind === 'paused')
+          ? t('handsFree.notice.micLost')
         : notice === 'not_heard' && (kind === 'listening' || kind === 'paused')
           ? t('handsFree.notice.notHeard')
           : voiceStopped && (micOpen || kind === 'paused')
@@ -144,12 +158,30 @@ export default function HandsFreeStatus({
       : t('handsFree.mic.lockedLabelUnnamed')
     : micText
 
+  // The keys of the conversation, for a control here that has the focus. The
+  // page takes them when nothing has it; a focused button would otherwise
+  // take them for itself, and Enter on the microphone control would pause
+  // listening when the screen says it sends. Each other button keeps its own
+  // Enter and Space: that is how a keyboard presses it.
+  function handleKeyDown(e: KeyboardEvent<HTMLElement>) {
+    if (!speaking || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
+    const onMic = (e.target as Element | null)?.closest?.('.hands-free-mic') != null
+    if (e.key === 'Enter' && onMic) {
+      e.preventDefault()
+      onSendNow()
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      onStartOver()
+    }
+  }
+
   return (
     <section
       className={`hands-free is-${kind}`}
       aria-label={t('handsFree.regionLabel')}
       data-testid="hands-free-status"
       data-phase={kind}
+      onKeyDown={handleKeyDown}
     >
       <div className="hands-free-row">
         <button
@@ -177,7 +209,10 @@ export default function HandsFreeStatus({
             {micOpen && <span className="hands-free-live" aria-hidden="true" />}
             {title}
           </p>
-          <p className="hands-free-detail" data-testid="hands-free-detail">
+          <p
+            className={`hands-free-detail${nearLimit ? ' is-limit' : ''}`}
+            data-testid="hands-free-detail"
+          >
             {detail}
           </p>
         </div>
@@ -214,8 +249,13 @@ export default function HandsFreeStatus({
         </div>
       )}
 
+      {/* Shown, and not read out, while the microphone is open: see above. */}
       {noticeText && (
-        <p className="hands-free-notice" role="status" data-testid="hands-free-notice">
+        <p
+          className="hands-free-notice"
+          role={micOpen ? undefined : 'status'}
+          data-testid="hands-free-notice"
+        >
           {noticeText}
         </p>
       )}

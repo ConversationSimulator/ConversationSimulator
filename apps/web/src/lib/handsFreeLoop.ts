@@ -17,11 +17,14 @@
 // (hooks/useHandsFreeLoop.ts) feeds it loudness samples and does what it says.
 
 export type HandsFreePhase =
-  /** The loop is not running: another input mode, no microphone, or the session is over. */
+  /**
+   * The loop is not running (another input mode, or the session is over), or
+   * it is the player's turn and there is no microphone to open.
+   */
   | 'off'
   /** The other person is thinking or speaking. The microphone is off. */
   | 'locked'
-  /** It is the player's turn; a short guard runs before the microphone opens. */
+  /** It is the player's turn: the microphone opens on the next tick. */
   | 'opening'
   /** The microphone is open and no speech has been heard yet. */
   | 'listening'
@@ -36,6 +39,15 @@ export type HandsFreePhase =
   /** The player paused listening. */
   | 'paused'
 
+/** Whether there is a microphone for the loop to open. */
+export type HandsFreeMicrophone =
+  /** There is one, and the loop may open it. */
+  | 'ready'
+  /** There is one, and something else needs it for a moment (the listening settings). */
+  | 'busy'
+  /** There is none: it was not allowed yet, or it was unplugged. */
+  | 'none'
+
 export type HandsFreeNotice =
   | 'none'
   /** The recording held no words. */
@@ -49,6 +61,8 @@ export type HandsFreeNotice =
    * to them instead of being sent, and listening was paused.
    */
   | 'kept'
+  /** The microphone went away while the player was talking, so that was not sent. */
+  | 'mic_lost'
 
 export interface HandsFreeConfig {
   /** Quiet needed, after speech, before the turn is sent. */
@@ -59,9 +73,26 @@ export interface HandsFreeConfig {
   resumeMs: number
   /** Quiet needed before the wait is shown, so the gaps between words do not flash it. */
   pauseShowMs: number
-  /** Delay between the other person finishing and the microphone opening. */
-  guardMs: number
-  /** Longest recording, measured from when the microphone opened. */
+  /**
+   * A sound that was there as the microphone opened counts as speech only once
+   * it has gone on this long: it may be the last of the other person's voice
+   * in the room. The microphone itself does not wait. People answer within a
+   * fifth of a second, and what they say before it opens is lost.
+   */
+  tailMs: number
+  /** How long one turn may be, counted from the player's first word. */
+  maxSpeechMs: number
+  /** How long before that limit the player is shown it coming. */
+  limitNoticeMs: number
+  /**
+   * Past the limit the turn ends at the player's next pause, not in the
+   * middle of a word. This is how long that pause may take to come.
+   */
+  limitGraceMs: number
+  /**
+   * Longest recording, measured from when the microphone opened. A backstop:
+   * it is longer than the wait for a first word, the limit and its grace.
+   */
   maxRecordingMs: number
   /** A recording that has heard nothing for this long is started again. */
   listenWindowMs: number
@@ -90,8 +121,11 @@ export const DEFAULT_HANDS_FREE_CONFIG: HandsFreeConfig = {
   onsetMs: 150,
   resumeMs: 100,
   pauseShowMs: 350,
-  guardMs: 250,
-  maxRecordingMs: 59_500,
+  tailMs: 200,
+  maxSpeechMs: 120_000,
+  limitNoticeMs: 20_000,
+  limitGraceMs: 10_000,
+  maxRecordingMs: 158_000,
   listenWindowMs: 20_000,
   threshold: DEFAULT_SPEECH_THRESHOLD,
   releaseRatio: 0.6,
@@ -100,6 +134,12 @@ export const DEFAULT_HANDS_FREE_CONFIG: HandsFreeConfig = {
   preRollMs: 600,
   postRollMs: 500,
 }
+
+/**
+ * How long the recorder may be left running for the loop, in seconds. Only a
+ * loop that stopped looking at the clock would ever let it come to this.
+ */
+export const HANDS_FREE_RECORDER_SECONDS = 165
 
 /** The part of a recording to keep, in milliseconds from its start. */
 export interface HandsFreeTrim {
@@ -110,14 +150,14 @@ export interface HandsFreeTrim {
 
 export interface HandsFreeState {
   phase: HandsFreePhase
-  /** The loop is switched on: hands-free mode, a microphone, a live session. */
+  /** The loop is switched on: hands-free mode, in a live session. */
   running: boolean
+  /** Whether there is a microphone to open when it is the player's turn. */
+  microphone: HandsFreeMicrophone
   /** The other person is thinking or speaking, or the conversation cannot take a turn. */
   counterpartBusy: boolean
   /** The player paused listening. */
   userPaused: boolean
-  /** When the guard before the microphone opens ends. */
-  openAt: number | null
   /** When the current recording began. */
   recordingStartedAt: number | null
   /** Start of the current run of loud audio that has not yet counted as speech. */
@@ -140,6 +180,8 @@ export interface HandsFreeState {
 export type HandsFreeEvent =
   /** The loop was switched on or off. */
   | { type: 'configure'; running: boolean; now: number }
+  /** The microphone went away, came back, or is needed elsewhere for a moment. */
+  | { type: 'microphone'; microphone: HandsFreeMicrophone; now: number }
   /** The other person started or stopped being busy. */
   | { type: 'counterpart'; busy: boolean; now: number }
   /** Time passed. `level` is the microphone's loudness when it is open. */
@@ -184,11 +226,11 @@ export function initialHandsFreeState(): HandsFreeState {
   return {
     phase: 'off',
     running: false,
+    microphone: 'ready',
     // Until told otherwise the other person has the floor: a loop that
     // assumed the opposite would open the microphone over the opening line.
     counterpartBusy: true,
     userPaused: false,
-    openAt: null,
     recordingStartedAt: null,
     loudSince: null,
     speechStartedAt: null,
@@ -213,8 +255,24 @@ export function silenceElapsedMs(state: HandsFreeState, now: number, waitMs: num
   return Math.max(0, Math.min(waitMs, now - state.silenceSince))
 }
 
+/**
+ * What is left of a turn whose limit is near, in milliseconds: 0 once it has
+ * been reached. Null while there is plenty left, or nobody is speaking.
+ */
+export function turnLeftMs(
+  state: HandsFreeState,
+  now: number,
+  config: HandsFreeConfig = DEFAULT_HANDS_FREE_CONFIG,
+): number | null {
+  if (state.speechStartedAt === null || (state.phase !== 'hearing' && state.phase !== 'pausing')) return null
+  const left = config.maxSpeechMs - (now - state.speechStartedAt)
+  return left > config.limitNoticeMs ? null : Math.max(0, left)
+}
+
+/** How long the loudness takes to be measured after the microphone opens. */
+const OPENING_READINGS_MS = 100
+
 const NO_UTTERANCE = {
-  openAt: null,
   recordingStartedAt: null,
   loudSince: null,
   speechStartedAt: null,
@@ -225,12 +283,13 @@ const NO_UTTERANCE = {
 } as const
 
 /** Where the loop rests when the microphone is not open. */
-function settle(state: HandsFreeState, now: number, guardMs: number): HandsFreeState {
+function settle(state: HandsFreeState): HandsFreeState {
   const base: HandsFreeState = { ...state, ...NO_UTTERANCE, awaitingReplySince: null }
   if (!state.running) return { ...base, phase: 'off' }
   if (state.userPaused) return { ...base, phase: 'paused' }
   if (state.counterpartBusy) return { ...base, phase: 'locked' }
-  return { ...base, phase: 'opening', openAt: now + guardMs }
+  if (state.microphone !== 'ready') return { ...base, phase: 'off' }
+  return { ...base, phase: 'opening' }
 }
 
 /** The stretch of the recording that holds the utterance, with a little either side. */
@@ -241,6 +300,11 @@ function utteranceTrim(state: HandsFreeState, config: HandsFreeConfig, endAt: nu
     startMs: Math.max(0, speechAt - startedAt - config.preRollMs),
     endMs: Math.max(0, endAt - startedAt) + config.postRollMs,
   }
+}
+
+/** Whether a sound was there as the microphone opened, give or take the first readings of it. */
+function atOpening(state: HandsFreeState, loudSince: number): boolean {
+  return state.recordingStartedAt !== null && loudSince - state.recordingStartedAt <= OPENING_READINGS_MS
 }
 
 /** Close the recording and send it. */
@@ -259,11 +323,13 @@ function tick(state: HandsFreeState, now: number, level: number | undefined, con
   const on = config.threshold
   const release = on * config.releaseRatio
   const recordedFor = state.recordingStartedAt === null ? 0 : now - state.recordingStartedAt
-  const capReached = recordedFor >= config.maxRecordingMs
+  const spokenFor = state.speechStartedAt === null ? 0 : now - state.speechStartedAt
+  const limitReached = spokenFor >= config.maxSpeechMs
+  const capReached =
+    recordedFor >= config.maxRecordingMs || spokenFor >= config.maxSpeechMs + config.limitGraceMs
 
   switch (state.phase) {
     case 'opening': {
-      if (state.openAt === null || now < state.openAt) return same(state)
       return {
         state: { ...state, ...NO_UTTERANCE, phase: 'listening', recordingStartedAt: now },
         effects: [{ type: 'open_mic' }],
@@ -279,7 +345,7 @@ function tick(state: HandsFreeState, now: number, level: number | undefined, con
         !state.counterpartBusy &&
         now - state.awaitingReplySince >= config.submitGraceMs
       ) {
-        return same(settle(state, now, 0))
+        return same(settle(state))
       }
       return same(state)
     }
@@ -290,7 +356,7 @@ function tick(state: HandsFreeState, now: number, level: number | undefined, con
         if (level >= on) {
           if (loudSince === null) {
             loudSince = now
-          } else if (now - loudSince >= config.onsetMs) {
+          } else if (now - loudSince >= (atOpening(state, loudSince) ? config.tailMs : config.onsetMs)) {
             return same({
               ...state,
               phase: 'hearing',
@@ -306,8 +372,7 @@ function tick(state: HandsFreeState, now: number, level: number | undefined, con
         }
       }
       // Nothing heard for a while: start the recording again, so a long
-      // think before speaking is not sent as a long silence, and the length
-      // cap is counted from near the first word.
+      // think before speaking is not recorded, and not sent, as a long silence.
       if ((loudSince === null && recordedFor >= config.listenWindowMs) || capReached) {
         return {
           state: { ...state, loudSince: null, recordingStartedAt: now },
@@ -336,6 +401,8 @@ function tick(state: HandsFreeState, now: number, level: number | undefined, con
         return finish(next, utteranceTrim(next, config, lastLoudAt ?? silenceSince), now)
       }
       if (silenceSince !== null && now - silenceSince >= config.pauseShowMs) {
+        // Past the limit the turn ends at the first pause there is.
+        if (limitReached) return finish(next, utteranceTrim(next, config, lastLoudAt ?? silenceSince), now)
         return same({ ...next, phase: 'pausing', loudSince: null })
       }
       return same(next)
@@ -363,7 +430,8 @@ function tick(state: HandsFreeState, now: number, level: number | undefined, con
       // While the player may be starting to speak again the turn is not
       // sent: cutting them off at the last instant is the one thing this
       // loop exists to prevent.
-      if (loudSince === null && state.silenceSince !== null && now - state.silenceSince >= config.waitMs) {
+      const waitedOut = state.silenceSince !== null && now - state.silenceSince >= config.waitMs
+      if (loudSince === null && (waitedOut || limitReached)) {
         return finish(next, utteranceTrim(next, config, heardUntil), now)
       }
       return loudSince === state.loudSince ? same(state) : same(next)
@@ -379,7 +447,7 @@ function tick(state: HandsFreeState, now: number, level: number | undefined, con
         now - state.closingSince >= config.audioGraceMs
       ) {
         return {
-          state: settle({ ...state, notice: 'not_heard' }, now, 0),
+          state: settle({ ...state, notice: 'not_heard' }),
           effects: [{ type: 'close_mic' }],
         }
       }
@@ -421,7 +489,31 @@ export function handsFreeStep(
           effects: drop ? [{ type: 'close_mic' }] : [],
         }
       }
-      return same(settle({ ...state, running: true }, event.now, config.guardMs))
+      return same(settle({ ...state, running: true }))
+    }
+
+    case 'microphone': {
+      if (event.microphone === state.microphone) return same(state)
+      const next: HandsFreeState = { ...state, microphone: event.microphone }
+      if (!state.running) return same(next)
+      if (event.microphone === 'ready') {
+        return same(state.phase === 'off' ? settle(next) : next)
+      }
+      if (isMicOpen(state.phase)) {
+        // What was being recorded ends here and is not sent: half a sentence
+        // is not what the player meant to say. When it was the microphone
+        // that went, they are told so.
+        const cutOff = event.microphone === 'none' && state.phase !== 'listening'
+        return {
+          state: settle({ ...next, notice: cutOff ? 'mic_lost' : next.notice }),
+          effects: [{ type: 'close_mic' }],
+        }
+      }
+      if (state.phase === 'opening') return same(settle(next))
+      // Words already recorded are still sent, the other person is still
+      // heard out, and a pause is still a pause: all that waits for a
+      // microphone is opening it.
+      return same(next)
     }
 
     case 'counterpart': {
@@ -438,20 +530,20 @@ export function handsFreeStep(
       if (event.busy) {
         switch (state.phase) {
           case 'opening':
-            return same(settle(next, event.now, 0))
+            return same(settle(next))
           case 'listening':
           case 'hearing':
           case 'pausing':
             // The other person has the floor: whatever was being said is not
             // sent over them.
-            return { state: settle(next, event.now, 0), effects: [{ type: 'close_mic' }] }
+            return { state: settle(next), effects: [{ type: 'close_mic' }] }
           case 'sending':
             return {
-              state: settle(next, event.now, 0),
+              state: settle(next),
               effects: state.pendingTrim !== null ? [{ type: 'close_mic' }] : [],
             }
           case 'reviewing':
-            return same(settle(next, event.now, 0))
+            return same(settle(next))
           case 'locked':
             // The reply this turn was waiting for has started.
             return same({ ...next, awaitingReplySince: null })
@@ -459,7 +551,7 @@ export function handsFreeStep(
             return same(next)
         }
       }
-      if (state.phase === 'locked') return same(settle(next, event.now, config.guardMs))
+      if (state.phase === 'locked') return same(settle(next))
       return same(next)
     }
 
@@ -469,9 +561,9 @@ export function handsFreeStep(
     case 'pause': {
       if (!state.running || state.userPaused) return same(state)
       const next = { ...state, userPaused: true }
-      if (state.phase === 'opening') return same(settle(next, event.now, 0))
+      if (state.phase === 'opening') return same(settle(next))
       if (isMicOpen(state.phase)) {
-        return { state: settle(next, event.now, 0), effects: [{ type: 'close_mic' }] }
+        return { state: settle(next), effects: [{ type: 'close_mic' }] }
       }
       // Locked, sending or reviewing: what is under way finishes, and the
       // loop then rests paused instead of opening the microphone.
@@ -486,7 +578,7 @@ export function handsFreeStep(
         // What the pause was for is over once the player resumes.
         notice: state.notice === 'stt_unavailable' || state.notice === 'kept' ? 'none' : state.notice,
       }
-      if (state.phase === 'paused') return same(settle(next, event.now, 0))
+      if (state.phase === 'paused') return same(settle(next))
       return same(next)
     }
 
@@ -548,15 +640,15 @@ export function handsFreeStep(
           // The turn these words answered failed. They were handed back to
           // the player, who decides what happens to them: listening stops
           // until they resume it, so nothing is said over the decision.
-          return same(settle({ ...state, notice: 'kept', userPaused: true }, event.now, 0))
+          return same(settle({ ...state, notice: 'kept', userPaused: true }))
         case 'empty':
-          return same(settle({ ...state, notice: 'not_heard' }, event.now, 0))
+          return same(settle({ ...state, notice: 'not_heard' }))
         case 'failed':
-          return same(settle({ ...state, notice: 'stt_failed' }, event.now, 0))
+          return same(settle({ ...state, notice: 'stt_failed' }))
         case 'unavailable':
           // Without speech-to-text every further recording would fail the
           // same way, so listening stops until the player resumes it.
-          return same(settle({ ...state, notice: 'stt_unavailable', userPaused: true }, event.now, 0))
+          return same(settle({ ...state, notice: 'stt_unavailable', userPaused: true }))
       }
       return same(state)
     }
@@ -564,7 +656,7 @@ export function handsFreeStep(
     case 'review': {
       if (state.phase !== 'reviewing') return same(state)
       if (event.outcome === 'confirmed') return same({ ...state, phase: 'sending', pendingTrim: null })
-      return same(settle(state, event.now, 0))
+      return same(settle(state))
     }
   }
 }

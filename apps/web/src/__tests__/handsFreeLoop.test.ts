@@ -2,6 +2,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   DEFAULT_HANDS_FREE_CONFIG,
+  HANDS_FREE_RECORDER_SECONDS,
   MIN_ADAPTIVE_THRESHOLD,
   adaptiveThreshold,
   handsFreeStep,
@@ -10,6 +11,7 @@ import {
   isMicOpen,
   learnAmbient,
   silenceElapsedMs,
+  turnLeftMs,
   type HandsFreeConfig,
   type HandsFreeEffect,
   type HandsFreeEvent,
@@ -64,6 +66,9 @@ function makeLoop(overrides: Partial<HandsFreeConfig> = {}) {
     get quiet() {
       return silenceElapsedMs(state, now, config.waitMs)
     },
+    get left() {
+      return turnLeftMs(state, now, config)
+    },
   }
 }
 
@@ -72,7 +77,7 @@ function listening(overrides: Partial<HandsFreeConfig> = {}) {
   const loop = makeLoop(overrides)
   loop.send({ type: 'configure', running: true })
   loop.send({ type: 'counterpart', busy: false })
-  loop.run(250)
+  loop.run(50)
   expect(loop.state.phase).toBe('listening')
   return loop
 }
@@ -80,6 +85,7 @@ function listening(overrides: Partial<HandsFreeConfig> = {}) {
 /** A loop that has heard the player start to speak. */
 function hearing(overrides: Partial<HandsFreeConfig> = {}) {
   const loop = listening(overrides)
+  loop.run(200, QUIET)
   loop.run(200, LOUD)
   expect(loop.state.phase).toBe('hearing')
   return loop
@@ -117,24 +123,24 @@ describe('handsFreeLoop: opening the microphone', () => {
     expect(loop.state.phase).toBe('locked')
   })
 
-  it('opens the microphone by itself once the other person has finished, after a short guard', () => {
+  // People answer within a fifth of a second. What is said before the
+  // microphone opens is lost, and with it the first word of the answer.
+  it('opens the microphone by itself the moment the other person has finished', () => {
     const loop = makeLoop()
     loop.send({ type: 'configure', running: true })
     loop.send({ type: 'counterpart', busy: false })
-    expect(loop.state.phase).toBe('opening')
-    // 200 ms: still inside the guard.
-    expect(loop.run(200)).toEqual([])
     expect(isMicOpen(loop.state.phase)).toBe(false)
-    expect(loop.run(50)).toEqual([{ type: 'open_mic' }])
+    // The very next event, with no time gone by.
+    expect(loop.send({ type: 'tick' })).toEqual([{ type: 'open_mic' }])
     expect(loop.state.phase).toBe('listening')
+    expect(loop.state.recordingStartedAt).toBe(loop.now)
     expect(loop.count('open_mic')).toBe(1)
   })
 
-  it('does not open if the other person starts again inside the guard', () => {
+  it('does not open if the other person has started again by then', () => {
     const loop = makeLoop()
     loop.send({ type: 'configure', running: true })
     loop.send({ type: 'counterpart', busy: false })
-    loop.run(100)
     // One more sentence was queued a moment after the line was complete.
     expect(loop.send({ type: 'counterpart', busy: true })).toEqual([])
     expect(loop.state.phase).toBe('locked')
@@ -165,6 +171,31 @@ describe('handsFreeLoop: hearing speech', () => {
     expect(loop.state.phase).toBe('listening')
     loop.run(50, LOUD)
     expect(loop.state.phase).toBe('hearing')
+  })
+
+  it('is not started by the last of the other person’s voice in the room', () => {
+    const loop = listening()
+    loop.run(200, LOUD)
+    expect(loop.state.phase).toBe('listening')
+    loop.run(1_000, QUIET)
+    expect(loop.state.phase).toBe('listening')
+    expect(loop.state.loudSince).toBeNull()
+    // That is over: what comes now is the player, and needs no more than usual.
+    loop.run(200, LOUD)
+    expect(loop.state.phase).toBe('hearing')
+  })
+
+  it('hears a player who answers as the microphone opens, from the first word', () => {
+    const loop = listening()
+    const openedAt = loop.now
+    loop.run(250, LOUD)
+    expect(loop.state.phase).toBe('hearing')
+    expect(loop.state.speechStartedAt).toBe(openedAt + 50)
+    loop.run(800, LOUD)
+    loop.run(WAIT + 50, QUIET)
+    expect(loop.send({ type: 'audio' })).toEqual([
+      { type: 'transcribe', trim: { startMs: 0, endMs: expect.any(Number) } },
+    ])
   })
 
   it('dates the start of speech from the first loud sample', () => {
@@ -360,7 +391,7 @@ describe('handsFreeLoop: sending', () => {
     const loop = sending()
     loop.send({ type: 'audio' })
     loop.send({ type: 'transcript', outcome: 'empty' })
-    loop.run(50)
+    loop.run(500)
     loop.run(200, LOUD)
     expect(loop.state.phase).toBe('hearing')
     expect(loop.state.notice).toBe('none')
@@ -561,17 +592,15 @@ describe('handsFreeLoop: locked while the other person replies', () => {
     expect(loop.count('open_mic')).toBe(1)
   })
 
-  it('opens again only when the other person has finished, after the guard', () => {
+  it('opens again only when the other person has finished, and then at once', () => {
     const loop = submitted()
     loop.send({ type: 'counterpart', busy: true })
     loop.run(8_000, LOUD)
 
     loop.send({ type: 'counterpart', busy: false })
-    expect(loop.state.phase).toBe('opening')
-    expect(loop.run(200, LOUD)).toEqual([])
     expect(loop.run(50, LOUD)).toEqual([{ type: 'open_mic' }])
     expect(loop.state.phase).toBe('listening')
-    // What was loud during the guard is not counted as speech already under way.
+    // What was loud before it opened is not counted as speech already under way.
     expect(loop.state.loudSince).toBeNull()
   })
 
@@ -707,19 +736,267 @@ describe('handsFreeLoop: pausing and resuming', () => {
   })
 })
 
-describe('handsFreeLoop: the length cap', () => {
-  it('sends what was captured when the player talks up to the cap', () => {
+describe('handsFreeLoop: a microphone that goes away', () => {
+  it('stops listening, and listens again when there is one', () => {
+    const loop = listening()
+    expect(loop.send({ type: 'microphone', microphone: 'none' })).toEqual([{ type: 'close_mic' }])
+    expect(loop.state.phase).toBe('off')
+    // Nothing was being said, so there is nothing to tell.
+    expect(loop.state.notice).toBe('none')
+    // No microphone is opened that is not there.
+    loop.run(10_000, QUIET)
+    expect(loop.count('open_mic')).toBe(1)
+
+    loop.send({ type: 'microphone', microphone: 'ready' })
+    expect(loop.state.phase).toBe('opening')
+    loop.run(250)
+    expect(loop.state.phase).toBe('listening')
+    expect(loop.count('open_mic')).toBe(2)
+  })
+
+  it('does not send half a sentence, and says that it was not sent', () => {
+    for (const pauseFirst of [false, true]) {
+      const loop = hearing()
+      loop.run(1_500, LOUD)
+      if (pauseFirst) loop.run(1_000, QUIET)
+      expect(loop.state.phase).toBe(pauseFirst ? 'pausing' : 'hearing')
+      expect(loop.send({ type: 'microphone', microphone: 'none' })).toEqual([{ type: 'close_mic' }])
+      expect(loop.state).toMatchObject({ phase: 'off', notice: 'mic_lost' })
+      expect(loop.count('transcribe')).toBe(0)
+      expect(loop.count('stop_recording')).toBe(0)
+
+      // Still said once listening again, until the player speaks.
+      loop.send({ type: 'microphone', microphone: 'ready' })
+      loop.run(1_000, QUIET)
+      expect(loop.state).toMatchObject({ phase: 'listening', notice: 'mic_lost' })
+      loop.run(300, LOUD)
+      expect(loop.state).toMatchObject({ phase: 'hearing', notice: 'none' })
+    }
+  })
+
+  it('goes before the microphone was open: nothing to close', () => {
+    const loop = makeLoop()
+    loop.send({ type: 'configure', running: true })
+    loop.send({ type: 'counterpart', busy: false })
+    expect(loop.state.phase).toBe('opening')
+    expect(loop.send({ type: 'microphone', microphone: 'none' })).toEqual([])
+    expect(loop.state.phase).toBe('off')
+    loop.run(1_000)
+    expect(loop.count('open_mic')).toBe(0)
+  })
+
+  it('goes during the other person’s turn: they are heard out, and the turn waits for a microphone', () => {
+    const loop = submitted()
+    loop.send({ type: 'counterpart', busy: true })
+    expect(loop.send({ type: 'microphone', microphone: 'none' })).toEqual([])
+    expect(loop.state.phase).toBe('locked')
+    loop.send({ type: 'counterpart', busy: false })
+    expect(loop.state.phase).toBe('off')
+    loop.run(2_000)
+    loop.send({ type: 'microphone', microphone: 'ready' })
+    loop.run(250)
+    expect(loop.state.phase).toBe('listening')
+  })
+
+  it('goes and comes back during the other person’s turn: nothing is different', () => {
+    const loop = submitted()
+    loop.send({ type: 'counterpart', busy: true })
+    loop.send({ type: 'microphone', microphone: 'none' })
+    loop.send({ type: 'microphone', microphone: 'ready' })
+    expect(loop.state.phase).toBe('locked')
+    loop.run(5_000, LOUD)
+    expect(loop.state.phase).toBe('locked')
+    loop.send({ type: 'counterpart', busy: false })
+    loop.run(250)
+    expect(loop.state.phase).toBe('listening')
+  })
+
+  it('goes after the player had finished: their words are still sent', () => {
+    const loop = sending()
+    expect(loop.send({ type: 'microphone', microphone: 'none' })).toEqual([])
+    expect(loop.state.phase).toBe('sending')
+    expect(loop.send({ type: 'audio' }).map((e) => e.type)).toEqual(['transcribe'])
+    loop.send({ type: 'transcript', outcome: 'submitted' })
+    expect(loop.state).toMatchObject({ phase: 'locked', notice: 'none' })
+  })
+
+  it('goes with the last of the recording: given up like any that never arrives', () => {
+    const loop = sending()
+    loop.send({ type: 'microphone', microphone: 'none' })
+    loop.run(DEFAULT_HANDS_FREE_CONFIG.audioGraceMs + 50)
+    expect(loop.state).toMatchObject({ phase: 'off', notice: 'not_heard' })
+  })
+
+  it('goes while the player is checking their words: they can still send them', () => {
+    const loop = sending()
+    loop.send({ type: 'audio' })
+    loop.send({ type: 'transcript', outcome: 'review' })
+    expect(loop.send({ type: 'microphone', microphone: 'none' })).toEqual([])
+    expect(loop.state.phase).toBe('reviewing')
+    loop.send({ type: 'review', outcome: 'confirmed' })
+    expect(loop.state.phase).toBe('sending')
+  })
+
+  it('leaves a pause the player chose as it is, however the microphone comes and goes', () => {
+    for (const microphone of ['none', 'busy'] as const) {
+      const loop = listening()
+      loop.send({ type: 'pause' })
+      expect(loop.state.phase).toBe('paused')
+      expect(loop.send({ type: 'microphone', microphone })).toEqual([])
+      loop.send({ type: 'microphone', microphone: 'ready' })
+      loop.run(2_000, LOUD)
+      expect(loop.state).toMatchObject({ phase: 'paused', userPaused: true })
+      expect(loop.count('open_mic')).toBe(1)
+      loop.send({ type: 'resume' })
+      loop.run(50)
+      expect(loop.state.phase).toBe('listening')
+    }
+  })
+
+  it('remembers a pause, and the end of one, that came while there was none', () => {
+    const loop = listening()
+    loop.send({ type: 'microphone', microphone: 'none' })
+    loop.send({ type: 'pause' })
+    loop.send({ type: 'microphone', microphone: 'ready' })
+    expect(loop.state.phase).toBe('paused')
+
+    loop.send({ type: 'microphone', microphone: 'none' })
+    loop.send({ type: 'resume' })
+    expect(loop.state).toMatchObject({ phase: 'off', userPaused: false })
+    loop.send({ type: 'microphone', microphone: 'ready' })
+    expect(loop.state.phase).toBe('opening')
+  })
+
+  it('lent out for a moment, it drops what was being said without calling it a fault', () => {
     const loop = hearing()
-    const startedAt = loop.state.recordingStartedAt!
-    // Talking without a pause.
-    const cap = DEFAULT_HANDS_FREE_CONFIG.maxRecordingMs
-    loop.run(startedAt + cap - loop.now - 50, LOUD)
+    expect(loop.send({ type: 'microphone', microphone: 'busy' })).toEqual([{ type: 'close_mic' }])
+    expect(loop.state).toMatchObject({ phase: 'off', notice: 'none' })
+    loop.send({ type: 'microphone', microphone: 'ready' })
+    loop.run(250)
+    expect(loop.state.phase).toBe('listening')
+  })
+
+  it('takes being told twice, or before it is running, in its stride', () => {
+    const loop = listening()
+    const before = loop.state
+    expect(loop.send({ type: 'microphone', microphone: 'ready' })).toEqual([])
+    expect(loop.state).toBe(before)
+
+    const idle = makeLoop()
+    expect(idle.send({ type: 'microphone', microphone: 'none' })).toEqual([])
+    expect(idle.state.phase).toBe('off')
+    idle.send({ type: 'configure', running: true })
+    idle.send({ type: 'counterpart', busy: false })
+    expect(idle.state.phase).toBe('off')
+  })
+})
+
+describe('handsFreeLoop: how long a turn can be', () => {
+  const { maxSpeechMs, limitNoticeMs, limitGraceMs, pauseShowMs } = DEFAULT_HANDS_FREE_CONFIG
+  /** Talk without a pause until `ms` after the first word. */
+  function talkUntil(loop: ReturnType<typeof makeLoop>, ms: number) {
+    loop.run(loop.state.speechStartedAt! + ms - loop.now, LOUD)
+  }
+
+  it('is two minutes from the first word, and then ends at the next pause, not in the middle of a word', () => {
+    const loop = hearing()
+    talkUntil(loop, maxSpeechMs)
+    expect(maxSpeechMs).toBe(120_000)
+    expect(loop.state.phase).toBe('hearing')
+    // Past the limit, and still talking: nobody is cut off mid-sentence.
+    loop.run(4_000, LOUD)
+    expect(loop.state.phase).toBe('hearing')
+    expect(loop.count('stop_recording')).toBe(0)
+    // The first breath ends it, without the three seconds.
+    expect(loop.run(pauseShowMs + 50, QUIET)).toEqual([{ type: 'stop_recording' }])
+    expect(loop.state.phase).toBe('sending')
+  })
+
+  it('is counted from the first word, not from when the microphone opened', () => {
+    const loop = listening()
+    // A long think first, during which the microphone is open.
+    loop.run(19_000, QUIET)
+    loop.run(200, LOUD)
+    expect(loop.state.phase).toBe('hearing')
+    talkUntil(loop, maxSpeechMs - 100)
+    loop.run(1_000, QUIET)
+    // A pause just inside the limit is still a pause until the limit itself.
+    expect(loop.count('stop_recording')).toBe(1)
+    expect(loop.now - loop.state.speechStartedAt!).toBeGreaterThanOrEqual(maxSpeechMs)
+  })
+
+  it('lets the wait run as usual for as long as the limit is not reached', () => {
+    const loop = hearing()
+    talkUntil(loop, 60_000)
+    loop.run(WAIT - 100, QUIET)
+    expect(loop.state.phase).toBe('pausing')
+    loop.run(1_000, LOUD)
+    expect(loop.state.phase).toBe('hearing')
+    expect(loop.count('stop_recording')).toBe(0)
+  })
+
+  it('does not end a pause at the limit while the player is starting again', () => {
+    const loop = hearing()
+    talkUntil(loop, maxSpeechMs - 500)
+    loop.run(450, QUIET)
+    expect(loop.state.phase).toBe('pausing')
+    // The limit passes on the first loud sample of what they go on to say.
+    loop.run(100, LOUD)
+    expect(loop.state.phase).toBe('pausing')
+    loop.run(200, LOUD)
+    expect(loop.state.phase).toBe('hearing')
+    expect(loop.count('stop_recording')).toBe(0)
+  })
+
+  it('ends a turn that never pauses ten seconds past the limit', () => {
+    const loop = hearing()
+    talkUntil(loop, maxSpeechMs + limitGraceMs - 50)
     expect(loop.count('stop_recording')).toBe(0)
     expect(loop.run(50, LOUD)).toEqual([{ type: 'stop_recording' }])
     expect(loop.state.phase).toBe('sending')
     // And only once.
     loop.run(5_000, LOUD)
     expect(loop.count('stop_recording')).toBe(1)
+  })
+
+  it('counts down the last twenty seconds, and nothing before them', () => {
+    const loop = hearing()
+    talkUntil(loop, maxSpeechMs - limitNoticeMs - 50)
+    expect(loop.left).toBeNull()
+    loop.run(50, LOUD)
+    expect(loop.left).toBe(limitNoticeMs)
+    loop.run(5_000, LOUD)
+    expect(loop.left).toBe(limitNoticeMs - 5_000)
+    // In a pause as well.
+    loop.run(1_000, QUIET)
+    expect(loop.state.phase).toBe('pausing')
+    expect(loop.left).toBe(limitNoticeMs - 6_000)
+    loop.run(200, LOUD)
+    talkUntil(loop, maxSpeechMs + 2_000)
+    expect(loop.left).toBe(0)
+  })
+
+  it('has nothing to count down while nobody is speaking', () => {
+    const loop = listening()
+    loop.run(110_000, QUIET)
+    expect(loop.state.phase).toBe('listening')
+    expect(loop.left).toBeNull()
+    expect(sending().left).toBeNull()
+    expect(submitted().left).toBeNull()
+  })
+
+  it('never runs into the ends of the recording itself', () => {
+    const { maxRecordingMs, listenWindowMs, onsetMs } = DEFAULT_HANDS_FREE_CONFIG
+    const longest = listenWindowMs + onsetMs + maxSpeechMs + limitGraceMs
+    expect(maxRecordingMs).toBeGreaterThan(longest)
+    expect(HANDS_FREE_RECORDER_SECONDS * 1000).toBeGreaterThan(maxRecordingMs)
+  })
+
+  it('closes a recording that reached its own end all the same', () => {
+    const loop = hearing({ maxRecordingMs: 5_000 })
+    loop.run(5_000, LOUD)
+    expect(loop.count('stop_recording')).toBe(1)
+    expect(loop.state.phase).toBe('sending')
   })
 
   it('sends what the recorder captured when it stopped at its own cap', () => {

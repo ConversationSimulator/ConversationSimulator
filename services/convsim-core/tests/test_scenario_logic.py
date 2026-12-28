@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import random
 import re
+from dataclasses import replace
 
 import pytest
 
@@ -44,7 +45,10 @@ from convsim_core.scenario_logic import (
     finish_turn,
     format_amount,
     initial_state,
+    item_counting,
+    item_dropping,
     item_offered,
+    items_checked,
     keep_obedient,
     lint_lines,
     load_state,
@@ -53,6 +57,8 @@ from convsim_core.scenario_logic import (
     player_accepts,
     position_lines,
     public_view,
+    read_cancelled,
+    read_kept,
     read_offer,
     read_order,
     repair_reply,
@@ -60,16 +66,21 @@ from convsim_core.scenario_logic import (
     states_figure,
     success_allowed,
 )
-from convsim_core.scenario_logic.engine import WHY_BETTER_OFFER, WHY_MET, WHY_NAMED
+from convsim_core.scenario_logic.amounts import counted_in
+from convsim_core.scenario_logic.engine import P_SIDE, WHY_BETTER_OFFER, WHY_MET, WHY_NAMED
 from convsim_core.scenario_logic.reading import (
     claims_limit,
     confirms,
+    count_said,
     echoes,
     false_range_claim,
     npc_accepts,
     phrase_hit,
     place_in_range,
+    says_yes,
+    takes_standing,
 )
+from convsim_core.scenario_logic.text import only_opens
 
 CAR = {
     "summary": "Ray's price comes down one step at a time and never below his last offer.",
@@ -330,14 +341,19 @@ def test_the_payer_side_reads_an_ask(fee):
         "OK, 13,900 with the tires. Deal.",
         "You've got a deal",
         "Fine, I'll take it",
-        "That works for me",
         "okay, sold!",
-        "Let's do it",
         "No problem, it's a deal.",
     ],
 )
-def test_a_plain_yes_is_an_acceptance(line):
+def test_words_that_name_the_deal_are_an_acceptance(line):
     assert player_accepts(line)
+
+
+@pytest.mark.parametrize("line", ["That works for me", "Let's do it", "Sure.", "Sounds good, thanks."])
+def test_a_plain_yes_names_no_deal(line):
+    # A yes is a yes to something. Which thing is for the engine to settle:
+    # it closes a deal only in answer to the character's own question.
+    assert says_yes(line) and not player_accepts(line)
 
 
 @pytest.mark.parametrize(
@@ -583,9 +599,9 @@ def test_the_payer_concedes_upward_and_never_past_its_budget(fee):
     assert _kinds(rulings) == [COUNTER, COUNTER, FINAL, HOLD_FINAL, ACCEPT]
     assert state.agreed == 2000
     first = rulings[0][0]
-    assert "$3,000 is $2,500 HIGHER than your fee of $500" in first.text
+    assert "$3,000 is $2,500 HIGHER than your offer of $500" in first.text
     assert "more than you will agree to" in first.text
-    assert "come up from $500 to $1,000." in first.text
+    assert "offer to pay $1,000, up from $500." in first.text
 
 
 def test_random_play_never_breaks_the_ladder(car):
@@ -744,9 +760,44 @@ def test_the_meters_come_from_the_ledger(car):
     _, rulings = _play(car, ["13,500", "the comps say so", "9,000", "13,700"])
     progress = [result.variables["deal_progress"] for _, result in rulings]
     conceded = [result.variables["concession_level"] for _, result in rulings]
-    assert conceded == [31, 56, 56, 81]
+    # One step in four each time he moves: steps, not dollars.
+    assert conceded == [25, 50, 50, 75]
     assert progress == sorted(progress), "a lowball must not undo the gap already closed"
     assert car.derived_variables == ["deal_progress", "concession_level"]
+
+
+@pytest.mark.parametrize("last_offer, limit", [(13900, 13800), (13000, 12900), (11000, 10500)])
+def test_the_concession_meter_cannot_be_divided_back_into_the_last_figure(last_offer, limit):
+    # The player sees this meter, and knows what the character has come down
+    # by. A reading of dollars conceded over dollars there are to concede
+    # hands over the figure the character keeps to itself: $500 at a reading
+    # of 31 is $1,600 to give, so a last offer of $13,900. Counted in steps,
+    # the reading is the same whatever the steps to come are worth.
+    block = _car_with(
+        negotiation__final__value=last_offer, negotiation__limit=limit, negotiation__lowball=limit - 2000,
+        negotiation__outcomes=[
+            {"id": "best", "label": "Best deal on the lot", "at_or_better": last_offer},
+            {"id": "over", "label": "Overpaid", "ending": "failure"},
+        ],
+    )
+    logic = parse_logic(block, variables=["deal_progress", "concession_level"])
+    _, rulings = _play(logic, ["13,500", "the comps say so", "I could walk away"])
+    assert [result.variables["concession_level"] for _, result in rulings] == [25, 50, 75]
+
+
+def test_a_figure_between_two_steps_counts_as_half_a_step(car):
+    # He meets a buyer who is already between two of his steps: more than
+    # one step, less than two, and nothing about how far the next one goes.
+    state, rulings = _play(car, ["I'll give you 14,800", "the comps say 13,500"])
+    assert state.position == 14800
+    assert [result.variables["concession_level"] for _, result in rulings] == [25, 38]
+    # A character with no steps to give has given nothing until it takes an offer.
+    flat = _car_with(negotiation__ladder=[], negotiation__limit=15000, negotiation__lowball=12500)
+    del flat["negotiation"]["final"]
+    flat["negotiation"]["outcomes"] = [{"id": "over", "label": "Overpaid", "ending": "failure"}]
+    logic = parse_logic(flat, variables=["deal_progress", "concession_level"])
+    _, held = _play(logic, ["14,000"])
+    assert held[0][1].variables["concession_level"] == 0
 
 
 def test_a_deal_sets_the_gap_meter_to_full_and_ends_on_its_tier(car):
@@ -1513,6 +1564,28 @@ def test_a_true_comparison_and_one_the_engine_cannot_judge_both_pass(car, reply)
     assert check_reply(car, _lowball(car), reply, complete=True) is None, reply
 
 
+@pytest.mark.parametrize(
+    "reply, wrong",
+    [
+        ("$9,000 is higher than $15,500, right?", True),
+        ("Your offer is above my price — does that work for you?", True),
+        ("Your $9,000 is more than my $15,500, so do we have a deal?", True),
+        ("$15,500 is already lower than $9,000, isn't that fair?", True),
+        ("$9,000 is lower than $15,500, right?", False),
+        ("Your offer is below my price — can you come up?", False),
+        # Asked from the start, or doubted at the end: nothing is claimed.
+        ("Is $9,000 higher than $15,500?", False),
+        ("Do you think $9,000 is more than $15,500?", False),
+        ("So $9,000 is higher than $15,500, is it?", False),
+        ("Why would $9,000 be higher than $15,500 — any idea?", False),
+        ("You're saying $9,000 is higher than $15,500?", False),
+    ],
+)
+def test_a_comparison_made_on_the_way_to_a_question_is_still_made(car, reply, wrong):
+    problem = find_problem(car, _lowball(car), reply)
+    assert (problem is not None and problem.code == "false_comparison") == wrong, problem
+
+
 def test_a_comparison_is_judged_against_the_ruled_figure_too(car):
     _, ruling = _counter(car)  # $13,500 offered; Ray moves from $15,500 to $15,000
     assert check_reply(car, ruling, "That's lower than my price. I can do $15,000.", complete=True) is None
@@ -2121,11 +2194,20 @@ def test_the_figure_before_the_terms_stays_on_offer():
     told = "\n".join(position_lines(lease, state))
     assert "$1,540 a month, on an 18-month lease. It is your final offer." in told
     assert "Without those terms your rent is $1,570 a month. That offer stands too." in told
-    for line in ["1,570.", "I'd rather keep 12 months. 1,570 then.", "I'll take the 1,570 on twelve months."]:
+    for line in ["1,570.", "I'd rather keep 12 months. 1,570 then.", "I'll take the 1,570."]:
         taken = begin_turn(lease, state, line, 4)
         assert (taken.kind, taken.why, taken.figure) == (ACCEPT, "accepted_without_terms", 1570), line
         assert not taken.with_terms
         assert "without the terms of your final offer" in taken.lines[0]
+    # What that offer comes with is for the scenario to say (``without_terms``).
+    # Where it says nothing, "on twelve months" may be asking for more.
+    line = "I'll take the 1,570 on twelve months."
+    asked = begin_turn(lease, state, line, 4)
+    assert (asked.kind, asked.asks_deal, asked.attached) == (HOLD_FINAL, 1570, True)
+    told_so = parse_logic({**LEASE, "negotiation": {**LEASE["negotiation"], "final": {
+        **LEASE["negotiation"]["final"], "without_terms": ["twelve months", "12 months"],
+    }}})
+    assert (begin_turn(told_so, state, line, 4).kind, begin_turn(told_so, state, line, 4).figure) == (ACCEPT, 1570)
     closed = finish_turn(lease, state, taken, taken.fallback, [])
     assert closed.ending == "success" and closed.state.agreed == 1570
     assert "terms" not in closed.state.outcome
@@ -2260,6 +2342,560 @@ def test_the_choice_line_can_be_the_characters_own():
 
 
 # ---------------------------------------------------------------------------
+# Two offers stand: either is taken by what it is called
+# ---------------------------------------------------------------------------
+
+#: The same lease, with the words for its last offer's terms and for the deal
+#: that stands without them.
+LEASE_NAMED = json.loads(json.dumps(LEASE))
+LEASE_NAMED["negotiation"]["final"].update(
+    terms=["18 month", "eighteen month", "year and a half", "longer lease"],
+    without_terms=["12 month", "twelve month", "one year", "shorter lease"],
+)
+_EIGHTEEN = ("18 month", "18-month", "18 months", "eighteen month", "eighteen months", "year and a half", "longer lease")
+_TWELVE = ("12 month", "12 months", "twelve month", "twelve-month", "twelve months", "one year", "shorter lease")
+
+
+def _named_lease_at_two_offers(extra=()):
+    lease = parse_logic(LEASE_NAMED)
+    state, rulings = _play(lease, TO_THE_TERMS + list(extra))
+    assert (state.position, state.plain_position) == (1540, 1570)
+    return lease, state, rulings
+
+
+@pytest.mark.parametrize(
+    "line, final, plain",
+    [
+        # Words that could mean nothing else.
+        ("I'll take the 18-month lease.", "taken", None),
+        ("I'll take the 18-month lease at 1,540.", "taken", None),
+        ("Let's do 18 months at 1,540.", "taken", None),
+        ("Okay, 18 months it is.", "taken", None),
+        ("Fine, I'll sign for 18 months.", "taken", None),
+        ("Okay, I'll sign the 18-month lease.", "taken", None),
+        ("I'll do the 18 months.", "taken", None),
+        ("I want the 18-month lease.", "taken", None),
+        ("I'd like the eighteen months, thanks.", "taken", None),
+        ("I'll go with the year and a half.", "taken", None),
+        ("Sign me up for 18 months.", "taken", None),
+        ("Put me down for the year and a half.", "taken", None),
+        ("I'll take the longer lease.", "taken", None),
+        ("Deal. The 18-month one.", "taken", None),
+        ("I'll take the 18-month lease. When do I sign?", "taken", None),
+        ("I'll take the twelve months.", None, "taken"),
+        ("I'll stick with the twelve-month lease.", None, "taken"),
+        ("Let's go with twelve months at 1,570.", None, "taken"),
+        ("I'll keep the one-year lease at 1,570.", None, "taken"),
+        ("I'll renew for twelve months.", None, "taken"),
+        ("I'll take the shorter lease.", None, "taken"),
+        # With its figure, a plain yes is an offer of that figure.
+        ("1,540 on 18 months works for me.", "taken", None),
+        ("1,540 on the 18-month lease works for me.", "taken", None),
+        ("I'll take 1,540.", "taken", None),
+        ("1,540 works.", "taken", None),
+        ("1,570 works.", None, "taken"),
+        ("1,570 it is.", None, "taken"),
+        ("One year at 1,570 works.", None, "taken"),
+        # Named, and no more: something to ask about.
+        ("The 18-month one.", "named", None),
+        ("18 months.", "named", None),
+        ("Eighteen months, please.", "named", None),
+        ("The longer lease.", "named", None),
+        ("The 18-month lease at 1,540, please.", "named", None),
+        ("1,540.", "named", None),
+        ("Okay, the eighteen-month lease.", "named", None),
+        ("Yes, 18 months.", "named", None),
+        ("Fine. Eighteen months.", "named", None),
+        ("All right, eighteen months.", "named", None),
+        ("The 18-month lease works for me.", "named", None),
+        ("The 18-month lease sounds good.", "named", None),
+        ("18 months is fine.", "named", None),
+        ("I can do 18 months.", "named", None),
+        ("We can do the 18 months.", "named", None),
+        ("I'd do 18 months for 1,540.", "named", None),
+        ("Twelve months.", None, "named"),
+        ("The twelve-month one.", None, "named"),
+        ("Twelve months at 1,570, then.", None, "named"),
+        ("I'd rather do twelve months.", None, "named"),
+        ("I'd rather keep 12 months.", None, "named"),
+        # A no to one of them takes neither, and leaves the rest of the line to say.
+        ("No, I don't want the eighteen months. I'll take the twelve-month lease at 1,570.", None, "taken"),
+        ("No to 18 months. I'll take the twelve-month lease.", None, "taken"),
+        ("I don't want 18 months.", None, None),
+        ("Not the 18 months.", None, None),
+        ("I won't take the 18-month lease.", None, None),
+        ("I can't do 18 months.", None, None),
+        ("No 18 months.", None, None),
+        ("No eighteen months, please.", None, None),
+        ("No way. 18 months.", None, None),
+        ("I'd rather not do 18 months.", None, None),
+        # A no or a change of mind said first turns to what follows it.
+        ("No, I'll take the 18-month lease.", "taken", None),
+        ("No. I'll take the 18-month lease.", "taken", None),
+        ("Actually, I'll take the 18-month lease.", "taken", None),
+        ("Actually, no. I'll take the 18-month lease.", "taken", None),
+        ("Wait, I'll take the 18-month lease.", "taken", None),
+        ("Never mind, I'll take the twelve-month lease.", None, "taken"),
+        ("No, the 18 months.", "named", None),
+        ("Nope. Twelve months.", None, "named"),
+        # Said after, it takes the yes back.
+        ("I'll take the 18-month lease. Actually, wait.", None, None),
+        ("I'll take the 18-month lease. Actually.", None, None),
+        ("I'll take the 18-month lease. No, wait.", None, None),
+        ("I'll take the 18-month lease, actually.", None, None),
+        ("I'll take the 18-month lease. Just kidding.", None, None),
+        ("Deal. Actually, the 18-month one.", None, None),
+        ("I'll take the twelve months. Actually, I'll take the 18-month lease.", None, None),
+        # Both offers in one breath, or one offer's figure on the other's terms.
+        ("I'll take 1,540 for 12 months.", None, None),
+        ("I don't want 18 months. I'll take 1,540 for 12 months.", None, None),
+        ("18 months or twelve, I can't decide.", None, None),
+        ("I'll take the 18-month lease. Is 1,570 still on twelve?", None, None),
+        ("I don't want 18 months, I want twelve.", None, None),
+        # Another figure.
+        ("I'll take the 18-month lease at 1,530.", None, None),
+        ("I'd take 18 months at 1,500.", None, None),
+        ("I can do 18 months if the rent is 1,500.", None, None),
+        # A condition, something added, second thoughts.
+        ("I'll take the 18-month lease if you fix the dishwasher.", None, None),
+        ("I'll take the 18-month lease, but only with new carpet.", None, None),
+        ("I'll take the 18-month lease when you fix the heating.", None, None),
+        ("I'll take the 18-month lease once I've talked to my wife.", None, None),
+        ("I'll take the 18-month lease provided the rent stays flat.", None, None),
+        ("I'll take the 18-month lease, unless you can do better.", None, None),
+        ("I'll take the 18-month lease and a parking spot.", None, None),
+        ("I'll take the 18-month lease at 1,540, with the first month free.", None, None),
+        ("18 months at 1,540 and you repaint.", None, None),
+        ("18 months is fine, but I want new carpet.", None, None),
+        ("Okay to the 18 months, as long as I can break it early.", None, None),
+        ("I would take the 18-month lease if I could.", None, None),
+        ("I'd take the 18-month lease, but my job might move me.", None, None),
+        ("Maybe the 18-month lease.", None, None),
+        ("I might take the 18-month lease.", None, None),
+        ("I'll probably take the 18-month lease.", None, None),
+        ("I could maybe do 18 months.", None, None),
+        ("I'll think about the 18-month lease.", None, None),
+        ("Let me think about the 18 months.", None, None),
+        ("I'm thinking about the 18-month lease.", None, None),
+        ("I'm not sure about 18 months.", None, None),
+        ("The 18 months, hmm.", None, None),
+        ("Suppose I take the 18-month lease.", None, None),
+        ("I'll take the 18-month lease into consideration.", None, None),
+        ("I want the 18-month lease to be cheaper.", None, None),
+        ("I want to see the 18-month lease in writing first.", None, None),
+        ("Send me the 18-month lease and I'll look it over.", None, None),
+        # A question, a complaint, or the words said of something else.
+        ("1,540 on 18 months?", None, None),
+        ("Can I take the 18-month lease?", None, None),
+        ("Why would I take the 18-month lease?", None, None),
+        ("What about the 18-month lease, does it include parking?", None, None),
+        ("The 18-month lease. Does it include parking?", None, None),
+        ("If I take the 18-month lease, can I sublet?", None, None),
+        ("18 months is a long time.", None, None),
+        ("The 18-month lease is too long for me.", None, None),
+        ("1,540 on 18 months is too much.", None, None),
+        ("I hate the idea of 18 months.", None, None),
+        ("I was hoping to avoid the 18-month lease.", None, None),
+        ("Tell me more about the 18-month lease.", None, None),
+        ("My partner wants the 18-month lease.", None, None),
+        ("You said 1,540 on 18 months.", None, None),
+        ("I've paid on time for 18 months.", None, None),
+        ("I'll be gone in 18 months.", None, None),
+        ("I've lived here twelve months already.", None, None),
+        ("I only have 12 months left on my visa.", None, None),
+        # A yes that names neither.
+        ("Sure.", None, None),
+        ("Deal.", None, None),
+        ("I'll take it.", None, None),
+    ],
+)
+def test_a_line_takes_one_of_two_standing_offers_only_in_so_many_words(line, final, plain):
+    guard = parse_logic(LEASE_NAMED).guard
+    assert takes_standing(
+        line, guard, figure=1540, phrases=_EIGHTEEN, other_figure=1570, other_phrases=_TWELVE
+    ) == final, line
+    assert takes_standing(
+        line, guard, figure=1570, phrases=_TWELVE, other_figure=1540, other_phrases=_EIGHTEEN
+    ) == plain, line
+
+
+@pytest.mark.parametrize(
+    "line, figure, terms",
+    [
+        ("I'll take the 18-month lease.", 1540, True),
+        ("Okay, eighteen months it is.", 1540, True),
+        ("Fine, I'll sign for 18 months.", 1540, True),
+        ("1,540 on 18 months works for me.", 1540, True),
+        ("I'll go with the year and a half.", 1540, True),
+        ("I'll take the longer lease.", 1540, True),
+        ("I'll take the twelve months.", 1570, False),
+        ("I'll stick with the twelve-month lease.", 1570, False),
+        ("No to 18 months. I'll take the twelve-month lease.", 1570, False),
+        ("I'll renew for one year.", 1570, False),
+    ],
+)
+def test_an_offer_taken_by_its_terms_is_the_deal(line, figure, terms):
+    lease, state, _ = _named_lease_at_two_offers()
+    taken = begin_turn(lease, state, line, 4)
+    assert (taken.kind, taken.figure, taken.with_terms) == (ACCEPT, figure, terms), line
+    assert taken.why == ("accepted_in_words" if terms else "accepted_without_terms")
+    closed = finish_turn(lease, state, taken, taken.fallback, [])
+    assert closed.ending == "success" and closed.state.agreed == figure
+    assert closed.state.outcome.get("terms") == ("on an 18-month lease" if terms else None)
+    # The line that closes it says what it comes with, and passes its own check.
+    assert ("on an 18-month lease" in taken.fallback) is terms
+    assert check_reply(lease, taken, taken.fallback, complete=True) is None
+
+
+def test_an_offer_that_is_only_named_is_asked_about_before_it_is_a_deal():
+    lease, state, _ = _named_lease_at_two_offers()
+    for line in ["The 18-month one.", "Okay, 18 months.", "18 months is fine.", "I can do 18 months."]:
+        named = begin_turn(lease, state, line, 4)
+        assert (named.kind, named.why, named.figure) == (HOLD_FINAL, "asked_for_deal", None), line
+        assert named.asks_deal == 1540
+        assert named.question == "So do we have a deal at $1,540 a month, on an 18-month lease?"
+    assert named.lines[0] == (
+        "In the line below, the tenant names one of your two offers, $1,540 a month (on an 18-month "
+        "lease), without saying plainly that they take it. No deal is made yet: you ask."
+    )
+    assert named.fallback == (
+        "My final offer is $1,540 a month, on an 18-month lease. Without those terms, it is $1,570 a month. "
+        "So do we have a deal at $1,540 a month, on an 18-month lease?"
+    )
+    assert check_reply(lease, named, named.fallback, complete=True) is None
+    asked = finish_turn(lease, state, named, named.fallback, [])
+    assert asked.ending is None and asked.state.agreed is None
+    assert report(lease, asked.state)["ledger"]["rows"][-1]["text"] == (
+        "You named one of The character's two offers, $1,540 a month, on an 18-month lease, without "
+        "plainly taking it. The character asked whether it was a deal. No deal yet."
+    )
+    # The yes that answers it is the deal, terms and all.
+    yes = begin_turn(lease, asked.state, "Yes.", 5)
+    assert (yes.kind, yes.figure, yes.with_terms) == (ACCEPT, 1540, True)
+    closed = finish_turn(lease, asked.state, yes, yes.fallback, [])
+    assert closed.state.outcome["terms"] == "on an 18-month lease"
+    assert report(lease, closed.state)["ledger"]["rows"][-1]["text"] == (
+        "The character had asked whether $1,540 a month, on an 18-month lease, was a deal, and you said yes."
+    )
+    # The other one is asked about without the terms.
+    plain = begin_turn(lease, state, "Twelve months.", 4)
+    assert (plain.kind, plain.why, plain.asks_deal) == (HOLD_FINAL, "asked_for_deal", 1570)
+    assert plain.question == "So do we have a deal at $1,570 a month?"
+    assert "$1,570 a month, the one without those terms" in plain.lines[0]
+    assert report(lease, finish_turn(lease, state, plain, plain.fallback, []).state)["ledger"]["rows"][-1]["text"] == (
+        "You named one of The character's two offers, $1,570 a month, without plainly taking it. "
+        "The character asked whether it was a deal. No deal yet."
+    )
+
+
+def test_a_name_answers_which_of_the_two():
+    lease, state, rulings = _named_lease_at_two_offers(["Okay."])
+    assert rulings[-1][0].why == "which_offer"
+    for line, figure, terms in [
+        ("The 18-month one.", 1540, True),
+        ("Eighteen months.", 1540, True),
+        ("I can do 18 months.", 1540, True),
+        ("Twelve months.", 1570, False),
+        ("The twelve-month one, please.", 1570, False),
+    ]:
+        taken = begin_turn(lease, state, line, 5)
+        assert (taken.kind, taken.figure, taken.with_terms) == (ACCEPT, figure, terms), line
+    # Not one that comes with a condition, a complaint or nothing to tell them apart.
+    for line in ["The 18-month one, if you fix the sink.", "18 months is a long time.", "The first one.", "Yes."]:
+        assert begin_turn(lease, state, line, 5).kind == HOLD_FINAL, line
+
+
+def test_the_other_offer_named_in_answer_to_a_deal_question_is_asked_about_in_turn():
+    lease, state, rulings = _named_lease_at_two_offers(["The 18-month one."])
+    assert rulings[-1][0].asks_deal == 1540
+    # Asked about eighteen months, "twelve months" is no yes to anything yet.
+    other = begin_turn(lease, state, "Twelve months.", 5)
+    assert (other.kind, other.why, other.asks_deal) == (HOLD_FINAL, "asked_for_deal", 1570)
+    # Naming the one that was asked about answers the question.
+    same_one = begin_turn(lease, state, "The 18-month one.", 5)
+    assert (same_one.kind, same_one.figure, same_one.with_terms) == (ACCEPT, 1540, True)
+    # Words that take the other one outright still do.
+    switched = begin_turn(lease, state, "Actually, I'll take the twelve months.", 5)
+    assert (switched.kind, switched.why, switched.figure) == (ACCEPT, "accepted_without_terms", 1570)
+
+
+def test_a_deal_question_the_character_asks_of_one_of_two_offers_is_answered_by_a_yes():
+    lease, state, _ = _named_lease_at_two_offers()
+    hold = begin_turn(lease, state, "That is a lot of money.", 4)
+    assert (hold.kind, hold.also_own, hold.asks_deal) == (HOLD_FINAL, (1570,), None)
+
+    def yes_after(said):
+        assert check_reply(lease, hold, said, complete=True) is None, said
+        after = finish_turn(lease, state, hold, said, []).state
+        return after.rows[-1].get("asked_deal"), begin_turn(lease, after, "Yes.", 5)
+
+    # Nobody told the character to ask. The question says which offer, so a
+    # yes can only be a yes to that one.
+    asked, taken = yes_after("I understand. So do we have a deal at $1,540 a month, on an 18-month lease?")
+    assert asked == 1540 and (taken.kind, taken.figure, taken.with_terms) == (ACCEPT, 1540, True)
+    asked, taken = yes_after("I understand. So do we have a deal at $1,570 a month on twelve months?")
+    assert asked == 1570 and (taken.kind, taken.why, taken.figure) == (ACCEPT, "accepted_without_terms", 1570)
+    # One that says neither figure, or both, asks for neither: with two
+    # offers standing, the last one said is not the one asked for.
+    for said in [
+        "On an 18-month lease it is $1,540 a month. On twelve months it is $1,570 a month. Do we have a deal?",
+        "I understand. It is $1,540 a month on an 18-month lease. Do we have a deal?",
+        "Do we have a deal at $1,540 a month on an 18-month lease, or at $1,570 on twelve months?",
+        "It is $1,540 a month on an 18-month lease, or $1,570 on twelve months. Which of the two will you take?",
+        "I hear you. Those are the two offers I have.",
+    ]:
+        asked, unsure = yes_after(said)
+        assert asked is None and (unsure.kind, unsure.why) == (HOLD_FINAL, "which_offer"), said
+
+
+def test_without_words_of_its_own_an_offer_is_called_by_the_phrases_of_its_moves():
+    # LEASE lists no words for either deal: the move that puts the terms forward has them.
+    lease, state = _lease_at_two_offers()
+    taken = begin_turn(lease, state, "I'll take the 18-month lease.", 4)
+    assert (taken.kind, taken.figure, taken.with_terms) == (ACCEPT, 1540, True)
+    assert begin_turn(lease, state, "I'll take the longer lease.", 4).kind == ACCEPT
+    # Nothing calls the other deal by name, so only its figure takes it.
+    assert begin_turn(lease, state, "I'll take the twelve months.", 4).kind == HOLD_FINAL
+    assert begin_turn(lease, state, "I'll take the 1,570.", 4).figure == 1570
+
+
+def test_a_reply_that_makes_the_last_offer_has_to_say_its_terms():
+    lease, _, rulings = _named_lease_at_two_offers()
+    final = rulings[-1][0]
+    assert final.kind == FINAL and final.figure == 1540
+    owed = "the reply says $1,540 a month and never what it comes with (on an 18-month lease): say the terms"
+    for said in [
+        "I can do $1,540 a month. That's my final offer.",
+        "That changes things. I can do $1,540 a month.",
+        "Fine. $1,540 a month, and that is as far as I go.",
+        # The number is the terms: "a longer lease" does not say how long.
+        "I can do $1,540 a month if you take a longer lease. That's my final offer.",
+        "With a year and a half commitment I can do $1,540 a month. That's final.",
+        # And it is a number of months, not of anything else.
+        "I have 18 units to fill, so I can do $1,540 a month. That's my final offer.",
+    ]:
+        assert check_reply(lease, final, said, complete=True) == owed, said
+        # Sentence by sentence nothing is wrong yet: the terms may still be coming.
+        assert check_reply(lease, final, said) is None, said
+        mended = repair_reply(lease, final, said)
+        assert mended.startswith(said) and "on an 18-month lease" in mended
+        assert check_reply(lease, final, mended, complete=True) is None, mended
+    for said in [
+        "I can do $1,540 a month on an 18-month lease. That's my final offer.",
+        "If you sign for eighteen months, I can do $1,540 a month. That is my last offer.",
+        "An 18-month lease changes things. I can do $1,540 a month. That's my final offer.",
+        "You've been at $1,570, but with an 18-month lease I can do better: $1,540 a month. That's my final offer.",
+    ]:
+        assert check_reply(lease, final, said, complete=True) is None, said
+        assert repair_reply(lease, final, said) == said
+    # What a streamed reply has added once its last sentence is out.
+    said = "That changes things. I can do $1,540 a month."
+    assert closing_words(lease, final, said) == (
+        "My final offer is $1,540 a month, on an 18-month lease. Without those terms, it is $1,570 a month."
+    )
+    assert closing_words(lease, final, "That changes things.") == final.fallback
+
+
+def test_a_last_offers_terms_are_not_put_on_the_other_figure_nor_its_figure_on_other_terms():
+    lease, _, rulings = _named_lease_at_two_offers()
+    final = rulings[-1][0]
+    wrong_figure = "the reply puts $1,570 a month on an 18-month lease: those terms are not part of that figure"
+    wrong_terms = "the reply offers $1,540 a month on other terms than it comes with (on an 18-month lease)"
+    for said, problem in [
+        ("On an 18-month lease it is $1,570 a month. That's my final offer.", wrong_figure),
+        ("Fine. $1,540 a month, same twelve-month lease as before. That's my final offer.", wrong_terms),
+        ("I can do $1,540 a month on a twelve-month lease.", wrong_terms),
+    ]:
+        # Wrong as the sentence is written: a streamed reply never shows it.
+        assert check_reply(lease, final, said) == problem, said
+        mended = repair_reply(lease, final, said)
+        assert check_reply(lease, final, mended, complete=True) is None, mended
+    # Turned down, it is the terms that are taken away.
+    said = "I can do $1,540 a month, but not on an 18-month lease. That's my final offer."
+    assert check_reply(lease, final, said, complete=True) is not None
+    # Saying what each figure comes with is the whole point.
+    for said in [
+        "On an 18-month lease it is $1,540 a month. On twelve months it is $1,570 a month. That is my final offer.",
+        "On twelve months it stays $1,570 a month, but on eighteen months I can do $1,540 a month. That is my final offer.",
+    ]:
+        assert check_reply(lease, final, said, complete=True) is None, said
+
+
+def test_holding_at_two_offers_the_last_one_is_not_repeated_without_its_terms():
+    lease, state, _ = _named_lease_at_two_offers()
+    hold = begin_turn(lease, state, "Hmm, let me think about it.", 4)
+    assert hold.kind == HOLD_FINAL and hold.also_own == (1570,)
+    for said, caught in [
+        ("Take your time. My offer stands at $1,540 a month.", True),
+        ("Take your time. $1,540 a month on a 12-month lease is as far as I go.", True),
+        ("Take your time. On the 18-month lease it's $1,570 a month.", True),
+        ("Take your time. Both offers stand.", False),
+        ("Take your time. $1,540 on the 18-month lease, or $1,570 on twelve months.", False),
+        ("I can do $1,570 on twelve months, or $1,540 on eighteen.", False),
+        ("Of course. The 18-month lease gets you $1,540 a month; otherwise it's $1,570.", False),
+        ("I understand. The twelve-month rent is $1,570 a month, and that hasn't changed.", False),
+        # Turned down for the other terms, the figure is not offered on them.
+        ("I can't do $1,540 on twelve months. That figure needs the 18-month lease; on twelve months it's $1,570.", False),
+        ("$1,540 only comes with the 18-month lease. Without it, the rent is $1,570 a month.", False),
+    ]:
+        assert (check_reply(lease, hold, said, complete=True) is not None) is caught, said
+        mended = repair_reply(lease, hold, said)
+        assert (mended != said) is caught
+        assert check_reply(lease, hold, mended, complete=True) is None, mended
+    # The tenant asks for the lower rent without the longer lease: it is refused,
+    # and the figure said back to them is theirs, not an offer of the character's.
+    refused = begin_turn(lease, state, "I don't want 18 months. I'll take 1,540 for 12 months.", 4)
+    assert (refused.kind, refused.why) == (HOLD_FINAL, "terms_refused")
+    said = "You're asking for $1,540 on twelve months, and I can't do that. On twelve months it's $1,570 a month."
+    assert check_reply(lease, refused, said, complete=True) is None
+    for said in ["Okay, $1,540 a month on twelve months works.", "All right, twelve months at $1,540."]:
+        assert check_reply(lease, refused, said) is not None, said
+        assert check_reply(lease, refused, repair_reply(lease, refused, said), complete=True) is None
+
+
+def test_a_deal_on_the_last_offer_is_closed_with_its_terms_and_the_other_without():
+    lease, state, _ = _named_lease_at_two_offers()
+    with_terms = begin_turn(lease, state, "I'll take the 18-month lease.", 4)
+    for said, caught in [
+        ("Wonderful. $1,540 a month it is. I'll send the paperwork.", True),
+        ("Wonderful. $1,540 a month on a twelve-month lease it is.", True),
+        ("Wonderful. $1,540 a month on the 18-month lease it is. I'll send the paperwork.", False),
+        ("$1,540 a month for eighteen months. I'll draw up the renewal.", False),
+    ]:
+        assert (check_reply(lease, with_terms, said, complete=True) is not None) is caught, said
+        mended = repair_reply(lease, with_terms, said)
+        assert "on an 18-month lease" in mended or not caught
+        assert check_reply(lease, with_terms, mended, complete=True) is None, mended
+    plain = begin_turn(lease, state, "I'll take the twelve months.", 4)
+    for said, caught in [
+        ("Great. $1,570 a month on the 18-month lease.", True),
+        ("Great, $1,570 a month. I'll write up the 18-month lease.", True),
+        ("Great. $1,570 a month on the twelve-month lease.", False),
+        ("Great, $1,570 a month, and no need for the 18-month lease.", False),
+        ("$1,570 a month. I'll draw up the renewal.", False),
+    ]:
+        assert (check_reply(lease, plain, said, complete=True) is not None) is caught, said
+        mended = repair_reply(lease, plain, said)
+        assert check_reply(lease, plain, mended, complete=True) is None, mended
+        assert "18-month" not in mended or not caught
+
+
+def test_before_the_last_offer_is_made_its_terms_may_be_talked_about():
+    lease = parse_logic(LEASE_NAMED)
+    state, rulings = _play(lease, ["How about 1,500?", "Market listings are lower, and I could sign an 18-month lease."])
+    ruling = rulings[-1][0]
+    assert ruling.kind == COUNTER and ruling.figure == 1570 and state.plain_position is None
+    for said in [
+        "An 18-month lease does help me. I can go to $1,570 a month.",
+        "All right. I can go to $1,570 a month.",
+    ]:
+        assert check_reply(lease, ruling, said, complete=True) is None, said
+
+
+def test_a_scenario_that_lists_no_words_for_its_terms_holds_its_replies_to_none():
+    # LEASE's move has phrases a tenant proposes the terms by ("longer lease",
+    # "two year"). They are not how the offer states them, so no reply is
+    # held to them: its own lines were written with no such check.
+    lease, _ = _lease_at_two_offers()
+    state, rulings = _play(lease, TO_THE_TERMS)
+    final = rulings[-1][0]
+    assert check_reply(lease, final, "I can do $1,540 a month. That's my final offer.", complete=True) is None
+
+
+@pytest.mark.parametrize("field", ["terms", "without_terms"])
+def test_words_for_terms_are_only_for_a_last_offer_that_has_them(field):
+    block = json.loads(json.dumps(LEASE))
+    block["negotiation"]["final"].pop("conditional")
+    block["negotiation"]["limit"] = 1500
+    block["negotiation"]["final"][field] = ["18 month"]
+    with pytest.raises(LogicError) as error:
+        parse_logic(block)
+    assert "only a last offer with terms" in str(error.value)
+
+
+def test_the_words_for_the_terms_have_to_be_the_notes_own():
+    block = json.loads(json.dumps(LEASE_NAMED))
+    assert lint_lines(parse_logic(block)) == []
+    # The note is how the engine's own lines say the terms. Words it does not
+    # use would leave every one of those lines failing the check.
+    block["negotiation"]["final"]["terms"] = ["two year", "24 month"]
+    problems = lint_lines(parse_logic(block))
+    assert len(problems) == 1 and problems[0].startswith("final.terms (two year, 24 month): none of these words")
+    assert "'on an 18-month lease'" in problems[0]
+
+
+def test_a_closing_line_that_leaves_the_terms_out_is_found_when_the_scenario_is_checked():
+    block = json.loads(json.dumps(LEASE_NAMED))
+    block["negotiation"]["lines"] = {"accept": "{price}. Done."}
+    problems = lint_lines(parse_logic(block))
+    assert problems == [
+        "lines.accept[0] ('$1,540 a month. Done.'): the reply says $1,540 a month and never what it "
+        "comes with (on an 18-month lease): say the terms"
+    ]
+    block["negotiation"]["lines"] = {"accept": "{price}{note}. Done."}
+    assert lint_lines(parse_logic(block)) == []
+    # The last offer's own line is held to the same.
+    block["negotiation"]["lines"] = {"final": "{price}. That is my final offer."}
+    assert any(problem.startswith("lines.final[0]") for problem in lint_lines(parse_logic(block)))
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("on an 18-month lease", ("18", "eighteen")),
+        ("on a 12 month lease", ("12", "twelve")),
+        ("on a twenty-four month lease", ("24", "twenty-four", "twenty four")),
+        ("if you sign by the 30th", ("30", "thirty")),
+        ("with two months free", ()),
+        ("on a one-year lease", ()),
+        ("with four new tires", ()),
+    ],
+)
+def test_the_number_in_an_offers_terms_is_known_in_figures_and_in_words(text, expected):
+    assert tuple(form for spellings, _ in counted_in(text) for form in spellings) == expected
+
+
+@pytest.mark.parametrize(
+    "text, said",
+    [
+        ("I can do $1,540 on an 18-month lease.", True),
+        ("That is for eighteen months.", True),
+        ("The eighteen-month lease, then.", True),
+        ("$1,570 on twelve months, or $1,540 on eighteen.", True),
+        ("I can't do 18 months on that. I mean it: the 18-month lease is the only way.", True),
+        ("Not on an 18-month lease.", False),
+        ("I have 18 units to fill.", False),
+        ("That is 18% less.", False),
+        ("That is $18 a month less.", False),
+        ("It is 18 dollars less.", False),
+        ("$1,518 a month.", False),
+        ("On a longer lease.", False),
+    ],
+)
+def test_terms_with_a_number_are_said_by_the_number_of_what_they_count(text, said):
+    assert counted_in("on an 18-month lease") == [(("18", "eighteen"), "month")]
+    assert count_said(text, ("18", "eighteen"), "month") is said
+
+
+def test_terms_without_a_number_are_said_in_the_scenarios_words_for_them():
+    block = json.loads(json.dumps(LEASE_NAMED))
+    block["moves"][1]["detect"]["phrases"] = ["autopay", "automatic payment"]
+    block["negotiation"]["final"].update(
+        note="with automatic payments", terms=["automatic payment", "autopay"], without_terms=["by check"],
+    )
+    lease = parse_logic(block)
+    assert lint_lines(lease) == []
+    state, rulings = _play(lease, ["How about 1,500?", "Market listings are lower.", "I could set up autopay."])
+    final = rulings[-1][0]
+    assert final.kind == FINAL and final.fallback == "$1,540 a month, with automatic payments. That is my final offer."
+    assert check_reply(lease, final, "With autopay I can do $1,540 a month. That's my final offer.", complete=True) is None
+    assert check_reply(lease, final, "I can do $1,540 a month. That's my final offer.", complete=True) is not None
+    # The tenant takes either offer by what it is called.
+    assert begin_turn(lease, state, "I'll take the autopay.", 4).figure == 1540
+    assert begin_turn(lease, state, "By check, please.", 4).asks_deal == 1570
+
+
+# ---------------------------------------------------------------------------
 # A percentage names a figure, and the engine does the arithmetic
 # ---------------------------------------------------------------------------
 
@@ -2290,8 +2926,15 @@ def test_a_percentage_is_read_as_the_figure_it_names():
         "In the line below, the tenant offers 6% over $1,450 a month, which comes to $1,537 a month. "
         "$1,537 a month is $87 LOWER than your rent of $1,624 a month"
     )
-    # What the character would have given anyway is taken, in percent as in dollars.
-    taken = begin_turn(lease, initial_state(lease), "I can do ten percent.", 1)
+    # What the character would have given anyway is taken, in percent as in
+    # dollars: once the tenant has seen the sum the engine worked out, and
+    # said it is theirs. No deal closes on arithmetic nobody was shown.
+    state = initial_state(lease)
+    put = begin_turn(lease, state, "I can do ten percent.", 1)
+    assert (put.kind, put.named, put.asks) == (HOLD, 1595, 1595)
+    assert put.fallback.endswith("Are you offering $1,595 a month?")
+    state = finish_turn(lease, state, put, put.fallback, []).state
+    taken = begin_turn(lease, state, "Yes.", 2)
     assert (taken.kind, taken.figure) == (ACCEPT, 1595)
 
 
@@ -2337,6 +2980,27 @@ def test_a_percentage_does_not_state_the_figure_the_ruling_calls_for():
 def test_what_a_percentage_is_counted_from_is_checked_when_the_block_loads(quantity, message):
     block = json.loads(json.dumps(LEASE))
     block["negotiation"]["quantity"] = quantity
+    with pytest.raises(LogicError) as error:
+        parse_logic(block)
+    assert message in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "on_top_of, fact, message",
+    [
+        ("current_rent", None, "is not the id of a fact in facts"),
+        ("deposit", {"unit": "usd"}, "in the unit being negotiated"),
+        ("deposit", {"value": "one month", "unit": None}, "in the unit being negotiated"),
+        ("deposit", {"sayable": False}, "must be a fact both sides know"),
+        ("deposit", {"visibility": "private", "sayable": True}, "must be a fact both sides know"),
+    ],
+)
+def test_what_a_figure_comes_on_top_of_is_checked_when_the_block_loads(on_top_of, fact, message):
+    block = json.loads(json.dumps(LEASE))
+    block["negotiation"]["quantity"]["on_top_of"] = on_top_of
+    if fact is not None:
+        whole = {"id": "deposit", "label": "Parking, agreed already", "value": 100, "unit": "usd_per_month", **fact}
+        block["facts"] = [*block.get("facts", []), {k: v for k, v in whole.items() if v is not None}]
     with pytest.raises(LogicError) as error:
         parse_logic(block)
     assert message in str(error.value)
@@ -2414,11 +3078,209 @@ def test_nothing_on_the_table_is_never_called_a_figure(unpaid):
     assert lint_lines(unpaid) == []
 
 
+def test_the_prompt_says_which_side_pays(car, fee, unpaid):
+    # Told of "your fee", a small model takes it for the fee it earns, and the
+    # client starts to talk as the developer. A payer has an offer.
+    for logic in (fee, unpaid):
+        party = logic.negotiation.player_party
+        brief = "\n".join(brief_lines(logic))
+        assert f"You are the one who pays it, and {party} is the one who is paid." in brief
+        state = initial_state(logic)
+        told = [brief]
+        for turn, line in enumerate((
+            "I'd need $2,400 for that.", "Someone else quoted $2,500.", "The contract covers five pages.",
+            "It's 20 hours of work.", "$2,300, then.", "Okay.", "Deal.",
+        ), 1):
+            told += position_lines(logic, state)
+            ruling = begin_turn(logic, state, line, turn)
+            told.append(ruling.text)
+            assert check_reply(logic, ruling, ruling.fallback, complete=True) is None
+            state = finish_turn(logic, state, ruling, ruling.fallback, []).state
+        said = "\n".join(told)
+        assert "your fee" not in said.lower() and f"{party} offers" not in said and "$0" not in said
+        assert "What you have offered to pay: $1,000." in said and f"{party} asks for $2,400." in said
+        assert "last ask: $2,400." in said
+    # The one who is paid was never in doubt: its price stays its price.
+    assert "who pays" not in "\n".join(brief_lines(car))
+    assert position_lines(car, initial_state(car)) == ["Your price on the table: $15,500."]
+
+
+@pytest.mark.parametrize("said, wrong", [
+    # Said by the client who is to pay, in talks with the real model.
+    ("Got it. I’ll take $1,000 for the blog section and the team page.", "I'll take $1,000"),
+    ("I can do $1,000. I’ll keep everything on track and deliver in time.", "I'll keep everything on track and deliver"),
+    ("How about $1,000? I’ll get it done and keep the launch date intact.", "I'll get it done"),
+    ("$1,000 is what I can do, so I’ll work on it if that works for you.", "I'll work on it"),
+    ("$1,000 is my usual rate.", "my usual rate"),
+    ("I'd need $1,000 to do that.", "I'd need $1,000"),
+    ("I can do the extra work for $1,000.", "I can do the extra work"),
+    ("For $1,000 you'd pay me by Friday.", "pay me"),
+    ("Great, $1,000. I’ll finalize the work so we’re on track for launch.", "I'll finalize the work"),
+    ("I’m going with $1,000 for all three, and I’ll make sure it gets done by Friday.", "I'll make sure it gets done"),
+    ("I’m committed to getting it done by next week, and $1,000 covers it.", "I'm committed to getting it done"),
+    ("How about $1,000 for all three? That’s what I’d need to keep us on track.", "That's what I'd need"),
+    ("I’m leaning toward $1,000 — that’s what I’d need to move forward.", "that's what I'd need"),
+    (
+        "I can do $1,000. I’ll keep you on track with the launch and deliver the extra pages by Friday.",
+        "I'll keep you on track with the launch and deliver",
+    ),
+    ("I can do $1,000. I’ll make sure the new pages are delivered on time.", "I'll make sure the new pages are delivered"),
+    (
+        "I can do $1,000. I’ll make sure the blog, team page, and case study template are ready by launch.",
+        "I'll make sure the blog, team page, and case study template are ready",
+    ),
+    # The payer's own lines.
+    ("I can do $1,000. Make sure the new pages are ready by launch.", None),
+    ("I can do $1,000. I'll make sure the copy is ready by Friday.", None),
+    ("I can do $1,000. I'll make sure the photos are delivered to you on Monday.", None),
+    ("I can do $1,000. I'll make sure the change order is ready today.", None),
+    ("I can do $1,000. I'll make sure the feedback is delivered on time.", None),
+    ("I'll go with $1,000 for the blog section.", None),
+    ("I'll pay you $1,000 to deliver all three.", None),
+    ("I'll go to $1,000 if you deliver before launch.", None),
+    ("I'll take the three pages for $1,000.", None),
+    ("I'll take $1,000 to my CEO today.", None),
+    ("I can do $1,000. I'll need you to deliver by launch.", None),
+    ("I can do $1,000. I'll get the change order signed today.", None),
+    ("$1,000. I'll make sure your invoice is paid on time.", None),
+    ("I can do $1,000. I'll finalize the change order and make sure it gets signed today.", None),
+    ("I can do $1,000. I'm committed to getting that signed today.", None),
+    ("I can do $1,000. A signed change order by Friday, that's what I'd like.", None),
+    ("I can do $1,000. I'll finish the site copy this week.", None),
+])
+def test_a_payer_never_speaks_as_the_one_who_is_paid(unpaid, said, wrong):
+    state, _ = _play(unpaid, ["I'd need $2,400 for those pages."])
+    ruling = begin_turn(unpaid, state, "They aren't in the contract.", 2)
+    assert (ruling.kind, ruling.figure) == (COUNTER, 1000)
+    problem = find_problem(unpaid, ruling, said, complete=True)
+    if wrong is None:
+        assert problem is None
+        return
+    assert problem is not None and problem.code == P_SIDE and f'"{wrong}"' in problem.text
+    assert "you pay the fee, and it is paid to the developer" in problem.text
+    kept = repair_reply(unpaid, ruling, said)
+    assert wrong not in kept.replace("’", "'") and "$1,000" in kept
+    assert check_reply(unpaid, ruling, kept, complete=True) is None
+
+
+@pytest.mark.parametrize("said, closes", [
+    ("I see that you're set on it, but my final offer remains $15,500.", False),
+    ("My price still stands at $15,500.", False),
+    ("I hear you. $15,500 is still our final offer.", False),
+    (
+        "I understand you like the car. However, ownership has not approved anything below $15,500, and I remain "
+        "open to discussing this further.", False,
+    ),
+    ("I understand you're considering $15,500. However, the price remains as listed.", False),
+    ("$15,500. Let me know if you'd like to go ahead.", False),
+    ("$15,500, then. What do you think?", False),
+    ("So we're at $15,500.", False),
+    ("$15,500. Shall we get the paperwork done?", True),
+    ("$15,500 it is. Let me know if you have any questions.", True),
+    ("Okay, $15,500. Are you ready to move forward?", True),
+    ("I can do $15,500, sure.", True),
+    ("Great, $15,500 it is.", True),
+    ("Alright, $15,500 out the door. That's my final number for this car. Let's get the paperwork done.", True),
+    ("$15,500 is still my price, and you have a deal.", True),
+    ("My price stays $15,500 as agreed. I'll get the paperwork.", True),
+    ("Thank you. The price is $15,500, out the door.", True),
+    ("You've got a deal at $15,500.", True),
+])
+def test_a_deal_that_is_made_is_no_longer_an_offer(car, said, closes):
+    # "Deal." takes the price, and "but my final offer remains $15,500" in
+    # answer to it sounds like a no.
+    ruling = begin_turn(car, initial_state(car), "Deal.", 1)
+    assert (ruling.kind, ruling.figure) == (ACCEPT, 15500)
+    problem = find_problem(car, ruling, said, complete=True)
+    assert (problem is None) is closes, problem
+    kept = repair_reply(car, ruling, said)
+    assert "$15,500" in kept and check_reply(car, ruling, kept, complete=True) is None
+    if not closes:
+        assert problem.code == "refuses_ruling" and kept.endswith("You have a deal.")
+    # While no deal is made, holding its offer out is what the character does.
+    hold = begin_turn(car, initial_state(car), "Nice car.", 1)
+    assert hold.kind == HOLD and find_problem(car, hold, "My price is $15,500.", complete=True) is None
+
+
+def _a_step(logic, *lines):
+    state, rulings = _play(logic, list(lines))
+    return rulings[-1][0]
+
+
+# The client has just come up to $600.
+LETS_ITS_OWN_OFFER_DOWN = [
+    "I get it, the pages matter. But $600 feels a bit low for three new pages.",
+    "$600 is low for that.",
+    "I'm not sure $600 covers it.",
+    "I can't do $600.",
+]
+STANDS_BY_ITS_OFFER = [
+    "$600 isn't much, but it's what I can find.",
+    "I could find $600. I know it's low.",
+    "$600 is low, I know, but it's what I have.",
+    "$600 is a stretch for us this quarter, but I can do it.",
+    "I know you'd want more than $600, but that's where I am.",
+    "How does $600 sound?",
+]
+# Ray has just come down to $15,000.
+LETS_ITS_OWN_PRICE_DOWN = [
+    "$15,000 is steep for this car.",
+    "$15,000 is too much for this car.",
+    "$15,000 is a lot to ask. I can't do that.",
+    "I can't go to $15,000.",
+    "$15,000 is a lot. I'm not comfortable with that yet.",
+]
+STANDS_BY_ITS_PRICE = [
+    "$15,000 is steep, I know.",
+    "$15,000 is a lot, I get that. She's worth it.",
+    "$15,000 is a lot lower than the sticker.",
+    "I can do $15,000. That's a lot of car for the money.",
+]
+
+
+@pytest.mark.parametrize("reply, stands", [
+    *((reply, False) for reply in LETS_ITS_OWN_OFFER_DOWN), *((reply, True) for reply in STANDS_BY_ITS_OFFER),
+])
+def test_the_one_who_pays_does_not_call_its_own_offer_too_little(unpaid, reply, stands):
+    ruling = _a_step(unpaid, "I'd need $1,500 for that.")
+    assert (ruling.kind, ruling.figure) == (COUNTER, 600)
+    _stands_by_its_figure(unpaid, ruling, reply, stands)
+
+
+@pytest.mark.parametrize("reply, stands", [
+    *((reply, False) for reply in LETS_ITS_OWN_PRICE_DOWN), *((reply, True) for reply in STANDS_BY_ITS_PRICE),
+])
+def test_the_one_who_is_paid_does_not_call_its_own_price_too_much(car, reply, stands):
+    ruling = _a_step(car, "I'll give you 13,000.")
+    assert (ruling.kind, ruling.figure) == (COUNTER, 15000)
+    _stands_by_its_figure(car, ruling, reply, stands)
+
+
+def _stands_by_its_figure(logic, ruling, reply, stands):
+    # On the whole reply, and on one that is still being written: a streamed
+    # sentence is on the screen before the rest of it exists.
+    for complete in (True, False):
+        problem = find_problem(logic, ruling, reply, complete=complete)
+        assert (problem is None) is stands, (complete, problem)
+        assert stands or problem.code == "refuses_ruling"
+    kept = repair_reply(logic, ruling, reply)
+    assert (kept == reply) is stands and check_reply(logic, ruling, kept, complete=True) is None
+
+
+def test_one_who_is_paid_never_offers_to_pay(car):
+    ruling = begin_turn(car, initial_state(car), "Would you take fourteen thousand?", 1)
+    assert ruling.kind == COUNTER
+    problem = find_problem(car, ruling, "Tell you what, I'll pay you $15,000 for it.", complete=True)
+    assert problem is not None and problem.code == P_SIDE
+    assert "the buyer pays the price, and it is paid to you" in problem.text
+    assert find_problem(car, ruling, "Tell you what, I'll take $15,000 for it.", complete=True) is None
+
+
 def test_an_ask_is_measured_against_nothing_in_words(unpaid):
     ask = begin_turn(unpaid, initial_state(unpaid), "I'd need fifteen hundred for that.", 1)
     assert (ask.kind, ask.figure, ask.why) == (COUNTER, 600, "first_offer")
     assert ask.lines[0] == (
-        "In the line below, the developer offers $1,500. You have put no fee on the table, and "
+        "In the line below, the developer asks for $1,500. You have put no fee on the table, and "
         "$1,500 is that much more than nothing: it is more than you will agree to, so you do NOT accept it."
     )
     far = begin_turn(unpaid, initial_state(unpaid), "Five thousand dollars.", 1)
@@ -2433,14 +3295,28 @@ def test_a_reason_alone_brings_the_first_figure_out(unpaid):
     ])
     assert _kinds(rulings) == [COUNTER, COUNTER, COUNTER]
     assert state.position == 1500
-    assert rulings[0][1].variables == {"deal_progress": 0, "concession_level": 30}
+    assert rulings[0][1].variables == {"deal_progress": 0, "concession_level": 25}
     rows = report(unpaid, state)["ledger"]["rows"]
     assert rows[0]["text"] == "You gave a new reason (cited the contract scope). The character came up to $600."
 
 
 def test_folding_the_work_in_closes_the_deal_at_nothing(unpaid):
     state = initial_state(unpaid)
-    caved = begin_turn(unpaid, state, "Sure, I can do that.", 1)
+    # A yes to the request is put back to the developer once, in so many
+    # words: it is the one line that gives the work away.
+    put = begin_turn(unpaid, state, "Sure, I can do that.", 1)
+    assert (put.kind, put.why, put.asks_deal) == (HOLD, "asked_for_deal", 0)
+    assert put.lines[0] == (
+        "In the line below, the developer seems to say yes, but not in words that plainly take the "
+        "work on for nothing. A yes like that closes nothing: no deal is made yet, and you ask."
+    )
+    assert put.fallback == "So that's a yes, at no extra cost?"
+    assert check_reply(unpaid, put, "Great, the team will be thrilled.", complete=True) == (
+        "the reply does not end by asking whether that is a deal, as the ruling tells you to"
+    )
+    state = finish_turn(unpaid, state, put, put.fallback, []).state
+    assert state.agreed is None
+    caved = begin_turn(unpaid, state, "Yes.", 2)
     assert (caved.kind, caved.figure, caved.why) == (ACCEPT, 0, "accepted_in_words")
     assert caved.lines == (
         "In the line below, the developer agrees with no fee at all. ACCEPT: the deal is made for "
@@ -2452,7 +3328,13 @@ def test_folding_the_work_in_closes_the_deal_at_nothing(unpaid):
     closed = finish_turn(unpaid, state, caved, "Great, the team will be thrilled.", [])
     assert closed.ending == "failure" and closed.state.outcome["id"] == "free"
     told = report(unpaid, closed.state)["ledger"]
-    assert told["rows"][-1]["text"] == "You agreed to it for nothing more."
+    assert [row["text"] for row in told["rows"]] == [
+        "You said yes, but not in words that plainly took doing it for nothing. The character "
+        "asked whether it was a deal. No deal yet.",
+        "The character had asked whether that was a yes at no extra cost, and you said yes.",
+    ]
+    # Said in words that name the deal, it needs no asking.
+    assert begin_turn(unpaid, initial_state(unpaid), "You've got a deal.", 1).kind == ACCEPT
 
 
 def test_no_deal_at_nothing_is_told_in_words(unpaid):
@@ -2815,7 +3697,6 @@ ONLY_COMES_UP = [
     "I can get it for 14,200.",
     "I can get the same thing for 14,200.",
     "I can sell my old car for 14,200.",
-    "I could do the deal for 14,200 in Springfield.",
     "The bank will only lend me 14,200.",
     # Words after the figure that end somewhere else.
     "14,200 is the best price I found.",
@@ -2835,6 +3716,9 @@ ONLY_COMES_UP = [
 # it are ones that elsewhere make an offer: "is fair", "would work", "cash",
 # "I'd pay".
 CITED_IN_WORDS_OF_OFFER = [
+    "I could do the deal for 14,200 in Springfield.",
+    "I could pay 14,200 at Honda.",
+    "My quote from CarMax is 14,200.",
     "KBB says 14,200 is fair.",
     "Edmunds says 14,200 is reasonable for this trim.",
     "The dealer in Dayton said 14,200 gets it done.",
@@ -3072,7 +3956,7 @@ OFFER_TOLD_OF = [
     "I told you I'd pay 14,200.",
     "I said I'd pay 14,200 yesterday.",
     "I was going to offer 14,200.",
-    "I was hoping to pay 14,200.",
+    "I was hoping to pay 14,200 before I saw the tires.",
     "I was ready to pay 14,200 until I saw the rust.",
     "I was thinking 14,200 before I saw the tires.",
     "I had 14,200 in mind before the test drive.",
@@ -3086,6 +3970,7 @@ OFFER_STILL_MADE = [
     ("I'd pay 14,200 before taxes.", 14200),
     ("My offer is 14,200 until Friday.", 14200),
     ("I was hoping for 14,200.", 14200),
+    ("I was hoping to pay 14,200.", 14200),
     ("As I said, I can do 14,200.", 14200),
     ("Like I said, 14,200.", 14200),
     ("What if I said 14,200?", 14200),
@@ -3107,6 +3992,22 @@ def test_an_offer_made_in_words_that_look_back_is_still_made(car, line, value):
     assert offer is not None and (offer.value, offer.clear) == (value, True)
 
 
+def test_no_pattern_of_the_reader_is_defined_twice():
+    # A second definition replaces the first without a word, for every use of it at run time.
+    import ast
+    from pathlib import Path
+
+    import convsim_core.scenario_logic as package
+
+    for path in sorted(Path(package.__file__).parent.glob("*.py")):
+        bound = []
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+            bound += [target.id for target in targets if isinstance(target, ast.Name)]
+            bound += [node.name] if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else []
+        assert sorted(name for name in set(bound) if bound.count(name) > 1) == [], path.name
+
+
 def test_a_wish_offers_nothing(car):
     for line in ["I wish I could pay 14,200.", "If only I could do 14,200."]:
         assert read_offer(car.negotiation, line, 14600.0, 13000.0, known=KNOWN) is None, line
@@ -3119,6 +4020,196 @@ def test_an_offer_told_of_is_asked_about_and_closes_nothing(car):
     state = finish_turn(car, state, ruling, ruling.fallback, []).state
     assert state.agreed is None
     assert begin_turn(car, state, "Yes.", 4).kind == ACCEPT
+
+
+# With Ray at $14,200: a figure given as the furthest the buyer goes, or hung
+# on nothing but Ray's own yes, is an offer to close on.
+CLOSES_ON_THEIR_FIGURE = [
+    "13,900 is as high as I go.",
+    "13,900 is as high as I'll go, and we can do the paperwork today.",
+    "13,900 is the most I'll pay.",
+    "13,900 is what I'll pay.",
+    "13,900 is where I'm at.",
+    "13,900, tops.",
+    "Okay. Thirteen-nine out the door with new tires is as high as I go. If that works, we can do the paperwork now.",
+    "13,900 is as high as I go. If that works for you, I'll sign.",
+    "If you can do 13,900, I'll sign today.",
+    "If 13,900 works, we can do the paperwork now.",
+    "If you do 13,900 you've got a deal.",
+    # What the price carries does not come between it and what is said of it.
+    "Thirteen-nine out the door is as high as I go.",
+    "13,900 out the door works for me.",
+    "13,900 out the door is my best offer.",
+    "13,900 all in is my final offer.",
+    "13,900 cash is the most I'll pay.",
+    "13,900 cash today is what I can do.",
+]
+# ...and one given as what they have, what something else goes for, or hung on
+# anything more, is asked about first.
+LEAVES_IT_TO_BE_ASKED = [
+    "My budget is 13,900.",
+    "My limit is 13,900.",
+    "I can't go over 13,900.",
+    "13,900 is all I've got.",
+    "13,900 is as high as I've seen one go.",
+    "13,900 is the lowest I've seen.",
+    "Is 13,900 as high as you'd expect me to go?",
+    "13,900 is as high as I'd go for a newer one.",
+    "13,900 is as low as you go?",
+    "If my wife agrees, 13,900 works.",
+    "If you can do 13,900, I'll think about it.",
+    "If 13,900 works, let me know.",
+    "If I could do 13,900, I'd sign.",
+    "13,900 out the door is what I have in mind.",
+    "13,900 out the door is as high as I've seen one go.",
+    "13,900 cash is the most I can do without asking my wife.",
+]
+# The same from somebody who is paid, with the client at $1,000.
+CLOSES_ON_THEIR_FEE = [
+    "$1,500 is as low as I go.",
+    "$1,500 is the least I'd take.",
+    "The least I can take is $1,500.",
+    "If you can do $1,500, I'll start today.",
+    "If you can do $1,500, I'll get started on Monday.",
+    "If $1,500 works, I'll send the change order.",
+    "If you can do $1,500, I'll do the work.",
+    "$1,500 flat is the least I'd take.",
+]
+LEAVES_THE_FEE_TO_BE_ASKED = [
+    "$1,500 is the lowest I've seen for this.",
+    "$1,500 is my minimum.",
+    "I can't go below $1,500.",
+    "If you can do $1,500, I'll start thinking about dates.",
+    "If you can do $1,500, I'll start once my other client signs off.",
+    "If you can do $1,500, I'll start, but only after the launch is moved.",
+    "If you can do $1,500, I'll send you some ideas.",
+]
+
+
+@pytest.mark.parametrize("line, value, position, closes", [
+    *((line, 13900, 14200, True) for line in CLOSES_ON_THEIR_FIGURE),
+    *((line, 13900, 14200, False) for line in LEAVES_IT_TO_BE_ASKED),
+    *((line, 1500, 1000, True) for line in CLOSES_ON_THEIR_FEE),
+    *((line, 1500, 1000, False) for line in LEAVES_THE_FEE_TO_BE_ASKED),
+])
+def test_what_an_offer_has_to_say_to_close_a_deal(car, unpaid, line, value, position, closes):
+    logic = unpaid if value == 1500 else car
+    offer = read_offer(logic.negotiation, line, float(position))
+    assert offer is not None and offer.value == value
+    assert (offer.clear and offer.firm) is closes
+
+
+def test_the_furthest_the_buyer_goes_closes_the_deal_there_and_then(car):
+    state, _ = _play(car, ["I'll give you 13,000", "the comps say 13,500 to 14,200", "I'll walk away then"])
+    assert state.position == 14200
+    ruling = begin_turn(
+        car, state, "Okay. Thirteen-nine out the door is as high as I go. If that works, we can do the paperwork now.", 4,
+    )
+    assert (ruling.kind, ruling.figure) == (ACCEPT, 13900)
+    asked = begin_turn(car, state, "My budget is 13,900.", 4)
+    assert asked.kind != ACCEPT and asked.asks == 13900
+    assert begin_turn(car, state, "If you can't do 13,900, I'll start looking elsewhere.", 4).kind != ACCEPT
+
+
+# A figure Ray would take, and what the buyer goes on to say. Each list is run
+# against the others: a hole here is a deal nobody made.
+_CARRIED = ["", " out the door", " cash", " with the tires", " out the door with new tires", " and the tires", " tax included"]
+_SAID_IN = [" is", ", that's", ". That's", " — that's", ", which is", " would be", ", and that's"]
+_OF_A_FIGURE_THAT_IS_NO_OFFER = [
+    "too much", "a lot of money", "more than I have", "what my neighbor paid", "what they want across town",
+    "last week's price", "the price of the one in Dayton", "over my budget", "a stretch", "crazy", "steep",
+    "what KBB says", "not happening", "nice", "something to think about", "where I thought you'd start",
+]
+_OF_A_FIGURE_THAT_IS_ONE = [
+    "my offer", "my final offer", "as high as I go", "the most I'll pay", "what I'll pay", "fair",
+]
+_NO_AFTER_IT = [
+    "I can't do that.", "No way.", "No.", "I don't have that.", "I'd never pay that.", "I can't afford it.",
+    "I'm not there yet.", "I'd have to think about it.", "Let me sleep on it.", "I'd rather not.", "Forget it.",
+    "Not for this car.", "Too much.", "Way too high.", "Nobody pays that.", "They paid that in Dayton.",
+    "My wife would kill me.", "Really?", "Are you serious?", "Is that your price?", "Why so much?",
+]
+_YES_AFTER_IT = [
+    "Take it or leave it.", "Deal?", "What do you say?", "I'll sign today.", "Cash.", "Final offer.", "Let's do it.",
+    "The tires are worn.", "I'm paying cash.", "Not a penny more.", "I can't go any higher.", "Would that work?",
+]
+
+
+@pytest.fixture()
+def at_the_last_step(car):
+    state, _ = _play(car, ["I'll give you 13,000", "the comps say 13,500 to 14,200", "I'll walk away then"])
+    assert state.position == 14200
+    return lambda line: begin_turn(car, state, line, 4)
+
+
+def test_what_is_said_of_a_figure_decides_whether_it_is_offered(at_the_last_step):
+    shapes = [f"13,900{carried}{said}" for carried in _CARRIED for said in _SAID_IN]
+    closed = [
+        line for shape in shapes for words in _OF_A_FIGURE_THAT_IS_NO_OFFER
+        if at_the_last_step(line := f"{shape} {words}.").kind == ACCEPT
+    ]
+    assert closed == []
+    left = [
+        line for shape in shapes for words in _OF_A_FIGURE_THAT_IS_ONE if " would be" not in shape
+        and at_the_last_step(line := f"{shape} {words}.").kind != ACCEPT
+    ]
+    assert left == []
+    # A remark on an offer, and an opinion of a figure: the second is asked about.
+    assert at_the_last_step("13,900, that's a fair price.").kind == ACCEPT
+    opinion = at_the_last_step("13,900 is a fair price.")
+    assert opinion.kind != ACCEPT and opinion.asks == 13900
+
+
+def test_what_is_said_after_a_figure_decides_whether_it_closes(at_the_last_step):
+    figures = ["13,900", "13,900 out the door", "13,900 with the tires"]
+    closed = [
+        line for figure in figures for words in _NO_AFTER_IT
+        if at_the_last_step(line := f"{figure}. {words}").kind == ACCEPT
+    ]
+    assert closed == []
+    left = [
+        line for figure in figures for words in _YES_AFTER_IT
+        if at_the_last_step(line := f"{figure}. {words}").kind != ACCEPT
+    ]
+    assert left == []
+
+
+def test_a_yes_taken_back_in_the_same_breath_closes_nothing(at_the_last_step):
+    ways = ["Deal", "I'll take it", "You've got a deal", "I accept", "Let's shake on it", "Sold"]
+    closed = [
+        line for yes in ways for words in (
+            "No, I can't do that.", "Forget it.", "Let me think.", "I changed my mind.", "Too much.", "That's too much.",
+            "Yeah, right.", "Said nobody ever.", "Is that what you want to hear?", "Are you kidding?", "Never mind.",
+            "Not at that price.", "I'd have to ask my wife.", "But only if you go lower.", "Just kidding.", "I wish.",
+        ) if at_the_last_step(line := f"{yes}. {words}").kind == ACCEPT
+    ]
+    assert closed == []
+    lost = [
+        line for yes in ways for words in (
+            "Thank you.", "Let's do the paperwork.", "Where do I sign?", "When can I pick it up?", "Let me see the keys.",
+            "You drive a hard bargain.", "I'm happy with that.", "No more haggling.", "Can we do the paperwork right now?",
+        ) if at_the_last_step(line := f"{yes}. {words}").kind != ACCEPT
+    ]
+    assert lost == []
+
+
+def test_an_offer_in_so_many_words_is_taken_back_only_by_a_no(at_the_last_step):
+    offers = ["I'll give you 13,900", "13,900 is my final offer", "Let's say 13,900"]
+    taken_back = [
+        line for offer in offers for words in (
+            "No, I can't do that.", "I can't afford that.", "Forget it.", "I don't have that.", "Let me think.",
+            "I need to think about it.", "I'm not sure.", "I'd have to ask my wife.",
+        ) if at_the_last_step(line := f"{offer}. {words}").kind == ACCEPT
+    ]
+    assert taken_back == []
+    lost = [
+        line for offer in offers for words in (
+            "I can't go any higher.", "Not a penny more.", "No financing, no warranty.", "I don't need the warranty.",
+            "I'm not paying more than that.", "You won't get a better offer today.", "That's a stretch for me.",
+            "I don't have a trade-in.", "The comps don't support more.", "I can't justify more than that.",
+        ) if at_the_last_step(line := f"{offer}. {words}").kind != ACCEPT
+    ]
+    assert lost == []
 
 
 @pytest.mark.parametrize("line", ASKED_TO_TURN_IT_DOWN)
@@ -3179,13 +4270,14 @@ def test_why_dont_i_puts_the_figure_forward(line, car):
     assert offer is not None and (offer.value, offer.clear) == (14200, True)
 
 
-@pytest.mark.parametrize("line", [
-    "Why don't you take 14,200?", "Why can't you do 14,200?", "Why not take 14,200?", "Why don't we say 14,200?",
+@pytest.mark.parametrize("line, clear", [
+    ("Why don't you take 14,200?", True), ("Why not take 14,200?", True), ("Why don't we say 14,200?", True),
+    ("Why can't you do 14,200?", False),
 ])
-def test_why_not_proposes_the_figure_and_is_asked_about(car, line):
+def test_why_not_proposes_the_figure_and_closes_nothing(car, line, clear):
     # The "not" is the question's, and turns nothing down. Ray asks before he takes it.
     offer = read_offer(car.negotiation, line, 14600.0, 13000.0, known=KNOWN)
-    assert offer is not None and (offer.value, offer.how, offer.clear) == (14200, "stated", False)
+    assert offer is not None and (offer.value, offer.how, offer.clear, offer.firm) == (14200, "stated", clear, False)
 
 
 def test_a_question_asked_to_turn_the_price_down_closes_no_deal(car):
@@ -3346,7 +4438,10 @@ def test_a_figure_that_only_comes_up_is_not_ruled_on(car):
     state, _ = _play(car, ["I'll give you 13,000", "the comps say 13,500 to 14,200"])
     assert state.position == 14600 and state.best_offer == 13000
     # $14,200 is Ray's next step: plainly offered, it is a deal at once.
-    assert begin_turn(car, state, "14,200 and you fix the windshield chip.", 3).kind == ACCEPT
+    assert begin_turn(car, state, "I'll give you 14,200.", 3).kind == ACCEPT
+    # With a string attached it is not: no deal closes on terms Ray never agreed to.
+    strings = begin_turn(car, state, "14,200 and you fix the windshield chip.", 3)
+    assert (strings.kind, strings.named, strings.asks) == (HOLD, 14200, 14200)
     # Brought up in passing it is no offer. Ray stays where he is, and asks.
     ruling = begin_turn(car, state, NAMED_IN_PASSING, 3)
     assert ruling.offer is None and (ruling.named, ruling.asks) == (14200, 14200)
@@ -3641,10 +4736,10 @@ def test_a_step_stops_at_the_figure_the_player_asked_for(unpaid):
     # An ordinary step says the step and nothing else.
     assert rulings[1][0].lines == (
         "In the line below, the developer names no fee.",
-        "Your move: come up from $600 to $1,000. Say the figure $1,000 in your reply, as a "
+        "Your move: offer to pay $1,000, up from $600. Say the figure $1,000 in your reply, as a "
         "concession you would rather not make. Say nothing about how much higher you can or "
         "cannot go.",
-        "The only fee you may offer or agree to in this reply: $1,000. Figures already on the "
+        "The only fee you may offer or agree to pay in this reply: $1,000. Figures already on the "
         "table, which you may mention but not offer: $600, $1,400. Say no other fee figure, and do "
         "no arithmetic of your own.",
         "$1,000 is HIGHER than $600, and LOWER than $1,400. Say nothing that puts it anywhere "
@@ -3654,11 +4749,11 @@ def test_a_step_stops_at_the_figure_the_player_asked_for(unpaid):
     assert (step.kind, step.figure, step.meets) == (COUNTER, 1400, True)
     assert step.lines == (
         "In the line below, the developer names no fee.",
-        "Your move: come up from $1,000 to $1,400. Say the figure $1,400 in your reply, as a "
+        "Your move: offer to pay $1,400, up from $1,000. Say the figure $1,400 in your reply, as a "
         "concession you would rather not make.",
         "That is the fee the developer asked for, and you go no further than it. Say that it is "
         "their own figure, and ask the developer to confirm the deal.",
-        "The only fee you may offer or agree to in this reply: $1,400. Figures already on the "
+        "The only fee you may offer or agree to pay in this reply: $1,400. Figures already on the "
         "table, which you may mention but not offer: $1,000, $600. Say no other fee figure, and do "
         "no arithmetic of your own.",
         "$1,400 is HIGHER than $600 and $1,000. Say nothing that puts it anywhere else: not "
@@ -3673,7 +4768,7 @@ def test_a_step_stops_at_the_figure_the_player_asked_for(unpaid):
         "fee you had asked for, and the step stopped there."
     )
     assert position_lines(unpaid, closed.state)[1] == (
-        "The developer's last offer: $1,400. You have come to it: all that is left is their yes."
+        "The developer's last ask: $1,400. You have come to it: all that is left is their yes."
     )
 
 
@@ -3716,7 +4811,6 @@ def test_a_reason_takes_the_character_no_further_than_the_players_own_figure(unp
 @pytest.mark.parametrize(
     "line",
     [
-        "Perfect, I'll send the change order over today.",
         "Great, thanks Marcus.",
         "Fourteen hundred.",
         "Sounds good to me.",
@@ -3754,6 +4848,24 @@ def test_an_objection_is_not_a_handshake_even_when_the_figures_match(unpaid, lin
     assert begin_turn(unpaid, state, line, 4).kind != ACCEPT, line
 
 
+def test_once_the_figures_match_the_character_asks_for_the_yes(unpaid):
+    state, _ = _play(unpaid, [
+        "I'd need fourteen hundred for those pages.", "It's outside the contract.", "It's twenty hours of work.",
+    ])
+    # A line that is more than a yes is not read as one, even here: Marcus asks.
+    put = begin_turn(unpaid, state, "Perfect, I'll send the change order over today.", 4)
+    assert (put.kind, put.why, put.asks_deal) == (HOLD, WHY_MET, 1400)
+    assert put.lines[2] == 'End your reply by asking the developer plainly: "So do we have a deal at $1,400?"'
+    assert put.fallback == "$1,400 is the figure you asked for. So do we have a deal at $1,400?"
+    assert check_reply(unpaid, put, "Great, glad we agree.", complete=True) == (
+        "the reply does not end by asking whether that is a deal, as the ruling tells you to"
+    )
+    state = finish_turn(unpaid, state, put, put.fallback, []).state
+    assert state.agreed is None
+    yes = begin_turn(unpaid, state, "Yes.", 5)
+    assert (yes.kind, yes.figure) == (ACCEPT, 1400)
+
+
 def test_a_loose_yes_closes_nothing_while_the_figures_differ(unpaid, car):
     state, _ = _play(unpaid, ["I'd need fourteen hundred for those pages."])
     assert state.position == 600 and state.last_offer == 1400
@@ -3763,8 +4875,8 @@ def test_a_loose_yes_closes_nothing_while_the_figures_differ(unpaid, car):
 
 
 def test_a_deal_at_nothing_is_told_in_words(unpaid):
-    state = initial_state(unpaid)
-    caved = begin_turn(unpaid, state, "Sure, I can do that.", 1)
+    state, _ = _play(unpaid, ["Sure, I can do that."])
+    caved = begin_turn(unpaid, state, "Yes.", 2)
     closed = finish_turn(unpaid, state, caved, caved.fallback, [])
     assert report(unpaid, closed.state)["ledger"]["verdict"] == (
         "You agreed to it for nothing. The character would have gone to $2,000: $2,000 was still there."
@@ -3951,6 +5063,28 @@ def test_a_decision_is_not_made_by_asking_about_it():
     assert "chose" in find_moves(parse_logic(CALL, variables=CALL_VARIABLES), "Is the replacement the same model?")
 
 
+@pytest.mark.parametrize("line, made", [
+    # A question about how things are brings nothing up.
+    ("Is there another dealer nearby?", False),
+    ("Do you know which other dealer has one?", False),
+    ("How many miles to the other dealer?", False),
+    # One that puts something forward does.
+    ("What if I went to the other dealer?", True),
+    ("Did you know the other dealer has it for less?", True),
+    ("The other dealer has one, doesn't he?", True),
+    ("I'm going to the other dealer.", True),
+])
+def test_a_phrase_can_be_kept_out_of_questions_about_the_facts(line, made):
+    logic = _call_with_move({"phrases": ["another dealer", "other dealer"], "unless_asked": "facts"})
+    assert ("extra" in find_moves(logic, line)) is made
+
+
+@pytest.mark.parametrize("value", ["sometimes", 1, None, ["facts"]])
+def test_unless_asked_is_true_false_or_facts(value):
+    with pytest.raises(LogicError, match="must be true, false or facts"):
+        _call_with_move({"phrases": ["other dealer"], "unless_asked": value})
+
+
 @pytest.mark.parametrize("switch", ["unless_asked", "unless_negated"])
 def test_a_switch_on_phrases_needs_phrases(switch):
     block = json.loads(json.dumps(CALL))
@@ -3959,6 +5093,116 @@ def test_a_switch_on_phrases_needs_phrases(switch):
         "detect": {"model": True, switch: True},
     }
     with pytest.raises(LogicError, match="has no effect without phrases"):
+        parse_logic(block, variables=CALL_VARIABLES)
+
+
+def _call_with_move(detect):
+    block = json.loads(json.dumps(CALL))
+    block["moves"].append({"id": "extra", "label": "Extra", "detect": detect})
+    return parse_logic(block, variables=CALL_VARIABLES)
+
+
+@pytest.mark.parametrize("line, made", [
+    ("Never mind.", True),
+    ("You know what, forget it!", True),
+    ("OK... never mind :)", True),
+    # Words that end the line withdraw the request. The same words with more
+    # after them set one thing aside to press another.
+    ("Never mind the box, it's the blender I'm calling about.", False),
+    ("Forget it, I'm not giving up.", False),
+    ("Never mind. I want my refund.", False),
+])
+def test_a_move_can_be_kept_to_the_last_words_of_the_line(line, made):
+    logic = _call_with_move({"phrases": ["never mind", "forget it"], "unless_followed": True})
+    assert ("extra" in find_moves(logic, line)) is made
+
+
+@pytest.mark.parametrize("line, made", [
+    ("I have the order number right here.", True),
+    ("I lost the order number.", False),
+    ("I can't find the order number anywhere.", False),
+    # The words that call it off count in its own clause, not the next one.
+    ("I lost the box, but I have the order number.", True),
+    ("I lost my temper earlier. The order number is 4471.", True),
+])
+def test_a_move_can_be_called_off_by_other_words_in_its_clause(line, made):
+    logic = _call_with_move({"phrases": ["order number"], "without": ["lost", "can't find"]})
+    assert ("extra" in find_moves(logic, line)) is made
+
+
+@pytest.mark.parametrize("line, made", [
+    ("I have the order number.", True),
+    # "No," answers a question; it does not deny what follows the comma.
+    ("No, I have the order number.", True),
+    ("I have no order number.", False),
+    ("I don't have the order number.", False),
+    ("I never got an order number.", False),
+    # A new clause with its own subject starts again.
+    ("I don't have the box, I have the order number.", True),
+    ("I don't have the box but the order number is in my email.", True),
+])
+def test_a_denial_reaches_to_the_end_of_its_clause_and_no_further(line, made):
+    logic = _call_with_move({"phrases": ["order number"], "unless_negated": True})
+    assert ("extra" in find_moves(logic, line)) is made
+
+
+@pytest.mark.parametrize("line, made", [
+    # A new clause with a subject of its own, and no comma to say so: the
+    # no before it is about something else.
+    ("If you can't do better I'll walk away.", True),
+    ("I can't do 15,000 so I'm leaving.", True),
+    ("That doesn't work for me and I have another dealer to see.", True),
+    ("I'm not paying that when I have another dealer at 14,000.", True),
+    ("I don't have to buy today because there's another dealer down the road.", True),
+    ("If you can't do that I'm leaving.", True),
+    # The phrase may be the new clause itself, after a comma or without one.
+    ("I'm not bluffing, I will walk.", True),
+    ("If you don't move I will walk.", True),
+    ("No financing, only another dealer's offer.", True),
+    # Not when the clause is what the no is about.
+    ("I don't think I'll walk away.", False),
+    ("I'm not saying I'll walk away.", False),
+    ("I never said that I'd walk away.", False),
+    ("It's not like I'm leaving.", False),
+    ("It's not that I have another dealer.", False),
+    ("I'm not sure I'll walk away.", False),
+    ("No way I'm leaving without this car.", False),
+    ("I don't know if I'll walk away.", False),
+    ("I wouldn't tell you I'm leaving.", False),
+    ("I never said I think I'll walk away.", False),
+    # ...which leaves the clause after it free: "so I'll" starts again.
+    ("I can't see I'm getting anywhere so I'll walk away.", True),
+    # A thought of the speaker's own is a new clause too.
+    ("You won't move so I think I'll walk away.", True),
+    ("That's not going to work and I guess I'm leaving.", True),
+    ("If we can't agree I'm leaving.", True),
+    ("If you can't decide I'm leaving.", True),
+    # And a no inside the new clause still counts.
+    ("That's fine and I'm not going to walk away.", False),
+    ("I like it so I won't walk away.", False),
+])
+def test_a_denial_does_not_reach_a_new_clause_with_its_own_subject(line, made):
+    logic = _call_with_move({
+        "phrases": ["walk away", "i will walk", "i'm leaving", "another dealer"], "unless_negated": True,
+    })
+    assert ("extra" in find_moves(logic, line)) is made
+
+
+@pytest.mark.parametrize("switch, value", [("unless_followed", True), ("without", ["lost"])])
+def test_a_guard_on_phrases_needs_phrases(switch, value):
+    block = json.loads(json.dumps(CALL))
+    block["moves"][0] = {
+        "id": "cited_warranty", "label": "Cited the warranty", "description": "Says it is under warranty.",
+        "detect": {"model": True, switch: value},
+    }
+    with pytest.raises(LogicError, match="has no effect without phrases"):
+        parse_logic(block, variables=CALL_VARIABLES)
+
+
+def test_a_guard_must_be_of_its_kind():
+    block = json.loads(json.dumps(CALL))
+    block["moves"][0]["detect"]["unless_followed"] = "yes"
+    with pytest.raises(LogicError, match="must be true or false"):
         parse_logic(block, variables=CALL_VARIABLES)
 
 
@@ -4099,6 +5343,13 @@ def test_with_needs_phrases():
     block["moves"][1]["detect"]["model"] = True
     block["moves"][1]["description"] = "Invites Jordan out."
     with pytest.raises(LogicError, match="has no effect without phrases"):
+        parse_logic(block)
+
+
+def test_the_last_words_of_the_line_cannot_be_asked_of_a_move_that_reads_one_sentence():
+    block = json.loads(json.dumps(INVITE))
+    block["moves"][1]["detect"]["unless_followed"] = True
+    with pytest.raises(LogicError, match="cannot be used with `with`"):
         parse_logic(block)
 
 
@@ -4261,6 +5512,908 @@ def test_a_plain_yes_takes_what_was_offered():
     assert _order("Sí, la tarta de queso.", "cruasan") == [("tarta", 1)]
 
 
+# What is on the bill when the lines below are said.
+_ON_THE_BILL = {"cafe_con_leche": 1, "cruasan": 1, "tarta": 1}
+
+
+def _bill(line, offered=None, checked=(), tab=_ON_THE_BILL):
+    """What ``line`` puts on the bill, takes off it, and only names again."""
+    heard = (parse_logic(CAFE).order, line, offered, tab, checked)
+    return dict(read_order(*heard)), dict(read_cancelled(*heard)), read_kept(*heard)
+
+
+@pytest.mark.parametrize("line", [
+    "Mejor sin el cruasán.",
+    "Perdón, mejor sin el cruasán. Quítalo, por favor.",
+    "Sin cruasán.",
+    "No quiero el cruasán.",
+    "Al final no quiero el cruasán.",
+    "No me pongas el cruasán.",
+    "Mi amiga no quiere el cruasán.",
+    "El cruasán no, gracias.",
+    "El cruasán no lo quiero.",
+    "El cruasán, mejor no.",
+    "I don't want the cruasán anymore.",
+    # Words that take it back say so with or without the bill.
+    "¿Me quitas el cruasán?",
+    "Olvida el cruasán.",
+    "El cruasán está muy caro. Quítalo.",
+])
+def test_a_no_to_what_is_on_the_bill_takes_it_off(line):
+    assert _bill(line) == ({}, {"cruasan": None}, [])
+
+
+@pytest.mark.parametrize("line, offered", [
+    ("No quiero otro cruasán.", None),              # a no to one more
+    ("No más cruasanes, gracias.", None),
+    ("No quiero el cruasán.", "cruasan"),            # a no to what Rosa just offered
+    ("No sé si quiero el cruasán.", None),           # not a no
+    ("No me gusta el cruasán.", None),
+    ("No quiero el cruasán muy tostado.", None),     # says how it is wanted
+    ("No quiero el cruasán todavía.", None),
+    ("¿Sin el cruasán cuánto es?", None),            # asks
+    ("No te olvides del cruasán.", None),
+    ("No quiero un cruasán.", None),                 # of a croissant, not of the one on the bill
+    ("Un cruasán, no, mejor un té.", None),          # of one the same words were ordering
+])
+def test_a_no_that_is_not_to_the_item_on_the_bill_leaves_it_there(line, offered):
+    added, removed, _ = _bill(line, offered)
+    assert "cruasan" not in removed and "cruasan" not in added
+
+
+def test_a_no_takes_off_only_what_the_bill_is_known_to_hold():
+    order = parse_logic(CAFE).order
+    # Without the bill in hand a no is only a no.
+    assert read_cancelled(order, "No quiero el cruasán.") == []
+    assert read_cancelled(order, "Mejor sin el cruasán.") == []
+    # And with it, an item that is not on it has nothing to take off.
+    assert _bill("Sin el té.") == ({}, {}, [])
+    # The no reaches every item it lists.
+    assert _bill("No quiero el cruasán ni la tarta.") == ({}, {"cruasan": None, "tarta": None}, [])
+    assert _bill("Sin el cruasán y sin la tarta.") == ({}, {"cruasan": None, "tarta": None}, [])
+    # What is wanted in its place goes on.
+    assert _bill("No quiero el cruasán, quiero un té.") == ({"te": 1}, {"cruasan": None}, [])
+
+
+@pytest.mark.parametrize("line, added", [
+    ("Un té. No, espera, quítalo.", {}),
+    ("Un té. Perdón, cancélalo.", {}),
+    ("Un té y un café solo, perdón, quita eso.", {}),
+    ("Un té y un café solo. Quítalo.", {"te": 1}),                    # "lo": the last one said
+    ("Un té y un café solo. Quita eso, solo un cruasán.", {"cruasan": 1}),
+    ("Un té. No, mejor un café solo.", {"cafe_solo": 1}),             # the same as "un té, no, mejor..."
+    ("Un té... no, perdón, un café solo.", {"cafe_solo": 1}),
+    # A no that takes nothing back.
+    ("Un té. No, nada más.", {"te": 1}),
+    ("Un té. No, gracias. Y un café solo.", {"te": 1, "cafe_solo": 1}),
+    ("Un té. No canceles eso.", {"te": 1}),
+    # A cancel word with its own object does not reach the item after it.
+    ("Quita eso y ponme un té.", {"te": 1}),
+])
+def test_what_a_line_takes_back_itself_is_not_ordered(line, added):
+    assert _bill(line, tab={}) == (added, {}, [])
+
+
+def test_a_cancel_word_with_a_pronoun_answers_the_question_about_one_item():
+    assert _bill("No, quítalo.", checked=("cruasan",)) == ({}, {"cruasan": None}, [])
+    assert _bill("No, quítalo.", checked=("cruasan", "tarta")) == ({}, {}, [])    # which of the two?
+    assert _bill("No, quítalo.") == ({}, {}, [])
+
+
+def test_a_question_about_what_is_on_the_bill_offers_nothing():
+    order = parse_logic(CAFE).order
+    bill = {"cafe_con_leche": 1}
+    assert item_offered(order, "¿Un café con leche?", bill) is None
+    assert items_checked(order, "¿Un café con leche?", bill) == ["cafe_con_leche"]
+    # One more of it is an offer, and so is anything that is not on the bill.
+    assert item_offered(order, "¿Te pongo otro café con leche?", bill) == "cafe_con_leche"
+    assert items_checked(order, "¿Te pongo otro café con leche?", bill) == []
+    assert item_offered(order, "¿Quieres un cruasán con tu café con leche?", bill) == "cruasan"
+    # What an offer goes with is not asked about.
+    assert items_checked(order, "¿Quieres un cruasán con tu café con leche?", bill) == []
+    # "Más" has to touch the name to ask about a second one.
+    assert item_offered(order, "¿Algo más con tu café con leche?", bill) is None
+    assert items_checked(order, "Te pongo el café con leche ahora mismo.", bill) == []     # not a question
+    # Without the bill, every item a question names is offered.
+    assert item_offered(order, "¿Un café con leche?") == "cafe_con_leche"
+
+
+@pytest.mark.parametrize("line, added, kept", [
+    ("Sí.", {}, ["cafe_con_leche"]),
+    ("Sí, por favor.", {}, ["cafe_con_leche"]),
+    ("Sí, un café con leche.", {}, ["cafe_con_leche"]),
+    ("Sí, el café con leche también.", {}, ["cafe_con_leche"]),
+    ("No, dos cafés con leche.", {"cafe_con_leche": 1}, []),             # how many there are to be
+    ("Sí, y otro café con leche para mi amiga.", {"cafe_con_leche": 1}, []),
+    ("Sí, y un té.", {"te": 1}, []),
+])
+def test_the_answer_to_a_question_about_the_bill_orders_nothing_again(line, added, kept):
+    assert _bill(line, checked=("cafe_con_leche",)) == (added, {}, kept)
+
+
+def test_a_yes_to_a_check_of_the_order_does_not_order_it_twice():
+    logic, state, played = _cafe_play([
+        ("Quisiera un café con leche, por favor.", "¿Un café con leche?"),
+        ("Sí, un café con leche.", "¡Marchando! ¿Te pongo otro café con leche?"),
+        "Sí, por favor.",
+    ])
+    checked, again = played[1][0], played[2][0]
+    # Rosa asked about the coffee that was on the bill: the yes is to that one.
+    assert played[0][1].state.offered is None and played[0][1].state.checked == ("cafe_con_leche",)
+    assert checked.ordered == () and checked.cancelled == ()
+    told = "\n".join(checked.lines)
+    assert "is about what is already on the bill (1 × café con leche)" in told
+    assert "The line below changes nothing on the bill." not in told
+    # One more is offered as one more, and a yes takes it.
+    assert played[1][1].state.offered == "cafe_con_leche" and played[1][1].state.checked == ()
+    assert again.ordered == (("cafe_con_leche", 1),)
+    assert state.tab == {"cafe_con_leche": 2}
+    # What was asked is part of the state a session saves.
+    saved = played[0][1].state
+    assert load_state(logic, saved.to_dict()).checked == ("cafe_con_leche",)
+
+
+@pytest.mark.parametrize("line, added, kept", [
+    # The order said over, or gone over before paying.
+    ("Un café con leche, por favor.", {}, ["cafe_con_leche"]),
+    ("Sí, un café con leche.", {}, ["cafe_con_leche"]),
+    ("Quisiera un café con leche.", {}, ["cafe_con_leche"]),
+    ("Un café con leche y una tarta.", {}, ["cafe_con_leche", "tarta"]),
+    ("Entonces, un café con leche, un cruasán y una tarta. ¿Cuánto es?", {}, ["cafe_con_leche", "cruasan", "tarta"]),
+    ("Eso es todo: un café con leche y un cruasán.", {}, ["cafe_con_leche", "cruasan"]),
+    ("No, el cruasán sí lo quiero.", {}, ["cruasan"]),
+    ("Un café con leche para mí.", {}, ["cafe_con_leche"]),
+    # What is new in the line goes on.
+    ("Un café con leche y un té.", {"te": 1}, ["cafe_con_leche"]),
+    # A number says how many there are to be.
+    ("Dos cafés con leche.", {"cafe_con_leche": 1}, []),
+    ("Tres cruasanes, por favor.", {"cruasan": 2}, []),
+    ("Un café con leche para mí y un café con leche para Ana.", {"cafe_con_leche": 1}, []),
+    # One more is asked for as one more,
+    ("Otro café con leche, por favor.", {"cafe_con_leche": 1}, []),
+    ("Un café con leche más.", {"cafe_con_leche": 1}, []),
+    ("Dos cafés con leche más.", {"cafe_con_leche": 2}, []),
+    # or as one for somebody else.
+    ("Un café con leche para mi amiga.", {"cafe_con_leche": 1}, []),
+    ("Para mi mujer, un café con leche.", {"cafe_con_leche": 1}, []),
+    ("Y un café con leche para ella también.", {"cafe_con_leche": 1}, []),
+])
+def test_naming_what_is_on_the_bill_does_not_order_it_again(line, added, kept):
+    assert _bill(line) == (added, {}, kept)
+
+
+def test_what_is_not_on_the_bill_is_ordered_by_the_same_words():
+    assert _bill("Un café con leche y una tarta.", tab={}) == ({"cafe_con_leche": 1, "tarta": 1}, {}, [])
+    assert _bill("Quiero el cruasán.", tab={}) == ({"cruasan": 1}, {}, [])
+    assert _bill("Un café con leche para mí y un café con leche para Ana.", tab={}) == (
+        {"cafe_con_leche": 2}, {}, [],
+    )
+    # Taken off by the same line, it is on the bill no longer.
+    assert _bill("Quita el cruasán. No, espera, un cruasán.") == ({"cruasan": 1}, {"cruasan": None}, [])
+
+
+def test_a_line_that_corrects_the_bill_names_the_rest_without_ordering_it_again():
+    assert _bill("Un café con leche y una tarta, sin el cruasán.") == (
+        {}, {"cruasan": None}, ["cafe_con_leche", "tarta"],
+    )
+    # What a line takes off it does not also keep.
+    assert _bill("Un cruasán... no, quita el cruasán.") == ({}, {"cruasan": None}, [])
+
+
+def test_the_item_that_takes_anothers_place_is_a_new_one():
+    assert _bill("Un café con leche en vez del cruasán.") == ({"cafe_con_leche": 1}, {"cruasan": None}, [])
+    assert _bill("En vez del cruasán, un café con leche.") == ({"cafe_con_leche": 1}, {"cruasan": None}, [])
+    assert _bill("Cámbiame el cruasán por un café con leche.") == ({"cafe_con_leche": 1}, {"cruasan": None}, [])
+
+
+def test_one_more_with_no_name_is_one_more_of_what_the_line_is_about():
+    order = parse_logic(CAFE).order
+    bill = {"cafe_con_leche": 1}
+    assert item_offered(order, "Ya tienes un café con leche. ¿Quieres otro?", bill) == "cafe_con_leche"
+    assert items_checked(order, "Ya tienes un café con leche, ¿quieres otro?", bill) == []
+    assert item_offered(order, "Ya tienes un café con leche, ¿quieres otro?", bill) == "cafe_con_leche"
+    # The item the player's line named again, where the reply does not name it.
+    assert item_offered(order, "Ya lo tienes apuntado. ¿Quieres otro?", bill, ("cafe_con_leche",)) == "cafe_con_leche"
+    assert item_offered(order, "¿Uno más?", bill, ("cafe_con_leche",)) == "cafe_con_leche"
+    # One more of what? Of the only item there is. With two of them, nothing is offered.
+    assert item_offered(order, "¿Quieres otro?", bill) == "cafe_con_leche"
+    assert item_offered(order, "¿Quieres otro?", {}) is None
+    both = {"cafe_con_leche": 1, "tarta": 1}
+    assert item_offered(order, "¿Quieres otro?", both) is None
+    assert item_offered(order, "¿Quieres otro?", both, ("cafe_con_leche", "tarta")) is None
+    assert item_offered(order, "Tienes un café con leche y una tarta. ¿Quieres otro?", both) is None
+    # "Otra" can only be the tart.
+    assert item_offered(order, "Tienes un café con leche y una tarta. ¿Quieres otra?", both) == "tarta"
+    # Something else is not one more.
+    assert item_offered(order, "Aquí tienes tu café con leche. ¿Quieres otra cosa?", bill) is None
+    assert item_offered(order, "Aquí tienes tu café con leche. ¿Algo más?", bill) is None
+    assert item_offered(order, "Este café con leche es de avena. ¿Prefieres el otro?", bill) is None
+
+
+def test_an_offer_without_a_name_is_of_the_item_just_named():
+    order = parse_logic(CAFE).order
+    # How the model offers most of the time.
+    assert item_offered(order, "El cruasán está recién hecho. ¿Te gustaría probarlo?") == "cruasan"
+    assert item_offered(order, "Te recomiendo la tarta de queso. ¿Quieres una?") == "tarta"
+    # The item the player's line named, where the reply does not name it.
+    assert item_offered(order, "¡Claro, recién hechos! ¿Te pongo uno?", {}, ("cruasan",)) == "cruasan"
+    # Two were named: a yes would be to either. "Uno" and "probarlo" can be
+    # "one of them", so they do not say which. "Probarla" can only be the tart.
+    assert item_offered(order, "Tenemos cruasán y tarta de queso. ¿Te gustaría probarlo?") is None
+    assert item_offered(order, "Tenemos cruasán y tarta de queso. ¿Te pongo uno?") is None
+    assert item_offered(order, "Tenemos cruasán y tarta de queso. ¿Te gustaría probarla?") == "tarta"
+    # The croissant is the player's word and the tart Rosa's: either could be "uno".
+    assert item_offered(order, "Sí, y tarta de queso. ¿Te pongo uno?", {}, ("cruasan",)) is None
+    assert item_offered(order, "¿Te pongo un cruasán? ¿O prefieres la tarta?") is None
+    # On the bill already, it is not offered again.
+    assert item_offered(order, "¡Marchando un cruasán! ¿Quieres probarlo?", {"cruasan": 1}) is None
+
+
+@pytest.mark.parametrize("text", [
+    "¿Te gusta la tarta de queso?",
+    "¿Has probado el cruasán?",
+    "¿Sabes qué es un café solo?",
+    "¿Quieres azúcar en el té?",
+    "¿Algo de comer con el té?",
+    "¿Quieres otra cosa?",
+    "¿El cruasán lo quieres con mantequilla o sin nada?",
+])
+def test_a_question_that_only_mentions_an_item_offers_nothing(text):
+    assert item_offered(parse_logic(CAFE).order, text) is None
+
+
+def test_a_yes_to_taking_an_item_off_takes_it_off():
+    order = parse_logic(CAFE).order
+    bill = {"cafe_con_leche": 1, "tarta": 1}
+    assert item_dropping(order, "¿Te quito la tarta?", bill) == "tarta"
+    assert item_dropping(order, "Vale. ¿La quito?", bill, ("tarta",)) == "tarta"
+    assert item_dropping(order, "¿Quieres que quite el café con leche o la tarta?", bill) is None
+    assert item_dropping(order, "¿Te quito el cruasán?", bill) is None                  # not on the bill
+    logic, state, played = _cafe_play([
+        ("Quisiera un café con leche y una tarta de queso.", "¡Marchando!"),
+        ("Uy, la tarta es muy grande.", "¿Te quito la tarta?"),
+        "Sí, por favor.",
+    ])
+    asked, taken = played[1], played[2][0]
+    assert asked[0].cancelled == () and asked[1].state.dropping == "tarta"
+    assert asked[1].state.offered is None and asked[1].state.checked == ()
+    assert taken.cancelled == (("tarta", 1),) and taken.ordered == ()
+    assert state.tab == {"cafe_con_leche": 1} and state.dropping is None
+    # What was asked is part of the state a session saves, and a no leaves the bill alone.
+    saved = load_state(logic, asked[1].state.to_dict())
+    assert saved.dropping == "tarta"
+    assert begin_turn(logic, saved, "No, gracias.", 3).cancelled == ()
+
+
+def test_a_number_answers_how_many():
+    order = parse_logic(CAFE).order
+    assert item_counting(order, "¿Cuántos cruasanes quieres?", {}) == "cruasan"
+    assert item_counting(order, "¡Claro! ¿Cuántos?", {}, ("cruasan",)) == "cruasan"
+    assert item_counting(order, "¿Cuántos?", {}) is None                                # of what?
+    assert item_counting(order, "¿Cuántos sois?", {}, ("cruasan",)) is None
+    logic, state, played = _cafe_play([
+        ("¿Me pone unos cruasanes, por favor?", "¿Cuántos cruasanes quieres?"),
+        "Dos.",
+    ])
+    asked, taken = played[0], played[1][0]
+    assert asked[0].ordered == () and asked[1].state.counting == "cruasan"
+    assert taken.ordered == (("cruasan", 2),)
+    assert state.tab == {"cruasan": 2} and state.counting is None
+    # The question is part of the state a session saves. A yes says no number.
+    saved = load_state(logic, asked[1].state.to_dict())
+    assert saved.counting == "cruasan"
+    assert begin_turn(logic, saved, "Dos, por favor.", 2).ordered == (("cruasan", 2),)
+    yes = begin_turn(logic, saved, "Sí, por favor.", 2)
+    assert yes.ordered == () and yes.unclear == (("cruasan", "how many"),)
+
+
+def test_a_yes_to_a_swap_puts_one_item_in_the_place_of_the_other():
+    logic, state, played = _cafe_play([
+        ("Quisiera un cruasán.", "Se han acabado. ¿Te cambio el cruasán por una tarta de queso?"),
+        "Sí, por favor.",
+    ])
+    asked, taken = played[0][1].state, played[1][0]
+    assert (asked.dropping, asked.offered) == ("cruasan", "tarta") and asked.tab == {"cruasan": 1}
+    assert taken.cancelled == (("cruasan", 1),) and taken.ordered == (("tarta", 1),)
+    assert state.tab == {"tarta": 1}
+    refused = begin_turn(logic, load_state(logic, asked.to_dict()), "No, gracias.", 2)
+    assert refused.cancelled == () and refused.ordered == ()
+
+
+def test_a_word_two_items_share_waits_until_the_player_says_which():
+    logic, state, played = _cafe_play([
+        ("Un café, por favor.", "¿Solo o con leche?"),
+        ("¿Tienen tarta de queso?", "Sí, a 3,50 €. ¿Y el café, cómo lo quieres?"),
+        "Con leche.",
+    ])
+    asked, aside, taken = (ruling for ruling, _ in played)
+    assert asked.ordered == () and asked.unclear == (("cafe_solo", "which"), ("cafe_con_leche", "which"))
+    assert (
+        "The customer's line below leaves open whether they want: café solo, café con leche. Nothing is added "
+        "for it. Ask which of them they want, by name."
+    ) in asked.lines
+    # It is still open after a line about something else, and the character comes back to it.
+    assert aside.ordered == () and aside.unclear == ()
+    assert (
+        "Before this line the customer asked for café, and has not said which: café solo, café con leche. "
+        "Nothing is added for it. Answer the line, then ask again which of them they want."
+    ) in aside.lines
+    assert taken.ordered == (("cafe_con_leche", 1),) and state.tab == {"cafe_con_leche": 1}
+    assert state.choosing is None
+    # How many there are to be is part of the state a session saves.
+    saved = load_state(logic, played[1][1].state.to_dict())
+    assert saved.choosing == ("*cafe", 1)
+    assert begin_turn(logic, saved, "Solo, gracias.", 3).ordered == (("cafe_solo", 1),)
+
+
+def test_a_word_two_items_share_is_let_go_once_the_character_stops_asking():
+    _, state, played = _cafe_play([
+        ("Un café, por favor.", "¿Solo o con leche?"),
+        ("¿Tienen tarta de queso?", "Sí, recién hecha."),
+        "Con leche.",
+    ])
+    assert played[1][1].state.choosing is None
+    assert played[2][0].ordered == () and state.tab == {}
+
+
+@pytest.mark.parametrize("line, ordered", [
+    ("Uno solo y uno con leche.", {"cafe_solo": 1, "cafe_con_leche": 1}),
+    ("Los dos con leche.", {"cafe_con_leche": 2}),
+    ("Con leche.", {"cafe_con_leche": 2}),
+    ("Uno con leche y el otro solo, por favor.", {"cafe_con_leche": 1, "cafe_solo": 1}),
+])
+def test_how_many_were_asked_for_is_kept_until_the_kind_is_said(line, ordered):
+    _, state, _ = _cafe_play([("Dos cafés, por favor.", "¿Solos o con leche?"), line])
+    assert state.tab == ordered
+
+
+@pytest.mark.parametrize("saved", [
+    None, "*cafe", ["*cafe"], ["*cafe", "1"], ["*cafe", True], ["*cafe", -2], ["*cafe", 1, 1], [1, 1], ["*soup", 1],
+])
+def test_a_saved_choice_that_makes_no_sense_is_no_choice(saved):
+    logic = parse_logic(CAFE)
+    state = load_state(logic, {**initial_state(logic).to_dict(), "choosing": saved})
+    ruling = begin_turn(logic, state, "Con leche.", 2)
+    assert ruling.ordered == () and ruling.choosing is None
+
+
+def test_a_take_back_that_could_mean_either_item_takes_neither():
+    logic, state, played = _cafe_play([
+        ("Un café solo y un café con leche.", "¡Marchando!"),
+        ("Quita el café.", "¿Cuál quito, el solo o el café con leche?"),
+        "El solo.",
+    ])
+    either, taken = played[1][0], played[2][0]
+    assert either.cancelled == () and either.unclear == (("cafe_solo", "which off"), ("cafe_con_leche", "which off"))
+    assert (
+        "The customer's line below takes something off the bill and leaves open which: café solo, café con leche. "
+        "Nothing is taken off. Ask which of them."
+    ) in either.lines
+    # The question is saved too, so its answer takes one off and does not order one.
+    saved = load_state(logic, played[1][1].state.to_dict())
+    assert saved.choosing == ("*cafe", -1) and saved.tab == {"cafe_solo": 1, "cafe_con_leche": 1}
+    assert begin_turn(logic, saved, "El café con leche.", 3).cancelled == (("cafe_con_leche", 1),)
+    assert taken.cancelled == (("cafe_solo", 1),) and taken.ordered == ()
+    assert state.tab == {"cafe_con_leche": 1} and state.choosing is None
+
+
+@pytest.mark.parametrize("answer, bill", [
+    ("En lugar del café.", {"te": 1}),
+    ("Sí, en su lugar.", {"te": 1}),
+    ("Quita el café.", {"te": 1}),
+    ("Los dos.", {"cafe_solo": 1, "te": 1}),
+    ("Además.", {"cafe_solo": 1, "te": 1}),
+    ("No, nada, gracias.", {"cafe_solo": 1}),
+    # A yes to "this, or that?" says neither.
+    ("Sí.", {"cafe_solo": 1}),
+])
+def test_a_change_of_mind_asks_whether_it_is_instead_or_as_well(answer, bill):
+    _, state, played = _cafe_play([
+        ("Un café solo, por favor.", "¡Marchando!"),
+        ("Mejor un té.", "¿En lugar del café solo, o además?"),
+        answer,
+    ])
+    asked, reply = played[1]
+    assert asked.ordered == () and asked.cancelled == () and asked.unclear == (("te", "in place"),)
+    assert (
+        "The customer's line below may want té in place of something on the bill, or as well as it. The bill "
+        "stays as it is. Ask them which: in place of what, or as well."
+    ) in asked.lines
+    assert reply.state.placing == (("te", 1),)
+    assert (reply.state.offered, reply.state.dropping) == (None, None)
+    assert reply.state.tab == {"cafe_solo": 1}
+    assert state.tab == bill
+
+
+@pytest.mark.parametrize("asks, bill", [
+    ("¿En lugar del café solo?", {"te": 2}),
+    ("¿Quito el café solo?", {"te": 2}),
+    ("¿Dos tés también?", {"cafe_solo": 1, "te": 2}),
+])
+def test_a_yes_to_one_of_the_two_settles_where_it_goes_and_how_many(asks, bill):
+    _, state, played = _cafe_play([("Un café solo, por favor.", "¡Marchando!"), ("Mejor dos tés.", asks), "Sí, por favor."])
+    assert played[1][0].placing == (("te", 2),)
+    assert state.tab == bill and state.placing == ()
+
+
+def test_a_yes_to_neither_leaves_it_open_for_the_next_line():
+    _, state, played = _cafe_play([
+        ("Un café solo, por favor.", "¡Marchando!"),
+        ("Mejor dos tés.", "¿En lugar del café solo, o además?"),
+        ("Sí.", "Perdona, ¿en lugar del café, o además?"),
+        "En lugar del café.",
+    ])
+    assert played[2][0].unclear == (("te", "in place"),) and played[2][0].placing == (("te", 2),)
+    assert state.tab == {"te": 2}
+
+
+# The same café, with Rosa's own words for what an order leaves open.
+CAFE_ASKS = json.loads(json.dumps(CAFE))
+CAFE_ASKS["order"]["lines"].update({
+    "which": "¿Cuál te pongo: {items}?",
+    "how_many": ["¿Cuántas unidades de {items} te pongo?", "¿Cuántas unidades de {items} quieres?"],
+    "not_sold": "De eso no tenemos. Tenemos {items}. ¿Te apetece?",
+    "in_place": "¿Te pongo {items} en lugar de algo que ya has pedido, o además?",
+    "which_off": "¿Cuál te quito: {items}?",
+})
+
+
+@pytest.mark.parametrize("bill, line, reply, question, asks_it", [
+    # What a small model said, and thought it had done.
+    ({"cafe_con_leche": 1}, "Mejor un té.", "¡Un té! ¿Y para comer?",
+     "¿Te pongo té en lugar de algo que ya has pedido, o además?", "¡Un té! ¿En lugar del café con leche?"),
+    ({}, "Unos cruasanes, por favor.", "¡Marchando unos cruasanes!",
+     "¿Cuántas unidades de cruasán quieres?", "¡Claro! ¿Cuántos te pongo?"),
+    ({}, "Dos o tres cruasanes.", "¡Tres cruasanes! ¿Algo más?",
+     "¿Cuántas unidades de cruasán quieres?", "¿Dos o tres?"),
+    ({}, "Un café, por favor.", "¡Marchando un café! ¿Algo para comer?",
+     "¿Cuál te pongo: café solo, café con leche?", "¡Un café! ¿Solo o con leche?"),
+    ({}, "Unos cafés.", "¡Marchando!", "¿Cuántas unidades de café quieres?", "¿Cuántos cafés?"),
+    ({}, "Una tarta de manzana.", "¡Una tarta de manzana!",
+     "De eso no tenemos. Tenemos tarta de queso. ¿Te apetece?", "Lo siento, solo tenemos tarta de queso."),
+    ({"cafe_solo": 1, "cafe_con_leche": 1}, "Quita el café.", "¡Quitado!",
+     "¿Cuál te quito: café solo, café con leche?", "¿Cuál quito, el solo o el café con leche?"),
+    # "Which do you want?" does not say which of them goes.
+    ({"cafe_solo": 1, "cafe_con_leche": 1}, "Quita el café.", "¿Quieres el café solo o el café con leche?",
+     "¿Cuál te quito: café solo, café con leche?", "¿El solo o el café con leche?"),
+])
+def test_a_reply_that_does_not_ask_what_an_order_leaves_open_is_finished_with_the_question(
+    bill, line, reply, question, asks_it,
+):
+    logic = parse_logic(CAFE_ASKS)
+    assert lint_lines(logic) == []
+    state = initial_state(logic)
+    state.tab = dict(bill)
+    ruling = begin_turn(logic, state, line, 1)
+    assert ruling.ordered == () and ruling.cancelled == ()
+    assert ruling.fallback == question
+    # While it streams nothing is wrong with it: the question may still come.
+    assert check_reply(logic, ruling, reply) is None
+    assert "leaves open" in check_reply(logic, ruling, reply, complete=True)
+    assert closing_words(logic, ruling, reply) == question
+    assert repair_reply(logic, ruling, reply) == f"{reply} {question}"
+    assert check_reply(logic, ruling, asks_it, complete=True) is None
+    assert closing_words(logic, ruling, asks_it) == ""
+    # Without a line of its own for it, the scenario leaves the question to the model.
+    plain = parse_logic(CAFE)
+    ruling = begin_turn(plain, state, line, 1)
+    assert ruling.questions == () and check_reply(plain, ruling, reply, complete=True) is None
+
+
+def test_two_things_left_open_are_two_questions():
+    logic = parse_logic(CAFE_ASKS)
+    ruling = begin_turn(logic, initial_state(logic), "Un café y unos cruasanes, por favor.", 1)
+    which, how_many = "¿Cuál te pongo: café solo, café con leche?", "¿Cuántas unidades de cruasán te pongo?"
+    assert [line for *_, line in ruling.questions] == [which, how_many]
+    assert repair_reply(logic, ruling, "¡Claro! ¿Solo o con leche?") == f"¡Claro! ¿Solo o con leche? {how_many}"
+    assert repair_reply(logic, ruling, "¡Claro!") == f"¡Claro! {which} {how_many}"
+
+
+def test_the_bill_and_the_question_can_both_be_owed():
+    logic = parse_logic(CAFE_ASKS)
+    state = initial_state(logic)
+    state.tab, state.billed, state.stage = {"cafe_solo": 1}, True, 1
+    ruling = begin_turn(logic, state, "Un té, y unos cruasanes.", 2)
+    total, question = "Son 3,00 €, por favor.", "¿Cuántas unidades de cruasán te pongo?"
+    assert ruling.bill == 3.0 and ruling.fallback == f"{total} {question}"
+    assert repair_reply(logic, ruling, "¡Marchando un té!") == f"¡Marchando un té! {total} {question}"
+    assert repair_reply(logic, ruling, "¡Marchando! ¿Cuántos cruasanes?") == f"¡Marchando! ¿Cuántos cruasanes? {total}"
+    assert repair_reply(logic, ruling, "¡Marchando! Son 3,00 €.") == f"¡Marchando! Son 3,00 €. {question}"
+
+
+def test_the_question_is_the_one_that_is_answered():
+    """A reply that offers something first and then asks: "dos" and "sí" are not said of the offer."""
+    for answer, bill in (("Dos.", {"cruasan": 2}), ("Sí.", {}), ("Dos, y un té.", {"cruasan": 2, "te": 1})):
+        _, state, played = _cafe_play([
+            ("Unos cruasanes, por favor.", "¡Claro! ¿Quieres también un té? ¿Cuántas unidades de cruasán te pongo?"), answer,
+        ])
+        assert (played[0][1].state.offered, played[0][1].state.counting) == (None, "cruasan")
+        assert state.tab == bill, answer
+
+
+@pytest.mark.parametrize("line, message", [
+    ("¿Cuál te pongo?", "must say {items} once"),
+    ("¿{items}? ¿Cuál: {items}?", "must say {items} once"),
+    ("¿Cuál te pongo: {items}? Son {total}.", "must say {items} once"),
+])
+def test_a_question_about_an_order_names_what_it_is_about(line, message):
+    block = json.loads(json.dumps(CAFE_ASKS))
+    block["order"]["lines"]["which"] = line
+    with pytest.raises(LogicError, match=re.escape(message)):
+        parse_logic(block)
+
+
+@pytest.mark.parametrize("key, line", [
+    ("in_place", "¡Marchando {items}!"),
+    ("how_many", "¿Te apetece {items}?"),
+    ("which", "¡Tenemos {items}!"),
+    ("which_off", "¿Prefieres {items}?"),
+    ("not_sold", "¡Marchando {items}!"),
+])
+def test_a_line_that_does_not_ask_the_question_is_refused(key, line):
+    block = json.loads(json.dumps(CAFE_ASKS))
+    block["order"]["lines"][key] = line
+    problems = lint_lines(parse_logic(block))
+    assert len(problems) == 1 and problems[0].startswith(f"order.lines.{key}[0]")
+
+
+def test_a_yes_can_be_the_move_where_the_character_asks_for_it():
+    logic = _call_with_move({"yes_to": ["close the case", "file it now"]})
+    assert logic.move("extra").by_code
+    state = initial_state(logic)
+
+    def answered(reply, line):
+        after = finish_turn(logic, state, begin_turn(logic, state, "Hello.", 1), reply).state
+        return "extra" in begin_turn(logic, load_state(logic, json.loads(json.dumps(after.to_dict()))), line, 2).moves
+
+    assert answered("I understand. Shall I close the case?", "Yes, please.")
+    assert answered("I understand. Shall I close the case?", "Sure. Thanks for your help.")
+    assert not answered("I understand. Shall I close the case?", "No.")
+    assert not answered("I understand. Shall I close the case?", "Yes, but not yet.")
+    assert not answered("I understand. Shall I close the case?", "Would you?")
+    # Only the last question counts, and only one that asks for one thing.
+    assert not answered("Shall I close the case? Do you have the receipt?", "Yes.")
+    assert not answered("Shall I close the case, or do you want to go on?", "Yes.")
+    assert not answered("I will close the case. Anything else?", "Yes.")
+    # A yes to nothing is no move, and nor are the words of the question.
+    assert "extra" not in find_moves(logic, "Yes, please.")
+    assert "extra" not in find_moves(logic, "Close the case.")
+
+
+@pytest.mark.parametrize("value", ["close the case", [], [""], [3]])
+def test_what_a_yes_is_said_to_is_a_list_of_phrases(value):
+    with pytest.raises(LogicError, match=r"detect"):
+        _call_with_move({"yes_to": value})
+
+
+def test_what_waits_for_its_place_survives_a_reload():
+    logic = parse_logic(CAFE)
+    state = initial_state(logic)
+    state.tab, state.placing = {"cafe_solo": 1}, (("te", 2),)
+    again = load_state(logic, json.loads(json.dumps(state.to_dict())))
+    assert again.placing == (("te", 2),)
+    for broken in ("te", [["te"]], [["te", 0]], [["te", True]], [[1, 2]], {"te": 2}, None):
+        assert LogicState.from_dict({**state.to_dict(), "placing": broken}).placing == ()
+
+
+def test_the_sorts_on_the_bill_and_what_the_talk_was_of_survive_a_reload():
+    logic = parse_logic(CAFE)
+    state = initial_state(logic)
+    state.tab, state.sorts, state.aside = {"te": 3}, {"te": {"verde": 2, "negro": 1}}, True
+    state.about, state.yes_makes = ("te", "zumo"), ("asked_bill",)
+    saved = json.loads(json.dumps(state.to_dict()))
+    again = load_state(logic, saved)
+    assert (again.sorts, again.aside, again.about, again.yes_makes) == (
+        state.sorts, True, ("te", "zumo"), ("asked_bill",),
+    )
+    for broken in ("te", ["te"], {"te": 2}, {"te": {"verde": "two"}}, {"te": {"verde": True}}, {"te": {"verde": -1}}, None):
+        assert LogicState.from_dict({**saved, "sorts": broken}).sorts == {}
+    for broken in ("te", [1], {"te": 1}, None):
+        again = LogicState.from_dict({**saved, "about": broken, "yes_makes": broken})
+        assert again.about == again.yes_makes == ()
+    # A session saved before these were kept.
+    for key in ("sorts", "aside", "about", "yes_makes"):
+        del saved[key]
+    again = load_state(logic, saved)
+    assert (again.sorts, again.aside, again.about, again.yes_makes) == ({}, False, (), ())
+
+
+def test_all_that_the_question_offered_survives_a_reload():
+    logic = parse_logic(CAFE)
+    state = initial_state(logic)
+    state.together, state.between, state.amounts = ("te", "cruasan"), ("te", "zumo"), (("te", 2), ("zumo", 0))
+    state.how = ("chocolate", "vainilla")
+    saved = json.loads(json.dumps(state.to_dict()))
+    again = load_state(logic, saved)
+    assert (again.together, again.between, again.amounts) == (state.together, state.between, state.amounts)
+    assert again.how == state.how
+    for broken in ("te", [1], {"te": 1}, None):
+        again = LogicState.from_dict({**saved, "together": broken, "between": broken, "how": broken})
+        assert again.together == again.between == again.how == ()
+    for broken in ("te", [["te"]], [["te", -1]], [["te", True]], None):
+        assert LogicState.from_dict({**saved, "amounts": broken}).amounts == ()
+    # A session saved before these were kept.
+    for key in ("together", "between", "amounts", "how"):
+        del saved[key]
+    again = load_state(logic, saved)
+    assert again.together == again.between == again.amounts == again.how == ()
+
+
+@pytest.mark.parametrize("reply", [
+    "¿Te pongo un té y un cruasán?",
+    "¿Un té o un cruasán?",
+    "¿Te pongo un cruasán?",
+])
+def test_how_much_is_it_after_an_offer_asks_for_the_bill_if_there_is_one(reply):
+    _, state, played = _cafe_play([("Un café solo, por favor.", reply), "¿Cuánto es?"])
+    assert "asked_bill" in played[1][0].moves and state.tab == {"cafe_solo": 1}
+    assert played[1][0].bill == 1.40 and played[1][0].stage_done_by == "asked_bill"
+    # With nothing ordered, it can only be the price of what was offered.
+    _, state, played = _cafe_play([("Buenos días.", reply), "¿Cuánto es?"])
+    assert "asked_bill" not in played[1][0].moves and state.tab == {}
+
+
+def test_a_reply_that_says_otherwise_than_the_bill_is_put_right():
+    logic = parse_logic(CAFE)
+    state = initial_state(logic)
+    state.tab = {"cafe_solo": 1, "cafe_con_leche": 1}
+    ruling = begin_turn(logic, state, "Quita el café solo, por favor.", 1)
+    assert ruling.on_bill == (("cafe_con_leche", 1),)
+    said = "¡Marchando un café solo! ¿Algo más?"
+    assert check_reply(logic, ruling, said) == (
+        "the reply says that café solo is on its way, and it is not on the bill"
+    )
+    assert repair_reply(logic, ruling, said) == ruling.fallback
+    # What it got right is kept.
+    kept = repair_reply(logic, ruling, "¡Claro! Sin el café solo, entonces. ¡Marchando un cruasán!")
+    assert kept == "¡Claro! Sin el café solo, entonces. ¿Algo más?"
+    assert check_reply(logic, ruling, "¡Claro! Solo el café con leche, entonces.", complete=True) is None
+    # Where there is no bill, there is nothing to hold it against.
+    assert check_reply(logic, replace(ruling, on_bill=None), said) is None
+
+
+def test_the_last_line_of_a_visit_has_to_agree_with_the_bill_as_well():
+    logic, state, _ = _cafe_play(["Quisiera un té. ¿Tienen tarta?", "La cuenta, por favor.", "Aquí tiene."])
+    last = begin_turn(logic, state, "Gracias.", 4)
+    assert last.ends == "success" and last.on_bill == (("te", 1),)
+    assert repair_reply(logic, last, "¡Gracias por venir! Te pongo un cruasán.") == "¡Hasta luego!"
+    assert repair_reply(logic, last, "¡Gracias por venir hasta aquí hoy! Te pongo un cruasán.") == (
+        "¡Gracias por venir hasta aquí hoy!"
+    )
+    assert check_reply(logic, last, "¡Gracias por venir! ¡Hasta luego!", complete=True) is None
+
+
+def test_a_reply_cut_down_to_its_first_word_goes_on():
+    # Recorded with the default model: "¡Perfecto! Un té y un cruasán son 3,60 €." with only the tea on the
+    # bill was cut to "¡Perfecto!", and the player was left waiting.
+    logic = parse_logic({**CAFE, "stages": [{**CAFE["stages"][0], "line": "¡Muy bien! ¿Algo más?"}, CAFE["stages"][1]]})
+    ruling = begin_turn(logic, initial_state(logic), "Quisiera un té.", 1)
+    wrote = "¡Perfecto! Un té y un cruasán son 3,60 €. ¿Te gustaría algo más?"
+    assert keep_obedient(logic, ruling, wrote) == ""
+    assert repair_reply(logic, ruling, wrote) == "¡Muy bien! ¿Algo más?"
+    # Already said aloud, it is gone on with, and not opened a second time.
+    assert closing_words(logic, ruling, "¡Perfecto!", cut=True) == "¿Algo más?"
+    # So it is after a reply that says something. One the model ended there itself is its own.
+    assert keep_obedient(logic, ruling, "¡Perfecto! Un té, entonces. Son 9 €.") == "¡Perfecto! Un té, entonces."
+    assert closing_words(logic, ruling, "¡Perfecto! Un té, entonces.", cut=True) == "¿Algo más?"
+    assert closing_words(logic, ruling, "¡Perfecto! Un té, ¿vale?", cut=True) == ""
+    assert closing_words(logic, ruling, "¡Perfecto!") == closing_words(logic, ruling, "¡Perfecto! Un té, entonces.") == ""
+
+
+@pytest.mark.parametrize("text, opens", [
+    ("¡Perfecto!", True),
+    ("¡Claro que sí!", True),
+    ("Yes, of course.", True),
+    ("はい、かしこまりました。", True),
+    ("", False),
+    ("¿Sí?", False),
+    ("Son 3 €.", False),
+    ("Un té y un cruasán para ti.", False),
+    ("ありがとうございました。またお越しくださいませ。", False),
+])
+def test_what_only_opens_a_reply(text, opens):
+    assert only_opens(text) is opens
+
+
+def test_the_character_is_told_that_what_is_taken_off_is_no_longer_wanted():
+    # Told only to confirm it by name, the model wrote "¡Marchando un café solo!" of the coffee just taken off.
+    logic, state, _ = _cafe_play(["Quisiera un té y un cruasán."])
+    ruling = begin_turn(logic, state, "Quita el cruasán, por favor.", 2)
+    assert (
+        "The customer's line below takes off the bill: 1 × cruasán. They no longer want it. Say that it is off, "
+        "by name, in a few words."
+    ) in ruling.lines
+
+
+def test_the_same_again_is_one_more_of_all_that_was_ordered():
+    _, state, played = _cafe_play([
+        ("Un café solo y dos cruasanes.", "¡Marchando!"),
+        "Lo mismo otra vez.",
+    ])
+    assert played[1][0].ordered == (("cafe_solo", 1), ("cruasan", 2))
+    assert state.tab == {"cafe_solo": 2, "cruasan": 4}
+    # With nothing ordered there is nothing to repeat.
+    _, state, played = _cafe_play(["Lo mismo otra vez."])
+    assert played[0][0].ordered == () and state.tab == {}
+
+
+@pytest.mark.parametrize("reply, line", [
+    ("¿Cuántos azúcares quieres?", "Dos."),
+    ("¿Cuántos sois?", "Dos."),
+    ("¿Quieres bolsa?", "Sí, una."),
+    ("¿Le pongo hielo?", "Sí, por favor."),
+])
+def test_an_answer_about_something_else_orders_nothing(reply, line):
+    _, state, played = _cafe_play([("Un té, por favor.", reply), line])
+    assert played[1][0].ordered == () and state.tab == {"te": 1}
+
+
+@pytest.mark.parametrize("line, offered, bill", [
+    ("¿Cuánto es?", None, True),
+    ("La cuenta, por favor.", "tarta", True),
+    ("Un cruasán también. ¿Cuánto es?", None, True),
+    ("Entonces, un café con leche. ¿Cuánto es?", None, True),
+    ("Muy rico el café con leche. ¿Cuánto es?", None, True),
+    ("¿Cuánto es la tarta? Bueno, la cuenta, por favor.", None, True),
+    ("Sí, ponme una. ¿Cuánto es?", "tarta", True),
+    ("No, gracias. ¿Cuánto es?", "tarta", True),
+    ("¿Cuánto es la tarta?", None, False),
+    ("¿Cuánto es el café con leche?", None, False),
+    ("¿La tarta cuánto es?", None, False),
+    ("¿Tienen tarta? ¿Cuánto es?", None, False),
+    # After an offer, as a character ends nearly every line with one.
+    ("¿Cuánto es?", "tarta", True),
+])
+def test_asking_what_an_item_costs_does_not_ask_for_the_bill(line, offered, bill):
+    logic = parse_logic(CAFE)
+    state = initial_state(logic)
+    state.tab, state.offered = {"cafe_con_leche": 1}, offered
+    ruling = begin_turn(logic, state, line, 2)
+    assert ("asked_bill" in ruling.moves) is bill
+    assert (ruling.bill is not None) is bill
+
+
+@pytest.mark.parametrize("line, unclear, told", [
+    ("Unos cruasanes, por favor.", (("cruasan", "how many"),), "does not say how many they want of: cruasán"),
+    ("Quiero 300 cruasanes.", (("cruasan", "how many"),), "does not say how many they want of: cruasán"),
+    ("Ponme dos o tres cruasanes.", (("cruasan", "how many"),), "does not say how many they want of: cruasán"),
+    ("Un cruasán o dos.", (("cruasan", "how many"),), "does not say how many they want of: cruasán"),
+    (
+        "Unos cafés, por favor.", (("cafe_solo", "how many"), ("cafe_con_leche", "how many")),
+        "does not say how many they want of: café.",
+    ),
+    (
+        "Un cruasán o una tarta de queso.", (("cruasan", "which"), ("tarta", "which")),
+        "leaves open whether they want: cruasán, tarta de queso",
+    ),
+    ("Quisiera una tarta de manzana.", (("tarta", "not sold"),), "a kind of tarta de queso that is not on the menu"),
+])
+def test_an_order_that_is_not_clear_is_asked_about(line, unclear, told):
+    _, state, played = _cafe_play([line])
+    ruling = played[0][0]
+    assert ruling.ordered == () and ruling.unclear == unclear and state.tab == {}
+    assert ruling.moves == ()
+    said = "\n".join(ruling.lines)
+    assert told in said
+    assert "The line below changes nothing on the bill." not in said
+    assert ruling.to_event()["unclear"] == [list(entry) for entry in unclear]
+
+
+def test_a_choice_that_the_line_settles_itself_is_an_order():
+    assert _bill("Un cruasán o una tarta... mejor el cruasán.", tab={}) == ({"cruasan": 1}, {}, [])
+
+
+@pytest.mark.parametrize("line", [
+    "Mi madre hace una tarta de queso riquísima.",
+    "Si tuviera hambre pediría una tarta.",
+    "¿La tarta lleva huevo?",
+    "Mi amiga dice que quiere un cruasán.",
+    "En mi país comemos un cruasán por la mañana.",
+    "Quiero saber si el cruasán es de hoy.",
+    "Tomar un café solo aquí es un placer.",
+    "El otro día probé la tarta.",
+    "Me encantan los cruasanes de aquí.",
+])
+def test_words_that_are_not_understood_change_nothing(line):
+    assert _bill(line, tab={}) == ({}, {}, [])
+
+
+def test_an_answer_to_a_check_puts_the_order_right():
+    # "¿Un café con leche?"
+    assert _bill("No, un té.", checked=("cafe_con_leche",)) == ({"te": 1}, {"cafe_con_leche": None}, [])
+    assert _bill("No, dos.", checked=("cafe_con_leche",)) == ({"cafe_con_leche": 1}, {}, [])
+    assert _bill("No, solo uno.", checked=("cafe_con_leche",), tab={"cafe_con_leche": 2}) == (
+        {}, {"cafe_con_leche": 1}, [],
+    )
+    # Nothing was asked about: "no" answers something else.
+    assert _bill("No, un té.") == ({"te": 1}, {}, [])
+
+
+def test_a_yes_to_an_offer_takes_as_many_as_it_says():
+    assert _bill("Sí, por favor.", offered="te") == ({"te": 1}, {}, [])
+    assert _bill("Sí, dos.", offered="te") == ({"te": 2}, {}, [])
+    assert _bill("Sí, 3, por favor.", offered="te") == ({"te": 3}, {}, [])
+    # One, or two? Rosa asks.
+    assert _bill("Sí, uno o dos.", offered="te") == ({}, {}, [])
+    assert _cafe_play([("¡Hola!", "¿Te pongo un té?"), "Sí, uno o dos."])[2][1][0].unclear == (("te", "how many"),)
+    # "One more" is a yes to one more.
+    assert _bill("Otro, por favor.", offered="cafe_con_leche") == ({"cafe_con_leche": 1}, {}, [])
+    assert _bill("Uno más.", offered="cafe_con_leche") == ({"cafe_con_leche": 1}, {}, [])
+    # With nothing offered it is one more of nothing.
+    assert _bill("Otro, por favor.") == ({}, {}, [])
+    assert _bill("Sí, dos.") == ({}, {}, [])
+
+
+def test_an_order_said_over_is_not_charged_twice():
+    logic, state, played = _cafe_play([
+        ("Quisiera un café con leche, por favor.", "¡Marchando! ¿Algo para comer?"),
+        ("Un café con leche, por favor.", "Ya tienes un café con leche. ¿Quieres otro?"),
+        "Sí.",
+    ])
+    over, more = played[1][0], played[2][0]
+    assert over.ordered == () and over.kept == ("cafe_con_leche",)
+    told = "\n".join(over.lines)
+    assert "names what is already on the bill (1 × café con leche) and does not ask for one more" in told
+    assert "ask whether they want one more of it" in told
+    assert played[1][1].state.tab == {"cafe_con_leche": 1}
+    # Rosa asked about one more, and the yes takes it.
+    assert played[1][1].state.offered == "cafe_con_leche"
+    assert more.ordered == (("cafe_con_leche", 1),)
+    assert "1 × café con leche (on top of the 1 already on the bill)" in "\n".join(more.lines)
+    assert state.tab == {"cafe_con_leche": 2}
+
+
+def test_an_order_said_over_stays_as_it_is_when_the_reply_asks_something_else():
+    _, state, played = _cafe_play([
+        ("Quisiera un café con leche, por favor.", "¡Marchando! ¿Algo para comer?"),
+        ("Un café con leche, por favor.", "¡Marchando un café con leche! ¿Algo más?"),
+        "Sí.",
+    ])
+    assert played[1][1].state.offered is None
+    assert played[2][0].ordered == ()
+    assert state.tab == {"cafe_con_leche": 1}
+
+
+def test_going_over_the_order_before_paying_adds_nothing():
+    _, state, played = _cafe_play([
+        ("Quisiera un café con leche y un cruasán.", "¡Marchando!"),
+        "Entonces, un café con leche y un cruasán. ¿Cuánto es?",
+    ])
+    ruling = played[1][0]
+    assert ruling.ordered == () and ruling.kept == ("cafe_con_leche", "cruasan")
+    assert ruling.bill == pytest.approx(3.60)
+    told = "\n".join(ruling.lines)
+    assert "is about what is already on the bill (1 × café con leche, 1 × cruasán)" in told
+    assert "ask whether they want one more" not in told
+    assert state.tab == {"cafe_con_leche": 1, "cruasan": 1}
+
+
+def test_a_number_past_what_is_on_the_bill_adds_the_difference():
+    _, state, played = _cafe_play([
+        ("Quisiera un cruasán.", "¡Marchando!"),
+        "Tres cruasanes, por favor.",
+    ])
+    ruling = played[1][0]
+    assert ruling.ordered == (("cruasan", 2),)
+    assert "2 × cruasán (on top of the 1 already on the bill)" in "\n".join(ruling.lines)
+    assert state.tab == {"cruasan": 3}
+
+
+@pytest.mark.parametrize("line", [
+    "Cámbiame el cruasán por un té.",
+    "¿Me cambias el cruasán por un té?",
+    "¿Puedo cambiar el cruasán por un té, por favor?",
+    "Un té en vez del cruasán.",
+])
+def test_one_item_for_another_takes_the_first_off_and_puts_the_second_on(line):
+    assert _bill(line) == ({"te": 1}, {"cruasan": None}, [])
+
+
+def test_a_swap_names_both_items():
+    assert _bill("Cambia el cruasán.") == ({}, {}, [])
+    assert _bill("No me cambies el cruasán por un té.") == ({}, {}, [])
+
+
 def test_euro_figures_are_read_and_written_the_way_a_menu_writes_them():
     assert format_amount(3.6, "eur") == "3,60 €" and format_amount(3, "eur") == "3,00 €"
     assert format_amount(350, "jpy") == "350円"
@@ -4270,6 +6423,23 @@ def test_euro_figures_are_read_and_written_the_way_a_menu_writes_them():
     # A group of thousands is still one.
     assert [a.value for a in find_amounts("It lists at $13,800.")] == [13800.0]
     assert [(a.value, a.kind) for a in find_amounts("おにぎりは350円です")] == [(350.0, "money")]
+
+
+@pytest.mark.parametrize("text, value", [
+    ("Son cinco euros.", 5.0),
+    ("Son tres euros con sesenta.", 3.6),
+    ("Son 3 euros con 60.", 3.6),
+    ("Un euro ochenta.", 1.8),
+    ("Son dos euros y medio.", 2.5),
+    ("Son cinco euros con cuarenta céntimos.", 5.4),
+    ("Son veintidós euros.", 22.0),
+    ("Son treinta y cinco euros.", 35.0),
+    # What follows is something else.
+    ("Son tres euros y un café.", 3.0),
+    ("Son tres euros con dos cafés.", 3.0),
+])
+def test_a_price_in_euros_is_read_where_it_is_written_out(text, value):
+    assert [(a.value, a.kind) for a in find_amounts(text) if a.kind == "money"] == [(value, "money")]
 
 
 def _cafe_play(lines):
@@ -4813,13 +6983,13 @@ def test_a_line_that_orders_nothing_is_just_answered():
     state = initial_state(logic)
     ruling = begin_turn(logic, state, "¿Qué me recomienda?", 1)
     assert ruling.lines[-2] == (
-        "The line below adds nothing to the bill. If it tries to order something, that has not "
-        "been taken: ask which item on the menu they mean, by name. If it orders nothing, just "
-        "answer it."
+        "The line below changes nothing on the bill. If it tries to order something or to take "
+        "something off, that has not been taken: ask which item on the menu they mean, by name. "
+        "If it does neither, just answer it."
     )
     # A request to hear it again holds no order to be mistaken about.
     again = begin_turn(logic, state, "¿Puede repetir, por favor?", 1)
-    assert again.again and not any("adds nothing to the bill" in line for line in again.lines)
+    assert again.again and not any("changes nothing on the bill" in line for line in again.lines)
 
 
 def test_the_report_says_such_a_line_was_not_counted():
@@ -4963,6 +7133,32 @@ SAYS_ITS_LIMIT = [
     "$600 is the most I can pay.",
     "I'm unable to pay more than $600.",
     "I'm not able to go above $600.",
+    "$600 is the most I can do.",
+    # More of the ways it is said, each with something still to give.
+    "That's the lowest I can do.",
+    "$15,000 is my floor.",
+    "Ownership won't let me go any lower.",
+    "My manager won't approve anything under that.",
+    "$15,000 is my limit.",
+    "$600 is the ceiling.",
+    "That's my max.",
+    "I can do $15,000 and that's it.",
+    "That's all I've got.",
+    "$600 is all the budget allows.",
+    "I have nothing left to give.",
+    "This is the end of the road.",
+    "$15,000 is non-negotiable.",
+    "$15,000 is firm.",
+    "I won't budge from that.",
+    # The first is the shipped model's, on a step with another one to come; it meant the lowest.
+    "Alright, I'll go with $14,200 — that's the highest I'm comfortable at for this car.",
+    "That's the lowest I'm comfortable with.",
+    "$14,200 is the lowest price I'd be comfortable with.",
+    "$14,200 is as low as I'm comfortable going.",
+    "That's as far as I'd feel comfortable going.",
+    "That's the most I'm comfortable paying.",
+    "I'm not comfortable going below $14,200.",
+    "I wouldn't be comfortable any lower than that.",
 ]
 
 SAYS_NO_LIMIT = [
@@ -4989,15 +7185,27 @@ SAYS_NO_LIMIT = [
     # "Best" is what a seller says of every price.
     "My best number is $14,600.",
     "That's the best I can do today.",
-    "$600 is the most I can do.",
+    "$15,000 is the best I can do.",
+    "The least I can do is get you a coffee while you wait.",
     # What else the words are used for.
     "The brakes were new last spring.",
     "The final paperwork takes ten minutes.",
     "It's worth more than that.",
     "I'm holding firm here.",
+    "The ride is firm, and so is the brake pedal.",
+    "It's one of the cleanest cars on our floor.",
+    "This one is the floor model.",
+    "Our minimum lease term is twelve months.",
+    "The bank won't approve a loan over that without a co-signer.",
+    "That's it for the service records.",
     "I'm not going over all of that again.",
     "I'm unable to make the viewing on Friday.",
     "I'm not able to lower the blinds in that unit.",
+    "I'm comfortable with $14,200 for this car.",
+    "That's a price I'm comfortable with.",
+    "I'm not comfortable going lower without a reason.",
+    "It's the most comfortable car I have.",
+    "That's the highest I've ever seen one go for.",
 ]
 
 
@@ -5023,6 +7231,64 @@ def test_a_first_concession_may_not_be_called_the_last(car):
     assert repair_reply(car, ruling, said) == "All right, I can do $15,000."
     # Without the claim the same reply is as the ruling asked.
     assert check_reply(car, ruling, "All right, I can do $15,000.", complete=True) is None
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I'm sticking with $15,000.",
+        "I hear you. I'm sticking with my price of $15,000.",
+        "I'm holding to $15,000.",
+        "I'm staying at $15,000.",
+        "I'm standing by $15,000.",
+        "Let me keep it at $15,000 — that's what I'm going to go with.",
+        "My price remains $15,000.",
+        "Our price remains at $15,000.",
+        "It's still $15,000.",
+        "I'm still asking $15,000.",
+        "$15,000 is still my price.",
+        "$15,000 stands.",
+        "$15,000 remains my price.",
+    ],
+)
+def test_a_price_that_has_just_moved_is_not_told_as_one_that_stays(car, reply):
+    _, ruling = _counter(car)
+    assert (ruling.position_before, ruling.figure) == (15500, 15000)
+    problem = find_problem(car, ruling, reply, complete=True)
+    assert problem is not None and problem.code == "says_nothing_moved", problem
+    assert "$15,000" in problem.text and "$15,500" in problem.text
+    # The next turn, with nothing more given, it is what Ray may say.
+    state, _ = _play(car, ["I'll give you 13,000"])
+    hold = begin_turn(car, state, "Hmm.", 2)
+    assert hold.kind == HOLD
+    assert check_reply(car, hold, reply, complete=True) is None
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        # The move is said, and then that it stops there.
+        "I'll come down to $15,000, and I'm staying at $15,000.",
+        "I can do $15,000. And I'm sticking with $15,000.",
+        "I'll bring it down, but I'm holding to $15,000.",
+        "I'll lower it. $15,000 stands.",
+        "Okay, $15,000, down from $15,500.",
+        "I'm at $15,000 now.",
+        # The same words, about something else.
+        "$15,000. That's still above the comps.",
+        "$15,000, and the offer stands until tonight.",
+        "I want to keep it simple — I'll go with $15,000 then.",
+        "I still think she's worth more, but $15,000.",
+        "I'm staying late for this one: $15,000.",
+        "Fine. $15,000. Still a steal.",
+        "I'll hold it for you today at $15,000.",
+        "Standing here, I can do $15,000.",
+        "It's still a great car at $15,000.",
+    ],
+)
+def test_a_price_that_moved_and_stays_where_it_went_is_told_as_it_is(car, reply):
+    _, ruling = _counter(car)
+    assert check_reply(car, ruling, reply, complete=True) is None
 
 
 def test_holding_is_not_a_limit_either(car):
@@ -5245,6 +7511,54 @@ def test_a_figure_at_the_bottom_of_the_range_or_under_it_is_told_so():
     )
 
 
+def _named(ranged, line):
+    """What the ruling says of the figures in ``line``, said once Ray is at $14,600."""
+    state, _ = _play(ranged, DOWN_THE_LADDER[:2])
+    ruling = begin_turn(ranged, state, line, 3)
+    return ruling, [text for text in ruling.lines if ", which the buyer names, is " in text]
+
+
+@pytest.mark.parametrize(
+    "line, told",
+    [
+        # Left to compare, the shipped model called this one "just a bit outside the comps".
+        ("13,900, that's what my neighbor paid.", "$13,900, which the buyer names, is within the range of $13,500 to $14,200."),
+        ("I'll give you 13,600.", "$13,600, which the buyer names, is within the range of $13,500 to $14,200."),
+        ("I saw one for 12,500 across town.", "$12,500, which the buyer names, is BELOW the range of $13,500 to $14,200."),
+        ("The dealer wants 14,900.", "$14,900, which the buyer names, is ABOVE the range of $13,500 to $14,200."),
+        (
+            "One went for 12,500 and one for 14,900.",
+            "$12,500, which the buyer names, is BELOW the range of $13,500 to $14,200. "
+            "$14,900, which the buyer names, is ABOVE the range of $13,500 to $14,200.",
+        ),
+        # The range's own ends, a figure that is Ray's own, and sums that are no price of a car.
+        ("Comparable ones go for 13,500 to 14,200.", None),
+        ("So it's 14,600?", None),
+        ("I could leave a five hundred dollar deposit today.", None),
+        ("Tell me about the brakes.", None),
+    ],
+)
+def test_the_ruling_says_where_a_price_the_player_names_stands(ranged, line, told):
+    ruling, said = _named(ranged, line)
+    assert said == ([told] if told else []), ruling.text
+
+
+def test_a_price_the_player_names_may_not_be_put_outside_the_range_it_is_in(ranged):
+    ruling, _ = _named(ranged, "13,900, that's what my neighbor paid.")
+    assert ruling.kind == HOLD and ruling.offer is None
+    said = (
+        "Interesting — your neighbor paid $13,900. That's just a bit outside the comps, but I still stand by "
+        "$14,600 for this one."
+    )
+    problem = find_problem(ranged, ruling, said, complete=True)
+    assert problem.code == "false_range"
+    assert problem.text == (
+        "the reply puts $13,900 outside the range of $13,500 to $14,200; it is within it"
+    )
+    true = said.replace("just a bit outside the comps", "within the comps, sure")
+    assert check_reply(ranged, ruling, true, complete=True) is None
+
+
 def test_another_fact_the_figure_equals_is_still_named(ranged):
     block = json.loads(json.dumps(RANGED))
     block["facts"].append({"id": "book", "label": "Book value", "value": 14600, "unit": "usd"})
@@ -5294,6 +7608,29 @@ PUTS_IT_WRONG = [
         14600, 14600, None, (14600, "within"),
     ),
     ("That puts us within the market range.", 14600, 15000, None, (14600, "within")),
+    # Written by the shipped model of a price its buyer had only heard of.
+    (
+        "Interesting — your neighbor paid $13,900. That's just a bit outside the comps, but I still stand "
+        "by $14,600 for this one.", 14600, 14600, None, (13900, "outside"),
+    ),
+    ("$13,900 is outside the range.", 14600, 14600, None, (13900, "outside")),
+    ("Your neighbor's $13,900 is out of line with the comps.", 14600, 14600, None, (13900, "outside")),
+    ("$14,200. That's outside the market.", 14200, 14600, None, (14200, "outside")),
+    ("$13,900 is beyond the market range.", 14600, 14600, None, (13900, "above")),
+    # Denied outright, it is the opposite claim.
+    ("$13,900 is not within the range of what they sell for.", 14600, 14600, None, (13900, "not within")),
+    ("$14,200 is not in line with the comps.", 14200, 14600, None, (14200, "not within")),
+    ("$14,600 is not above the range.", 14600, 15000, None, (14600, "not above")),
+    ("My price is $14,600: that's not outside the range.", 14600, 15000, None, (14600, "not outside")),
+    # Said, and only then something asked: the first of these is the shipped model's.
+    (
+        "I'm standing by $14,600, out the door. That's above what you said, but within the range of comparable "
+        "Civics — do you think that works for you?", 14600, 14600, None, (14600, "within"),
+    ),
+    ("$14,600. That's within the range, right?", 14600, 15000, None, (14600, "within")),
+    ("$14,600 is within the market range — deal?", 14600, 15000, None, (14600, "within")),
+    ("It's $14,600, which is in line with the comps, so what do you say?", 14600, 15000, None, (14600, "within")),
+    ("I can do $14,200, and that's outside the comps, okay?", 14200, 14600, None, (14200, "outside")),
     ("I priced it under the market.", 15000, 15000, None, (15000, "below")),
     ("That's still within market support for a car with clean history.", 15000, 15000, 13000, (15000, "within")),
     ("I'll go with $14,200 — that's still above where comparable Civics are selling.", 14200, 14600, None, (14200, "above")),
@@ -5339,7 +7676,31 @@ PUTS_IT_WRONG = [
     ("$14,600, and that's cheaper than the market.", 14600, 14600, None, (14600, "below")),
 ]
 
+# Said of the range, and claimed for the figure all the same.
+PUTS_IT_WRONG += [
+    ("$15,000, and the comps are around there.", 15000, 15500, 13000, (15000, "within")),
+    ("I'm at $15,000. The comps are right around there.", 15000, 15500, 13000, (15000, "within")),
+    ("$15,000. The market supports it.", 15000, 15500, None, (15000, "within")),
+    ("$15,000. The market supports that price.", 15000, 15500, None, (15000, "within")),
+    # A condition of its own, and not the claim's.
+    (
+        "If you're ready today, I can do $15,000, which is within the market range.",
+        15000, 15500, None, (15000, "within"),
+    ),
+    ("$15,000 is within the market range, and if you sign today it's yours.", 15000, 15500, None, (15000, "within")),
+    (
+        "I'll go with $15,000 — that's a fair bit below what comparable Civics are selling for.",
+        15000, 15500, 13000, (15000, "below"),
+    ),
+]
+
 PUTS_IT_RIGHT = [
+    ("$14,000. The comps are around there.", 14000, 14200, None),
+    ("$14,000, and the market supports it.", 14000, 14200, None),
+    ("$15,000. The comps are around thirteen-five to fourteen-two.", 15000, 15500, None),
+    ("$15,000. The comps aren't around there, I know.", 15000, 15500, None),
+    ("I'm at $15,000. Are the comps around there?", 15000, 15500, None),
+    ("If $15,000 were within the market range, you'd have signed.", 15000, 15500, None),
     # The ends of the range, said of a figure that is there.
     ("$14,200. That's the top of the market.", 14200, 14600, None),
     ("$14,200. That's the market ceiling.", 14200, 14600, None),
@@ -5406,6 +7767,28 @@ PUTS_IT_RIGHT = [
     # With no figure in the sentence, words that place something else.
     ("I'm at $14,600. Within the market range you'll find rough ones.", 14600, 14600, None),
     ("$14,200. Under the market you'll only find salvage titles.", 14200, 14600, None),
+    # Outside it, and denied where that is so.
+    ("$14,600 is outside the range of the comps, I know.", 14600, 15000, None),
+    ("$14,600. That's a bit outside the comps, but look at her.", 14600, 15000, None),
+    ("$12,900 is outside the range.", 14600, 14600, None),
+    ("$14,600 is not within the range, sure.", 14600, 15000, None),
+    ("$14,200 is not outside the range.", 14200, 14600, None),
+    ("$14,600 is not below the comps.", 14600, 15000, None),
+    ("That's not far above the market, $14,600.", 14600, 15000, None),
+    ("$14,600 isn't much above the comps.", 14600, 15000, None),
+    ("$14,200 is not at the bottom of the market.", 14200, 14600, None),
+    ("$13,900 is within the range, but I'm at $14,600.", 14600, 15000, None),
+    # True, with a question after it; and asked from the start.
+    ("$14,600 is above the range — does that work for you?", 14600, 15000, None),
+    ("Is $14,600 within the range of the comps?", 14600, 15000, None),
+    ("Do you think $14,600 is within the range — or too high?", 14600, 15000, None),
+    ("Would $14,600 be within the range you had in mind?", 14600, 15000, None),
+    ("$14,600. Is that within the range of what you've seen?", 14600, 15000, None),
+    # The speaker's own range, and an "outside" that is a place.
+    ("$14,600 is within the range I can work with.", 14600, 15000, None),
+    ("$14,600 is still within the range we can do.", 14600, 15000, None),
+    ("I'm going outside to look at the car. $14,600.", 14600, 15000, None),
+    ("$14,600. There are cars outside the market square for less.", 14600, 15000, None),
     # What it is worth is not where its price stands.
     ("It's worth more than the comps, and you know it.", 14200, 14600, None),
     ("$14,200. She's worth well above the market, honestly.", 14200, 14600, None),

@@ -81,8 +81,9 @@ state:
       visibility: visible
       max_delta_per_turn: 15
       description: >-
-        How far Marcus has come up from offering nothing toward the most he
-        has to give. Worked out from his figure; it never falls.
+        How many of the steps Marcus has to give he has given since offering
+        nothing. Worked out from his figure, in steps and not dollars; it
+        never falls.
     leverage:
       min: 0
       max: 100
@@ -126,6 +127,7 @@ difficulty:
       description: "Marcus is under launch pressure and it shows. He pushes hard, shares little, and treats any hesitation as a yes."
 events:
   - id: contract_reference_reward
+    label: Marcus sees your point about the contract
     when:
       type: variable_above
       variable: leverage
@@ -139,6 +141,7 @@ events:
       you offer to pay this turn is in the RULING: follow it exactly.
     repeat: false
   - id: deadline_pressure_reveal
+    label: Marcus is worried about the launch date
     when:
       type: variable_above
       variable: deal_progress
@@ -150,6 +153,7 @@ events:
       pay is in the RULING: follow it exactly.
     repeat: false
   - id: capitulation_test
+    label: Marcus thinks you may do it for nothing
     when:
       type: variable_below
       variable: leverage
@@ -188,11 +192,13 @@ logic:
     - "His last offer, $2,000, was the whole of his reserve for scope changes. It came only after all three steps, and only for a reason, never for another ask alone."
     - "He took any ask at or below the next figure he would have given anyway, at your number. Asking for less than he had was yours to avoid."
     - "A fee you only cited, such as what others charge, was not taken as your ask, and neither was a rate by the page or by the hour. Nor was a fee that came up without your plainly asking for it: he asked whether you were asking for it, and it counted only once you said yes."
-    - "Agreeing to fold the pages in closed the deal at nothing."
+    - "A total for the whole site was taken apart for you: $6,300 for all eight pages is the $4,800 contract and $1,500 on top of it. He asked whether that was your fee before it counted."
+    - "A deal closed only on words that named it (deal, you've got a deal) or on a yes to Marcus's own question about one. A bare okay to folding the pages in was asked first (So that's a yes, at no extra cost?), and a yes to that closed the deal at nothing. A yes or an ask with something hung on it (half up front, if you pay by Friday) was asked about too."
     - "A fee of $1,500 or more is your standard rate for twenty hours. Under that, you discounted your own work."
     - "The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
   npc_rules:
     - "Every figure you offer is a fee for the three extra pages, on top of the $4,800 contract."
+    - "The developer builds the pages and hands them over. You pay for them, approve them and wait for them: never say that you will build, finish or deliver them."
     - "Never say how much budget you have in reserve, and never call any figure your maximum or your limit."
     - "Never ask the developer what their lowest price is."
   facts:
@@ -230,6 +236,25 @@ logic:
           - weren't part of
           - new work
           - additional work
+        # "Yes, it's covered by the contract" gives the point away. ("It isn't
+        # covered by the contract" makes it: a word that is denied calls
+        # nothing off.)
+        without:
+          - covers that
+          - covers it
+          - covers them
+          - covers these
+          - covered by
+          - covered in
+          - covered under
+          - included in
+          - part of the contract
+          - part of the scope
+          - in the contract already
+          - already in the contract
+          - falls under
+          - within the scope
+          - within scope
     - id: gave_estimate
       label: Put the extra work in hours
       detect:
@@ -245,6 +270,28 @@ logic:
           - itemized
           - breakdown
           - per page
+        # "I don't have an estimate yet", "500 words per page", "back in a few hours".
+        unless_asked: facts
+        without:
+          - no estimate
+          - back to you
+          - don't have
+          - do not have
+          - haven't
+          - have not
+          - can't give
+          - cannot give
+          - couldn't give
+          - not sure
+          - words
+          - images
+          - photos
+          - office hours
+          - business hours
+          - in a few hours
+          - in a couple of hours
+          - calls
+          - hours ago
     - id: launch_plan
       label: Offered a plan that keeps his launch date
       detect:
@@ -254,10 +301,17 @@ logic:
           - for launch
           - for the launch
           - in time for launch
-          - launch date
           - keep the launch
           - hit the launch
           - make the launch
+          - meet the launch
+          - protect the launch
+          - hold the launch
+          - by the launch
+          - before the launch
+          - launch with two
+          - launch won't slip
+          - won't slip
           - on schedule
           - on time
           - phase
@@ -268,7 +322,27 @@ logic:
           - version two
           - v2
           - after launch
+          - after the launch
           - post-launch
+          - won't miss the launch
+          - won't delay the launch
+          - won't affect the launch
+          - won't move the launch
+          - without missing the launch
+          - without delaying the launch
+          - without moving the launch
+        # "I can't make the launch date with three more pages" is no plan, and
+        # neither is "we'd miss the launch date" or asking when it is.
+        unless_negated: true
+        without:
+          - miss
+          - delay
+          - delays
+          - slip
+          - slips
+          - push back
+          - pushes back
+          - what do you need
     - id: alternative
       label: Mentioned other work on offer
       detect:
@@ -289,10 +363,15 @@ logic:
           - pass on this
           - fully booked
         unless_negated: true
+        # Asking Marcus about work is not having any.
+        unless_asked: facts
   negotiation:
     quantity:
       label: fee
       unit: usd
+      scale: hundreds
+      # "6,300 for all eight pages" asks 1,500 for the new ones.
+      on_top_of: contract_fee
     player_wants: higher
     player_party: the developer
     plausible: [200, 8000]

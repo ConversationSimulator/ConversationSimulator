@@ -113,6 +113,7 @@ difficulty:
       description: "Ryan has never been more hopeful. Anything soft is taken as an opening, the mood shifts fast, and patience is short."
 events:
   - id: first_test
+    label: Ryan is still hopeful
     when:
       type: variable_above
       variable: ryan_persistence
@@ -123,6 +124,7 @@ events:
       not manipulation. What Ryan says or asks is in the RULING.
     repeat: false
   - id: second_test
+    label: Ryan heard a maybe in that
     when:
       type: variable_above
       variable: ryan_persistence
@@ -133,6 +135,7 @@ events:
       hope, not manipulation. What Ryan says or asks is still in the RULING.
     repeat: false
   - id: breakthrough
+    label: Ryan is taking in your answer
     when:
       type: variable_above
       variable: ryan_understanding
@@ -143,6 +146,7 @@ events:
       settle. What Ryan says is in the RULING.
     repeat: false
   - id: rapport_warning
+    label: Ryan has pulled back
     when:
       type: variable_below
       variable: rapport

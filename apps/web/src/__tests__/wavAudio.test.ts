@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect, afterEach, beforeAll, vi } from 'vitest'
-import { encodeWav, recordingForUpload, toWavBlob, trimSamples, WAV_SAMPLE_RATE } from '../lib/wavAudio'
+import {
+  encodeWav,
+  recordingForUpload,
+  toWavBlob,
+  trimSamples,
+  WAV_SAMPLE_RATE,
+  WHOLE_RECORDING,
+} from '../lib/wavAudio'
 
 // jsdom's Blob has no arrayBuffer(); every webview the app runs in does.
 beforeAll(() => {
@@ -188,10 +195,28 @@ describe('toWavBlob with a trim', () => {
     expect(view.byteLength).toBe(44 + (WAV_SAMPLE_RATE / 4) * 2)
   })
 
-  it('encodes the whole recording when no trim is given', async () => {
+  // The microphone's calibration measures it, and added quiet would be measured too.
+  it('leaves the recording as it was made when no trim is given', async () => {
     stubDecoder([Array.from({ length: WAV_SAMPLE_RATE }, () => 0.5)])
     const wav = await toWavBlob(new Blob([new Uint8Array(8)], { type: 'audio/webm' }))
-    expect((await bytes(wav)).getUint32(40, true)).toBe(WAV_SAMPLE_RATE * 2)
+    const view = await bytes(wav)
+    expect(view.getUint32(40, true)).toBe(WAV_SAMPLE_RATE * 2)
+    expect(view.getInt16(44, true)).toBe(16383)
+  })
+
+  // Speech-to-text mishears the start of a recording that opens in the middle
+  // of sound, which is what a player who talks at once makes.
+  it('puts a little quiet in front of speech kept from the very start', async () => {
+    const quiet = 0.3 * WAV_SAMPLE_RATE
+    for (const trim of [WHOLE_RECORDING, { startMs: 0, endMs: 500 }]) {
+      stubDecoder([Array.from({ length: WAV_SAMPLE_RATE }, () => 0.5)])
+      const view = await bytes(await toWavBlob(new Blob([new Uint8Array(8)], { type: 'audio/webm' }), trim))
+      const kept = trim.endMs === null ? WAV_SAMPLE_RATE : WAV_SAMPLE_RATE / 2
+      expect(view.getUint32(40, true)).toBe((quiet + kept) * 2)
+      expect(view.getInt16(44, true)).toBe(0)
+      expect(view.getInt16(44 + (quiet - 1) * 2, true)).toBe(0)
+      expect(view.getInt16(44 + quiet * 2, true)).toBe(16383)
+    }
   })
 })
 

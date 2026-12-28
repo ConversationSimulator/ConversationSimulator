@@ -8,7 +8,7 @@ age_band: adult
 portrait: assets/portraits/marie_dupont_placeholder.png
 voice:
   engine: kokoro
-  voice_id: bf_isabella
+  voice_id: ff_siwis
 public_persona:
   occupation: >-
     Front-desk receptionist at Hôtel Lumière, a small three-star hotel near

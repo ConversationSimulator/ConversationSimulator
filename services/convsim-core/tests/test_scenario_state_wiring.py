@@ -662,6 +662,10 @@ def test_ask_for_raise_plays_its_own_state_and_events(app) -> None:
     assert [probe_line in r.messages[1].content for r in turns] == [False, True, True]
     assert not any(probe_line in r.messages[0].content for r in turns)
     assert [p["triggered_scenario_events"] for p in payloads] == [[], ["vague_claim_probe"], ["vague_claim_probe"]]
+    # ...with what the player is told it changed, in the pack's own words.
+    assert [p["scenario_event_labels"] for p in payloads] == [
+        {}, {"vague_claim_probe": probe["label"]}, {"vague_claim_probe": probe["label"]},
+    ]
     # The baseline the scenario never reads stays where it started, and
     # has no meter.
     assert payloads[-1]["state_delta"].get("trust") is None

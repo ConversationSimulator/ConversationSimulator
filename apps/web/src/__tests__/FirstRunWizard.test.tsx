@@ -621,7 +621,7 @@ describe('FirstRunWizard — successful install', () => {
       } })
       await vi.advanceTimersByTimeAsync(2000)
 
-      await waitFor(() => expect(screen.getByTestId('library-page')).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByTestId('home-page')).toBeInTheDocument())
     } finally {
       vi.useRealTimers()
     }
@@ -647,7 +647,7 @@ describe('FirstRunWizard — successful install', () => {
         updated_at: '2026-01-01T00:00:00Z',
       } })
       await vi.advanceTimersByTimeAsync(2000)
-      await waitFor(() => expect(screen.getByTestId('library-page')).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByTestId('home-page')).toBeInTheDocument())
 
       expect(localStorage.getItem(SETUP_KEYS.firstRunComplete)).toBe('true')
     } finally {
@@ -1174,7 +1174,7 @@ describe('FirstRunWizard — load error state', () => {
 describe('FirstRunWizard — demo edition', () => {
   // In the demo the engine serves exactly one registry model and the wizard
   // offers exactly one road: Set me up. No Ollama, no GGUF, and a finished
-  // install lands on the demo Home (there is no library).
+  // install lands on Home, as in the full app.
   beforeEach(() => {
     vi.stubEnv('VITE_CONVSIM_EDITION', 'demo')
   })

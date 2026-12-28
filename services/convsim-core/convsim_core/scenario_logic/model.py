@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .amounts import SCALE_HUNDREDS, SCALE_NONE, SCALE_THOUSANDS
+from .text import CJK
 
 #: The value a ``concede_on`` list uses for "the player named a figure".
 OFFER = "offer"
@@ -133,6 +134,19 @@ class Move:
     #: A phrase inside a question does not count: "is the replacement the
     #: same model?" chooses nothing. For a move that is a decision.
     unless_asked: bool = False
+    #: The same, only in a question that asks how things are: "do other cars
+    #: have this problem?", and not "what if I went to another dealer?".
+    unless_fact_asked: bool = False
+    #: A phrase with anything after it in the line does not count: "Never
+    #: mind." withdraws the ask, "never mind the title, it's the pay I care
+    #: about" does not. For a phrase that ends the conversation.
+    unless_followed: bool = False
+    #: A phrase does not count where its clause also says one of these:
+    #: "receipt" proves a purchase, "I lost the receipt" does not.
+    without: Tuple[str, ...] = ()
+    #: What the character asks where a plain yes is the move as well: "sí, por
+    #: favor" to "¿Te traigo la cuenta?" asks for the bill.
+    yes_to: Tuple[str, ...] = ()
     #: Made when an item that names it (``order.items[].counts_as``) is put
     #: on the bill.
     by_order: bool = False
@@ -141,7 +155,7 @@ class Move:
 
     @property
     def by_code(self) -> bool:
-        return bool(self.phrases) or self.number is not None or self.by_order or self.question
+        return bool(self.phrases or self.yes_to) or self.number is not None or self.by_order or self.question
 
 
 @dataclass(frozen=True)
@@ -216,6 +230,15 @@ class FinalOffer:
     #: Its figure is then not one the character takes before making the
     #: offer, since the terms are what buy it.
     conditional: bool = False
+    #: Words that say those terms ("18-month", "eighteen months"): a reply
+    #: that makes the offer or closes on it has to say one of them, and the
+    #: player can take the offer by them. Empty: the phrases of the moves
+    #: in ``on`` stand in.
+    terms: Tuple[str, ...] = ()
+    #: Words that name the deal that stands without the terms ("twelve
+    #: months", "12-month"): how the player takes that one by name, and
+    #: what a reply may not say of the last offer's figure.
+    without_terms: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -242,6 +265,9 @@ class Negotiation:
     #: The amount a percentage is counted from. With it, "7 percent" in a line
     #: is read as the figure that much above it, by the engine's arithmetic.
     percent_of: Optional[float] = None
+    #: What both sides have agreed already, which the figure comes on top of:
+    #: a fee under contract. With it, "6,300 in all" is read as what it adds.
+    on_top_of: Optional[float] = None
     concede_on: Tuple[str, ...] = (OFFER,)
     lowball: Optional[float] = None
     final: Optional[FinalOffer] = None
@@ -262,6 +288,16 @@ class Negotiation:
     #: sell for. Where a figure stands against it is the engine's to say, and
     #: a reply that puts one anywhere else is refused.
     span: Optional[Tuple[float, float]] = None
+
+    @property
+    def pays(self) -> bool:
+        """Whether it is the character who pays: the player wants the money higher, and gets it."""
+        return self.player_wants == "higher" and self.unit not in ("percent", "number")
+
+    @property
+    def paid(self) -> bool:
+        """Whether it is the character who is paid, and the player who pays."""
+        return self.player_wants == "lower" and self.unit not in ("percent", "number")
 
     @property
     def sign(self) -> int:
@@ -296,10 +332,15 @@ class OrderItem:
     id: str
     label: str
     price: float
-    #: How the item is named in the player's line, plural forms included.
+    #: How the item is named in the player's line. A Latin name is also found in the plural.
     phrases: Tuple[str, ...]
     #: A move made when the item is put on the bill ("ordered a drink").
     counts_as: Optional[str] = None
+
+
+#: What a line can leave open about an order (``bill_names.py`` has the
+#: reasons), by the name of the scenario's line that asks about it.
+ORDER_QUESTIONS = ("which", "how_many", "not_sold", "in_place", "which_off")
 
 
 @dataclass(frozen=True)
@@ -307,10 +348,9 @@ class Order:
     """A bill the engine keeps: what the player has ordered, and what it comes to.
 
     The model takes the order in its own words; which items are on the bill,
-    and the sum, are code's. An item is ordered by a sentence that names it
-    with a quantity ("un cortado", "two croissants") or with one of
-    ``frames`` ("quisiera", "por favor"), and that is not asking about it
-    ("how much is", ``asking``).
+    and the sum, are code's (``bill.py``). ``frames`` and ``asking`` are the
+    scenario's own words for asking for an item and for asking about one, on
+    top of the usual ones.
     """
 
     unit: str
@@ -321,12 +361,23 @@ class Order:
     bill_on: Optional[str] = None
     #: Lines in the character's voice that give the bill, with ``{total}``.
     bill_lines: Tuple[str, ...] = ()
+    #: Lines in the character's voice that ask what the player's line left
+    #: open, with ``{items}``: one of ``ORDER_QUESTIONS``, and its wordings.
+    questions: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
 
     def item(self, item_id: str) -> Optional[OrderItem]:
         return next((i for i in self.items if i.id == item_id), None)
 
     def total(self, tab: Mapping[str, int]) -> float:
         return round(sum(item.price * tab.get(item.id, 0) for item in self.items), 2)
+
+    def question(self, why: str, names: Sequence[str], turn: int = 0) -> str:
+        """The scenario's own question about the items called ``names``, or "" where it has none for ``why``."""
+        wordings = dict(self.questions).get(why.replace(" ", "_"), ())
+        if not wordings:
+            return ""
+        listed = ("、" if any(CJK.search(name) for name in names) else ", ").join(names)
+        return wordings[turn % len(wordings)].replace("{items}", listed)
 
 
 @dataclass(frozen=True)
@@ -544,8 +595,8 @@ def _parse_moves(raw: Any) -> Tuple[Move, ...]:
         _known(data, path, ("id", "label", "description", "detect", "visibility"))
         detect = _mapping(data.get("detect") or {}, f"{path}.detect")
         _known(detect, f"{path}.detect", (
-            "phrases", "with", "number", "both", "model", "unless_negated", "unless_asked",
-            "order", "question",
+            "phrases", "with", "without", "yes_to", "number", "both", "model", "unless_negated", "unless_asked",
+            "unless_followed", "order", "question",
         ))
         by_order = detect.get("order", False)
         if not isinstance(by_order, bool):
@@ -570,12 +621,26 @@ def _parse_moves(raw: Any) -> Tuple[Move, ...]:
         if not isinstance(unless_negated, bool):
             raise LogicError(f"{path}.detect.unless_negated", "must be true or false")
         unless_asked = detect.get("unless_asked", False)
-        if not isinstance(unless_asked, bool):
-            raise LogicError(f"{path}.detect.unless_asked", "must be true or false")
-        if (unless_asked or unless_negated) and not phrases:
+        if not isinstance(unless_asked, bool) and unless_asked != "facts":
+            raise LogicError(f"{path}.detect.unless_asked", "must be true, false or facts")
+        unless_followed = detect.get("unless_followed", False)
+        if not isinstance(unless_followed, bool):
+            raise LogicError(f"{path}.detect.unless_followed", "must be true or false")
+        without = tuple(p.lower() for p in _strings(detect.get("without"), f"{path}.detect.without"))
+        yes_to = tuple(p.lower() for p in _strings(detect.get("yes_to"), f"{path}.detect.yes_to"))
+        for name, used in (
+            ("unless_asked", bool(unless_asked)), ("unless_negated", unless_negated),
+            ("unless_followed", unless_followed), ("without", bool(without)),
+        ):
+            if used and not phrases:
+                raise LogicError(
+                    f"{path}.detect.{name}",
+                    "has no effect without phrases: it says which phrases do not count",
+                )
+        if unless_followed and also:
             raise LogicError(
-                f"{path}.detect.{'unless_asked' if unless_asked else 'unless_negated'}",
-                "has no effect without phrases: it says which phrases do not count",
+                f"{path}.detect.unless_followed",
+                "cannot be used with `with`: one reads the whole line, the other a sentence of it",
             )
         both = detect.get("both", False)
         if not isinstance(both, bool):
@@ -584,10 +649,10 @@ def _parse_moves(raw: Any) -> Tuple[Move, ...]:
             raise LogicError(
                 f"{path}.detect.both", "needs phrases and number: it asks for one of each in the same line"
             )
-        if not phrases and number is None and not by_model and not by_order and not question:
+        if not (phrases or yes_to) and number is None and not by_model and not by_order and not question:
             raise LogicError(
                 f"{path}.detect",
-                "needs phrases, number, question, order or model: nothing would ever find this move",
+                "needs phrases, yes_to, number, question, order or model: nothing would ever find this move",
             )
         description = _text(data.get("description"), f"{path}.description", required=False)
         if by_model and not description:
@@ -609,7 +674,11 @@ def _parse_moves(raw: Any) -> Tuple[Move, ...]:
             by_model=by_model,
             public=visibility == "public",
             unless_negated=unless_negated,
-            unless_asked=unless_asked,
+            unless_asked=unless_asked is True,
+            unless_fact_asked=unless_asked == "facts",
+            unless_followed=unless_followed,
+            without=without,
+            yes_to=yes_to,
             by_order=by_order,
             question=question,
         ))
@@ -775,7 +844,7 @@ def _parse_negotiation(
         "lines", "outcomes", "meters", "range",
     ))
     quantity = _mapping(data.get("quantity") or {}, f"{path}.quantity")
-    _known(quantity, f"{path}.quantity", ("label", "unit", "scale", "percent_of"))
+    _known(quantity, f"{path}.quantity", ("label", "unit", "scale", "percent_of", "on_top_of"))
     percent_of: Optional[float] = None
     if quantity.get("percent_of") is not None:
         percent_of = _number(quantity["percent_of"], f"{path}.quantity.percent_of")
@@ -786,6 +855,17 @@ def _parse_negotiation(
                 f"{path}.quantity.percent_of",
                 "has no effect here: the quantity is itself a percentage",
             )
+    on_top_of: Optional[float] = None
+    if quantity.get("on_top_of") is not None:
+        qpath = f"{path}.quantity.on_top_of"
+        base = {fact.id: fact for fact in facts}.get(_id(quantity["on_top_of"], qpath))
+        if base is None:
+            raise LogicError(qpath, "is not the id of a fact in facts")
+        if base.unit != _unit(quantity.get("unit", "usd"), f"{path}.quantity.unit"):
+            raise LogicError(qpath, "must be a fact with a figure in the unit being negotiated")
+        if not (base.public and base.sayable):
+            raise LogicError(qpath, "must be a fact both sides know: a total is taken apart by it out loud")
+        on_top_of = float(base.value)
     wants = data.get("player_wants")
     if wants not in ("lower", "higher"):
         raise LogicError(f"{path}.player_wants", "must be lower or higher")
@@ -817,7 +897,10 @@ def _parse_negotiation(
             raise LogicError(
                 f"{path}.final.on", "is written concede_on, as on the ladder: YAML reads a bare 'on' as true"
             )
-        _known(fdata, f"{path}.final", ("value", "note", "concede_on", "conditional"))
+        _known(
+            fdata, f"{path}.final",
+            ("value", "note", "concede_on", "conditional", "terms", "without_terms"),
+        )
         value = _number(fdata.get("value"), f"{path}.final.value")
         if not better(value, previous):
             raise LogicError(
@@ -842,7 +925,19 @@ def _parse_negotiation(
             raise LogicError(
                 f"{path}.final.note", "is required with conditional: it states the terms the offer comes with"
             )
-        final = FinalOffer(value=value, note=note, on=on, conditional=conditional)
+        said_as = {
+            key: _strings(fdata.get(key), f"{path}.final.{key}") for key in ("terms", "without_terms")
+        }
+        for key, words in said_as.items():
+            if words and not conditional:
+                raise LogicError(
+                    f"{path}.final.{key}",
+                    "has no effect here: only a last offer with terms (conditional) has words for them",
+                )
+        final = FinalOffer(
+            value=value, note=note, on=on, conditional=conditional,
+            terms=said_as["terms"], without_terms=said_as["without_terms"],
+        )
         if not conditional:
             # A last offer that comes with terms may go past the limit: the
             # limit is for the deal as it stands, and the terms buy the rest.
@@ -1034,6 +1129,7 @@ def _parse_negotiation(
         check_range=check_range,
         scale=_scale(quantity.get("scale"), f"{path}.quantity.scale"),
         percent_of=percent_of,
+        on_top_of=on_top_of,
         concede_on=concede_on,
         lowball=lowball,
         final=final,
@@ -1141,7 +1237,7 @@ def _parse_order(raw: Any, moves: Tuple[Move, ...]) -> Optional[Order]:
         if move is None or not move.by_code:
             raise LogicError(".order.bill_on", "must name a move that code can find")
     lines = _mapping(data.get("lines") or {}, ".order.lines")
-    _known(lines, ".order.lines", ("bill",))
+    _known(lines, ".order.lines", ("bill", *ORDER_QUESTIONS))
     bill_lines = (
         _line_variants(lines["bill"], ".order.lines.bill") if lines.get("bill") is not None else ()
     )
@@ -1157,6 +1253,19 @@ def _parse_order(raw: Any, moves: Tuple[Move, ...]) -> Optional[Order]:
             "is required with bill_on: it is what the character says when a reply that got "
             "the bill wrong had to be thrown away",
         )
+    questions: List[Tuple[str, Tuple[str, ...]]] = []
+    for key in ORDER_QUESTIONS:
+        if lines.get(key) is None:
+            continue
+        wordings = _line_variants(lines[key], f".order.lines.{key}")
+        for j, line in enumerate(wordings):
+            if re.findall(r"\{(\w*)\}", line) != ["items"]:
+                raise LogicError(
+                    f".order.lines.{key}[{j}]",
+                    "must say {items} once and no other placeholder: it asks about what the player "
+                    "ordered, and has to name it",
+                )
+        questions.append((key, wordings))
     return Order(
         unit=unit,
         items=tuple(items),
@@ -1164,6 +1273,7 @@ def _parse_order(raw: Any, moves: Tuple[Move, ...]) -> Optional[Order]:
         asking=tuple(p.lower() for p in _strings(data.get("asking"), ".order.asking")),
         bill_on=bill_on,
         bill_lines=bill_lines,
+        questions=tuple(questions),
     )
 
 

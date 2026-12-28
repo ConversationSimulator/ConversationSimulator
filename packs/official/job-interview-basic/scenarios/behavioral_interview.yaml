@@ -112,6 +112,7 @@ difficulty:
       description: Dana is near-silent between probes, state is extremely reactive, and time is tight.
 events:
   - id: rambling_redirect
+    label: Dana wants shorter answers
     when:
       type: variable_above
       variable: rambling_count
@@ -123,6 +124,7 @@ events:
       did, and the result. Which question you are on is in the RULING.
     repeat: true
   - id: high_specificity_reward
+    label: Dana is impressed by the detail
     when:
       type: variable_above
       variable: specificity_score
@@ -136,6 +138,7 @@ events:
   # It repeats (#580): fired once, its instruction left the prompt the turn
   # after, and Dana warmed up again with nothing to explain it.
   - id: low_impression_warning
+    label: Dana is losing confidence
     when:
       type: variable_below
       variable: impression

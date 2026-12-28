@@ -57,8 +57,8 @@ In the top navigation, click **Workbench**, or navigate directly to
 **Creator Workbench**.
 
 [![Creator Workbench — a green "Pack is valid" banner above the pack list, the
-selected pack's file tree, and the YAML editor open on a scenario file with Save
-and Export .zip buttons.](assets/screenshots/05-creator-workbench.png)](assets/screenshots/05-creator-workbench.png)
+selected pack's file tree, and the YAML editor open on a scenario's rules, with
+Save and Export .zip buttons.](assets/screenshots/05-creator-workbench.png)](assets/screenshots/05-creator-workbench.png)
 
 The screen has three areas:
 
@@ -183,7 +183,7 @@ fictional: true       # Required. Must always be true. Schema fails if absent.
 age_band: adult       # Required. Only "adult" is allowed in MVP.
 voice:
   engine: kokoro      # kokoro, or none to use the player's default voice
-  voice_id: af_nicole # one of the ten approved built-in voices
+  voice_id: af_nicole # one of the thirteen approved built-in voices
 
 public_persona:
   occupation: >-
@@ -221,7 +221,7 @@ If you see `✓ Pack is valid`, the NPC file is well-formed.
 |-------|----------------|
 | `fictional: true` | Required by schema. Validation fails immediately if absent or `false`. |
 | `age_band: adult` | Only `adult` is permitted in MVP. |
-| `voice` | The character's own voice when the player has voice on. `engine: kokoro` with a `voice_id` from the ten approved built-in voices (`af_heart`, `af_bella`, `af_nicole`, `af_sky`, `am_adam`, `am_michael`, `bf_emma`, `bf_isabella`, `bm_george`, `bm_lewis`; `GET /api/tts/voices` lists them). The conversation brief selects it, and the player can still change it. `engine: none`, or no `voice_id`, leaves the choice to the player's default voice. No other voice can be used: there is no cloning or import. |
+| `voice` | The character's own voice when the player has voice on. `engine: kokoro` with a `voice_id` from the thirteen approved built-in voices: American (`af_heart`, `af_bella`, `af_nicole`, `af_sky`, `am_adam`, `am_michael`), British (`bf_emma`, `bf_isabella`, `bm_george`, `bm_lewis`), Spanish (`ef_dora`, `em_alex`) and French (`ff_siwis`). `GET /api/tts/voices` lists them. Cast a voice that is native to the scenario's language where there is one: the others speak it with an accent. The conversation brief selects it, and the player can still change it. `engine: none`, or no `voice_id`, leaves the choice to the player's default voice. No other voice can be used: there is no cloning or import. |
 | `public_persona` | Shown to the player and used in runtime prompts. Be specific — a vague occupation produces a flat, interchangeable NPC. |
 | `private_persona.hidden_agenda` | System-prompt context the player never sees. Write as observable evaluation criteria the NPC applies to each player turn. |
 | `private_persona.biases_to_simulate` | Tendencies that shift the NPC's tone without the player knowing they exist. These create the asymmetry that makes practice meaningful. |
@@ -301,6 +301,7 @@ state:
 
 events:
   - id: vague_request_nudge
+    label: Your manager wants to hear specifics
     when:
       type: variable_below
       variable: evidence_score
@@ -315,6 +316,7 @@ events:
     repeat: false
 
   - id: strong_case_acknowledgement
+    label: Your manager is taking your case seriously
     when:
       type: variable_above
       variable: evidence_score
@@ -436,6 +438,13 @@ Without one, the NPC is told what your events on that variable say instead
 engine baseline variable (`trust`, `patience`, `pressure`, `rapport`,
 `openness`, `objective_progress`) is shown only if your scenario declares it
 or one of its events or endings reads it; the NPC cannot move any other.
+
+**What the player sees.** When an event fires, a note above the transcript
+says "Something changed:" and the event's `label`. Write it as what is
+different now, in a few plain words and up to 80 characters: "Ray respects how
+well prepared you are", not "Research reward". The label is optional. Without
+one the player is shown the `id` as words, which rarely means anything to them.
+It never reaches the NPC.
 
 **When an event fires.** Events are checked at the start of each turn, on
 the state the previous turn left (and, for `flag`, the flags the previous

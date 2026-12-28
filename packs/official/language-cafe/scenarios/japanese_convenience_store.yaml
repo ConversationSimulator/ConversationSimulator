@@ -115,6 +115,7 @@ difficulty:
       description: "Kenji serves you at full native speed in polite Japanese, volunteers nothing, and moves the line along."
 events:
   - id: comprehension_low
+    label: Kenji is making it easier to follow
     when:
       type: variable_below
       variable: comprehension
@@ -126,6 +127,7 @@ events:
       should never feel embarrassed for not understanding.
     repeat: false
   - id: repair_strategy_used
+    label: Kenji is happy to say it again
     when:
       type: variable_above
       variable: repair_count
@@ -137,6 +139,7 @@ events:
       request, and continue. This is excellent communicative initiative.
     repeat: true
   - id: confidence_building
+    label: Kenji is talking more freely with you
     when:
       type: variable_above
       variable: confidence
@@ -173,8 +176,11 @@ logic:
     a thank-you at the end.
   explain:
     - "An item went on your bill only when you asked for it by name: おにぎりをください. Asking where something is, or what it costs, bought nothing."
+    - "Taking an item back took it off the bill: おにぎりはやめます, お茶はいりません, 肉まんをキャンセルしてください."
+    - "Naming something that was already on your bill bought nothing more, so repeating your order, or going over it before paying, cost nothing. One more had to be asked for as one more (おにぎりをもう一つください) or by its new number (おにぎりを三つください). Two kinds of one item were two items (鮭のおにぎりと梅のおにぎり)."
     - "The total was added up by the simulator from the shelf prices, and Kenji could not say any other price."
-    - "Kenji gave the total when you said that was everything or asked to pay: 以上です, お会計お願いします."
+    - "Kenji gave the total when you said that was everything or asked to pay (以上です, お会計お願いします), or said はい when he asked whether that was all."
+    - "The visit ended when you then thanked him, or had nothing more to say. If you ordered one more thing after the total, or asked him something, he gave you the new total, or an answer, first."
     - "The visit counted as a success only with three things done: すみません said, at least one item asked for by name, and a thank-you (ありがとうございます)."
     - "Asking Kenji to repeat or slow down never counted against you."
     - "Comprehension and Confidence are how the exchange felt. They set how simply Kenji speaks. Comprehension under 20 ended the visit early; nothing else about them decided the outcome."
@@ -226,13 +232,42 @@ logic:
         phrases:
           - お会計
           - 会計
-          - 以上です
-          - いじょうです
-          - これで
+          - 勘定
+          - 以上で
+          - いじょうで
+          - これで全部
+          - これでお願い
+          - これで以上
+          - それで全部
+          - それだけです
+          - 全部でいくら
+          - 全部でおいくら
+          - 合計いくら
+          - 合計でいくら
+          - いくらになります
+          - レジお願い
+          - 支払いお願い
+          - 支払いは
           - okaikei
           - kaikei
           - ijou desu
           - ijo desu
+          - ijou de
+          - ijo de
+          - kore de zenbu
+          - kore de onegai
+          - sore de zenbu
+          - zenbu de ikura
+          - ikura ni narimasu
+        # A yes to "以上でよろしいですか？" says so too.
+        yes_to:
+          - 会計
+          - 以上で
+          - これで全部
+          - ほかにはよろしい
+          - ほかによろしい
+          - 他にはよろしい
+          - 他によろしい
     - id: thanked
       label: Said thank you
       detect:
@@ -247,42 +282,58 @@ logic:
       - id: onigiri
         label: おにぎり
         price: 150
-        phrases: [おにぎり, お握り, onigiri]
+        # A name that ends in the item's own is another product ("アイスコーヒー"
+        # is not the hot one) unless it is listed here.
+        phrases:
+          - おにぎり
+          - お握り
+          - おむすび
+          - 鮭おにぎり
+          - 梅おにぎり
+          - ツナおにぎり
+          - ツナマヨおにぎり
+          - 昆布おにぎり
+          - 明太子おにぎり
+          - onigiri
+          - sake onigiri
+          - shake onigiri
+          - ume onigiri
+          - tsuna onigiri
         counts_as: ordered
       - id: sandwich
         label: サンドイッチ
         price: 320
-        phrases: [サンドイッチ, サンド, sandoitchi, sandoicchi, sandwich]
+        phrases: [サンドイッチ, サンドウィッチ, サンド, たまごサンド, 卵サンド, ハムサンド, sandoitchi, sandoicchi, sandwich]
         counts_as: ordered
       - id: bento
         label: お弁当
         price: 550
-        phrases: [お弁当, 弁当, べんとう, obento, bento, bentou]
+        phrases: [お弁当, 弁当, べんとう, からあげ弁当, 唐揚げ弁当, 幕の内弁当, のり弁当, obento, bento, bentou, obentou]
         counts_as: ordered
       - id: tea
         label: お茶
         price: 160
-        phrases: [お茶, 緑茶, おちゃ, ocha]
+        phrases: [お茶, 緑茶, 日本茶, おちゃ, ocha]
         counts_as: ordered
       - id: water
         label: お水
         price: 110
-        phrases: [お水, 水, みず, omizu, mizu]
+        phrases: [お水, 水, みず, ミネラルウォーター, omizu, mizu]
         counts_as: ordered
       - id: coffee
         label: ホットコーヒー
         price: 180
-        phrases: [ホットコーヒー, コーヒー, koohii, kohi, coffee]
+        phrases: [ホットコーヒー, コーヒー, hotto koohii, koohii, kohii, kohi, coffee]
         counts_as: ordered
       - id: nikuman
         label: 肉まん
         price: 180
-        phrases: [肉まん, にくまん, nikuman]
+        phrases: [肉まん, にくまん, 豚まん, nikuman]
         counts_as: ordered
       - id: karaage
         label: からあげ
         price: 250
-        phrases: [からあげ, 唐揚げ, から揚げ, karaage]
+        phrases: [からあげ, 唐揚げ, から揚げ, 唐揚, karaage, kara-age]
         counts_as: ordered
     # Words that make a sentence an order. One that is itself a question
     # (もらえますか) orders without a quantity; "どこですか" and "ありますか"
@@ -314,6 +365,23 @@ logic:
       bill:
         - "お会計は{total}でございます。"
         - "合計で{total}でございます。"
+      # What Kenji asks about something that is not on the bill yet. When the
+      # reply already asks it, the simulator adds nothing.
+      which:
+        - "{items}がございますが、どちらになさいますか。"
+        - "どちらになさいますか。{items}がございますが、いかがですか。"
+      how_many:
+        - "{items}はいくつになさいますか。"
+        - "{items}はおいくつですか。"
+      not_sold:
+        - "申し訳ございません、そちらは置いておりません。{items}はいかがですか。"
+        - "あいにく、そちらはございません。{items}はいかがですか。"
+      in_place:
+        - "{items}は、先ほどのご注文の代わりですか、それとも追加ですか。"
+        - "{items}は代わりにいたしますか、それとも両方になさいますか。"
+      which_off:
+        - "{items}のうち、どちらをお取り消ししますか。"
+        - "どちらをお取り消ししますか。{items}がございますが。"
   stages:
     - id: shopping
       label: Finding what you want
@@ -336,7 +404,9 @@ logic:
       instruction: >-
         The total has been given. Take the payment politely, and ask
         whether they need a bag.
-      follow_up: Hand over the items and thank the customer.
+      follow_up: >-
+        Answer what the customer said in a short line; if the bill changed,
+        the RULING has the new total. Then hand over the items and thank them.
       advance_on: [thanked, any_reply]
       after_replies: 2
       ends: success

@@ -32,6 +32,7 @@ from convsim_prompt import (
     turn_output_schema_for,
 )
 from convsim_prompt.layers import (
+    build_closing_layer,
     build_logic_retry_layer,
     build_logic_ruling_layer,
     build_logic_state_layer,
@@ -324,3 +325,18 @@ def test_a_missing_or_malformed_player_moves_is_no_moves_not_a_bad_turn():
     assert parse_turn_output(_raw(player_moves={"asked_question": "yes"})).player_moves == []
     assert read_player_moves(["gave_example", "gave_example", 3, ""]) == ["gave_example"]
     assert read_player_moves(None) == []
+
+
+def test_the_closing_line_is_told_what_the_rules_decided():
+    line = "Let me think about it."
+    plain = build_closing_layer(line, "failure")
+    decided = "No deal was made: the last price was $14,200, and nobody took it. Say goodbye without one."
+    told = build_closing_layer(line, "failure", decided)
+    assert decided in told and decided not in plain
+    # It takes the place of the tone that the ending alone would set, and of nothing else.
+    tone = next(part for part in plain.split("next turn for the other person. ")[1].split(" In npc_utterance")[:1])
+    assert tone and tone not in told
+    assert told.replace(decided, tone) == plain
+    # On one line, whatever it was written on, and nothing at all without a line to follow.
+    assert "No deal. Say goodbye." in build_closing_layer(line, "failure", "No deal.\n  Say goodbye.")
+    assert build_closing_layer("", "failure", decided) == ""

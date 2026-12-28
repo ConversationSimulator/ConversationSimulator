@@ -56,6 +56,7 @@ import { useMicCapture } from '../hooks/useMicCapture'
 import { useVad } from '../hooks/useVad'
 import type { UseVadReturn } from '../hooks/useVad'
 import { clearTurnSamples } from '../lib/turnEstimate'
+import { carMidView } from './fixtures/logicViews'
 
 const mockApi = vi.mocked(api)
 const mockApiClient = vi.mocked(apiClient)
@@ -211,11 +212,13 @@ function setup() {
     recordingSeconds: 0,
     error: null,
     stream,
+    lost: null,
     requestPermission: vi.fn(),
     startRecording: vi.fn(),
     stopRecording: vi.fn(),
     cancelRecording: vi.fn(),
     releaseStream: vi.fn(),
+    loseStream: vi.fn(),
   }
   vi.mocked(useMicCapture).mockImplementation((cb) => {
     captured.onAudioReady = cb
@@ -293,6 +296,9 @@ function setup() {
     await quiet(3_200)
     expect(mic.stopRecording).toHaveBeenCalledTimes(stopsBefore + 1)
     await deliverAudio()
+    // Every recording says which conversation it is part of: a price said
+    // short is written in full by that conversation's own figures.
+    expect(mockApiClient.uploadAudio.mock.lastCall?.[2]).toBe(SESSION_ID)
   }
   return { mic, vad, level, track, advance, speak, quiet, talkThrough, deliverAudio, sayALine }
 }
@@ -359,7 +365,7 @@ describe('hands-free conversation: whose turn it is', () => {
 
   it('keeps the microphone off while the opening line is spoken, and opens it when that ends', async () => {
     const { created } = spyOnAudio()
-    const { mic, vad, advance, speak } = setup()
+    const { mic, vad, advance, speak, quiet } = setup()
     mockApi.startSession.mockResolvedValue({
       ok: true,
       data: { ...startResponse, events: [...startResponse.events, ttsChunk(10, 'opening.wav')] },
@@ -375,12 +381,12 @@ describe('hands-free conversation: whose turn it is', () => {
     expect(statusPhase()).toBe('locked')
     expect(screen.getByTestId('hands-free-title')).toHaveTextContent('Dana’s turn')
     expect(screen.getByTestId('hands-free-mic')).toBeDisabled()
+    await quiet(100)
 
     // She finishes.
     act(() => created[0].el.onended?.())
-    await advance(100)
-    // A short guard, so the tail of her voice is not heard as the player's.
-    expect(mic.startRecording).not.toHaveBeenCalled()
+    // At once: whoever answers straight away is heard from the first word.
+    expect(mic.startRecording).toHaveBeenCalledOnce()
     await advance(300)
 
     expect(mic.startRecording).toHaveBeenCalledOnce()
@@ -414,7 +420,7 @@ describe('hands-free conversation: whose turn it is', () => {
 describe('hands-free conversation: a whole turn with nothing pressed', () => {
   it('sends the line, locks the microphone through thinking and speaking, then listens again', async () => {
     const { created } = spyOnAudio()
-    const { mic, advance, speak, sayALine } = setup()
+    const { mic, advance, speak, sayALine, quiet } = setup()
     const turn = deferred<ApiResult<TurnResponse>>()
     mockApi.submitTurn.mockReturnValue(turn.promise)
     renderConversation({ input_mode: 'hands-free', tts_enabled: true, scenario_id: SCENARIO_ID })
@@ -454,6 +460,7 @@ describe('hands-free conversation: a whole turn with nothing pressed', () => {
     await speak(4_000)
     expect(statusPhase()).toBe('locked')
     expect(mic.startRecording).toHaveBeenCalledOnce()
+    await quiet(100)
 
     // She finishes, and it is the player's turn again without a tap.
     act(() => created[0].el.onended?.())
@@ -583,7 +590,7 @@ describe('hands-free conversation: what the screen says of whose turn it is', ()
 describe('hands-free conversation: a reply that is spoken while the turn is still being saved', () => {
   it('stays locked until the last sentence has been spoken, then holds the next line until it can be sent', async () => {
     const { created } = spyOnAudio()
-    const { mic, advance, speak, sayALine } = setup()
+    const { mic, advance, speak, sayALine, quiet } = setup()
     const first = deferred<ApiResult<TurnResponse>>()
     const second = deferred<ApiResult<TurnResponse>>()
     mockApi.submitTurn.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
@@ -622,6 +629,7 @@ describe('hands-free conversation: a reply that is spoken while the turn is stil
     // And the screen says so: speaking, not still thinking.
     expect(screen.getByTestId('npc-status')).toHaveTextContent('Speaking…')
     expect(screen.getByTestId('conversation-subhead')).toHaveTextContent('Speaking')
+    await quiet(100)
 
     // She finishes. It is the player's turn, though the turn is not saved yet.
     act(() => created[0].el.onended?.())
@@ -1151,5 +1159,251 @@ describe('hands-free conversation: a turn that fails while the next line is wait
     await quiet(400)
     expect(statusPhase()).toBe('listening')
     expect(mic.startRecording).toHaveBeenCalledTimes(recordingsBefore + 1)
+  })
+})
+
+// A screen reader speaks through the speakers the microphone listens to, so
+// what it says while the microphone is open is recorded, and three seconds
+// later it is sent as the player's line.
+describe('hands-free conversation: what a screen reader is given to say', () => {
+  const LIVE = '[role="status"],[role="alert"],[role="log"],[aria-live]'
+  const OPEN = new Set(['listening', 'hearing', 'pausing'])
+
+  /**
+   * Everything announced from now on, and whether the microphone was open
+   * then: text that is new or changed, in the nearest region that says whether
+   * its changes are to be read out.
+   */
+  function screenReader() {
+    const said: { open: boolean; where: string; text: string }[] = []
+    const read = (node: Node) => {
+      const element = node instanceof Element ? node : node.parentElement
+      if (!element?.isConnected) return
+      const region = element.closest(LIVE)
+      if (!region || region.getAttribute('aria-live') === 'off') return
+      const copy = node.cloneNode(true)
+      if (copy instanceof Element) copy.querySelectorAll('[aria-live="off"]').forEach((quiet) => quiet.remove())
+      const words = (copy.textContent ?? '').trim()
+      if (words === '') return
+      said.push({
+        open: OPEN.has(screen.queryByTestId('hands-free-status')?.getAttribute('data-phase') ?? ''),
+        where:
+          region.getAttribute('data-testid') ?? region.getAttribute('aria-label') ?? region.getAttribute('role') ?? '',
+        text: words,
+      })
+    }
+    const observer = new MutationObserver((records) => {
+      const changed = new Set<Node>()
+      for (const record of records) {
+        if (record.type === 'characterData') changed.add(record.target)
+        for (const node of Array.from(record.addedNodes)) {
+          changed.add(node)
+          // A region that arrives with its words already in it.
+          if (node instanceof Element && !node.closest(LIVE)) node.querySelectorAll(LIVE).forEach((r) => changed.add(r))
+        }
+      }
+      changed.forEach(read)
+    })
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true })
+    return {
+      said,
+      whileOpen: () => said.filter((s) => s.open),
+      forget: () => {
+        observer.takeRecords()
+        said.length = 0
+      },
+    }
+  }
+
+  /** A reply that changes everything a reply can change on the screen. */
+  function eventful(content: string): TurnResponse {
+    const reply = turnResponse(content)
+    const npc = reply.events[0]
+    return {
+      ...reply,
+      events: [
+        {
+          ...npc,
+          payload: {
+            ...npc.payload,
+            emotion: 'amused',
+            event_flags: ['price_named'],
+            state_delta: { trust: 5 },
+            visible_state: { trust: 55, patience: 75 },
+          },
+        } as (typeof reply.events)[number],
+      ],
+    }
+  }
+
+  it('is nothing at all while the microphone is open, when the character has a voice', async () => {
+    const { created } = spyOnAudio()
+    const { advance, quiet, sayALine } = setup()
+    mockApi.startSession.mockResolvedValue({
+      ok: true,
+      data: { ...startResponse, events: [...startResponse.events, ttsChunk(2, 'opening.wav')] },
+    })
+    const reader = screenReader()
+    const turn = deferred<ApiResult<TurnResponse>>()
+    mockApi.submitTurn.mockReturnValue(turn.promise)
+    renderConversation({ input_mode: 'hands-free', tts_enabled: true, scenario_id: SCENARIO_ID })
+    await advance(600)
+    expect(statusPhase()).toBe('locked')
+    act(() => created[0].el.onended?.())
+    await quiet(1_000)
+    expect(statusPhase()).toBe('listening')
+
+    await sayALine('I can do fourteen thousand.')
+    expect(statusPhase()).toBe('locked')
+    const reply = eventful('Fourteen is low.')
+    await act(async () => {
+      turn.resolve({ ok: true, data: { ...reply, events: [...reply.events, ttsChunk(20, 'reply.wav')] } })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await quiet(1_000)
+    act(() => created[1].el.onended?.())
+    await quiet(1_500)
+    expect(statusPhase()).toBe('listening')
+
+    expect(reader.whileOpen()).toEqual([])
+    // Whose turn it is was said while it was off, ahead of time.
+    expect(reader.said.map((s) => s.text)).toContain(
+      'Dana’s turn. Your microphone is off, and opens by itself when they finish.',
+    )
+  })
+
+  it('is the character’s line, once, when they have no voice, and nothing that follows it', async () => {
+    const { advance, quiet, sayALine } = setup()
+    const reader = screenReader()
+    renderConversation({ input_mode: 'hands-free', tts_enabled: false, scenario_id: SCENARIO_ID })
+    await advance(600)
+    // With nothing to hear it in, the opening line has to be read out.
+    const lines = () => reader.said.filter((s) => s.where === 'Conversation transcript').map((s) => s.text)
+    const notLines = () => reader.whileOpen().filter((s) => s.where !== 'Conversation transcript')
+    expect(lines()).toEqual([expect.stringContaining('Welcome in. What brings you by today?')])
+    expect(notLines()).toEqual([])
+
+    const turn = deferred<ApiResult<TurnResponse>>()
+    mockApi.submitTurn.mockReturnValue(turn.promise)
+    await sayALine('I can do fourteen thousand.')
+    const line = 'Seventeen five is where I am.'
+    act(() => {
+      wsCallback?.(socketEvent('npc.token', { text: line }, 1))
+      wsCallback?.(socketEvent('npc.final', { content: line, event_flags: [] }, 2))
+    })
+    await quiet(400)
+    expect(statusPhase()).toBe('listening')
+    expect(lines().pop()).toContain(line)
+    expect(notLines()).toEqual([])
+
+    // The turn is saved a moment later: a mood, a flag, meters, a new status.
+    // All of it is on the screen, and none of it is read out.
+    reader.forget()
+    await act(async () => {
+      turn.resolve({ ok: true, data: eventful(line) })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await quiet(1_500)
+    expect(screen.getByRole('log')).toHaveTextContent(/amused/)
+    expect(statusPhase()).toBe('listening')
+    expect(reader.said).toEqual([])
+  })
+
+  it('is nothing about a recording that came to nothing: that is on the screen', async () => {
+    const { advance, speak, quiet, deliverAudio } = setup()
+    renderConversation({ input_mode: 'hands-free', tts_enabled: false, scenario_id: SCENARIO_ID })
+    await advance(600)
+    const reader = screenReader()
+
+    mockApiClient.uploadAudio.mockResolvedValueOnce({ ok: true, data: { transcript: '[BLANK_AUDIO]', status: 'ok' } })
+    await speak(800)
+    await quiet(3_200)
+    await deliverAudio()
+    await advance(400)
+    expect(screen.getByTestId('hands-free-notice')).toHaveTextContent('Didn’t catch that. Say it again.')
+
+    mockApiClient.uploadAudio.mockResolvedValueOnce({ ok: true, data: { transcript: null, status: 'error' } })
+    await speak(800)
+    await quiet(3_200)
+    await deliverAudio()
+    await advance(400)
+    expect(screen.getByText(/could not be transcribed/i)).toBeInTheDocument()
+    expect(statusPhase()).toBe('listening')
+
+    expect(reader.whileOpen()).toEqual([])
+  })
+
+  it('is everything, as before, in push-to-talk, where nothing listens by itself', async () => {
+    const { advance } = setup()
+    mockApi.submitTurn.mockResolvedValue({ ok: true, data: eventful('Fourteen is low.') })
+    renderConversation({ input_mode: 'push-to-talk', tts_enabled: false, scenario_id: SCENARIO_ID })
+    await advance(600)
+    const reader = screenReader()
+    const input = screen.getByRole('textbox', { name: /your response/i })
+    fireEvent.change(input, { target: { value: 'I can do fourteen thousand.' } })
+    fireEvent.submit(input.closest('form')!)
+    await advance(1_000)
+
+    const where = new Set(reader.said.map((s) => s.where))
+    expect(where).toContain('Conversation transcript')
+    expect(where).toContain('npc-turn-progress-status')
+    expect(reader.said.map((s) => s.text)).toContain('Your turn.')
+    expect(screen.getByRole('log')).toHaveAttribute('aria-live', 'polite')
+  })
+})
+
+describe('the keyboard on "Show the rules"', () => {
+  async function withRules(inputMode: 'hands-free' | 'push-to-talk') {
+    const tools = setup()
+    const [opening] = startResponse.events
+    mockApi.startSession.mockResolvedValue({
+      ok: true,
+      data: {
+        ...startResponse,
+        events: [{ ...opening, payload: { ...opening.payload, logic: carMidView } }],
+      } as SessionStartResponse,
+    })
+    renderConversation({ input_mode: inputMode, tts_enabled: false, scenario_id: SCENARIO_ID })
+    await tools.advance(600)
+    const summary = screen.getByText('Show the rules')
+    return { ...tools, summary }
+  }
+
+  it('opens the rules with Space, and leaves listening as it was', async () => {
+    const { advance, summary } = await withRules('hands-free')
+    summary.focus()
+    // True: nothing stopped the browser from acting on it.
+    expect(fireEvent.keyDown(summary, { key: ' ', code: 'Space' })).toBe(true)
+    await advance(200)
+    expect(statusPhase()).toBe('listening')
+  })
+
+  it('opens the rules with Enter, and does not send what is being said', async () => {
+    const { advance, speak, mic, summary } = await withRules('hands-free')
+    await speak(800)
+    expect(statusPhase()).toBe('hearing')
+    summary.focus()
+    expect(fireEvent.keyDown(summary, { key: 'Enter', code: 'Enter' })).toBe(true)
+    await advance(100)
+    expect(statusPhase()).toBe('hearing')
+    expect(mic.stopRecording).not.toHaveBeenCalled()
+  })
+
+  it('does not start a push-to-talk recording', async () => {
+    const { mic, summary } = await withRules('push-to-talk')
+    summary.focus()
+    expect(fireEvent.keyDown(summary, { key: ' ', code: 'Space' })).toBe(true)
+    expect(mic.startRecording).not.toHaveBeenCalled()
+  })
+
+  it('goes back to the conversation after they were opened with the mouse', async () => {
+    const { advance, speak, mic, summary } = await withRules('hands-free')
+    summary.focus()
+    fireEvent.click(summary, { detail: 1 })
+    expect(document.activeElement).toBe(document.body)
+    await speak(800)
+    fireEvent.keyDown(document.body, { key: 'Enter', code: 'Enter' })
+    await advance(100)
+    expect(mic.stopRecording).toHaveBeenCalledOnce()
   })
 })

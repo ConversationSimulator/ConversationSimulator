@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { MicPermission } from '../hooks/useMicCapture'
 import { MAX_RECORDING_SECONDS } from '../hooks/useMicCapture'
+import { useTranslation } from '../i18n'
 
 interface MicButtonProps {
   permission: MicPermission
@@ -48,6 +49,7 @@ export default function MicButton({
   onRecordStart,
   onRecordStop,
 }: MicButtonProps) {
+  const { t } = useTranslation()
   if (permission === 'unsupported' || permission === 'denied') return null
 
   if (permission === 'idle') {
@@ -57,7 +59,7 @@ export default function MicButton({
         onClick={onRequestPermission}
         aria-label={
           isHandsFree
-            ? 'Enable microphone access to talk hands-free'
+            ? t('handsFree.controls.enableLabel')
             : 'Enable microphone access for push-to-talk'
         }
         style={idleStyle}

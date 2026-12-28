@@ -908,7 +908,7 @@ _CLOSING_TONE = {
 }
 
 
-def build_closing_layer(npc_line: str, ending_type: str) -> str:
+def build_closing_layer(npc_line: str, ending_type: str, decided: str = "") -> str:
     """The instruction for the one closing line of a conversation (issue #586).
 
     A scenario's ending is decided after the NPC's reply, on the state that
@@ -916,12 +916,14 @@ def build_closing_layer(npc_line: str, ending_type: str) -> str:
     session could end on a question the player cannot answer. When it does,
     the engine asks once more for a short closing line. The NPC's own line is
     quoted as data, framed like PREVIOUS_NPC_LINE, and the instruction is the
-    app's and sits outside the frame. Returns "" when there is no line.
+    app's and sits outside the frame. ``decided``: what the scenario's rules
+    decided, and how to close on it, in place of what the ending alone says.
+    Returns "" when there is no line.
     """
     line = _one_line(npc_line)
     if not line:
         return ""
-    tone = _CLOSING_TONE.get(ending_type, "Close it politely and in character.")
+    tone = _one_line(decided) or _CLOSING_TONE.get(ending_type, "Close it politely and in character.")
     return "\n".join([
         _tag("CLOSING"),
         PREVIOUS_NPC_LINE_BEGIN,

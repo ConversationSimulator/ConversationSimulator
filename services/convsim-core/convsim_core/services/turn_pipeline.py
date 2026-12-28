@@ -31,12 +31,13 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import functools
 import json
 import logging
 import re
 import sqlite3
 import time
-from dataclasses import dataclass, replace as dataclass_replace
+from dataclasses import dataclass, field, replace as dataclass_replace
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Sequence, Set
 
@@ -69,9 +70,14 @@ from convsim_prompt.output_validator import (
 from convsim_prompt.repetition import (
     GUARD_WINDOW,
     RepetitionReport,
+    asked_again,
     asks_for_repeat,
     check_repetition,
+    length_scale,
     less_repetitive,
+    said_again,
+    without_said_again,
+    words,
 )
 from convsim_prompt.turn_output import _extract_json, count_rejections
 from convsim_prompt.types import PromptBundle
@@ -101,9 +107,12 @@ from convsim_core.scenario_logic import (
     TurnLogic,
     begin_turn,
     check_reply,
+    closing_note,
     closing_words,
     finish_turn,
     format_amount,
+    goes_on_with,
+    keep_closing,
     keep_obedient,
     load_state,
     position_lines,
@@ -161,7 +170,13 @@ def _apply_reply_speed(scenario_data: ScenarioData, speed: str) -> ScenarioData:
     )
 
 
-MAX_TURN_CONTENT_CHARS = 2000
+#: The longest line a player may send. A spoken turn runs up to two minutes
+#: (apps/web/src/lib/handsFreeLoop.ts), which for a fast talker is about 2,500
+#: characters, and a player who was let talk that long must not then be told
+#: that it was too much. The prompt has room for it: a few lines of this
+#: length halve the transcript window, and what is left is well inside the
+#: engine's context with the longest reply on top.
+MAX_TURN_CONTENT_CHARS = 3000
 
 #: Flow states a session has finished in — the same set as ENDED_FLOW_STATES in
 #: routers/sessions.py, which tests/test_turn_pipeline.py holds this to. A turn
@@ -441,6 +456,9 @@ class TurnPipelineResult:
     # it (``scenario_logic.public_view``): the two figures on the table, the
     # objectives met, the outcome once decided. None without logic.
     logic_view: Optional[Dict[str, Any]] = None
+    # What the player is told each fired event changed, by the event's id. An
+    # event whose author gave it no ``label`` is not in it.
+    scenario_event_labels: Dict[str, str] = field(default_factory=dict)
 
 
 def _normalize_text(text: str) -> str:
@@ -455,12 +473,15 @@ def _persist_input_safety_stop(
     source_mode: str,
     save_transcript: bool,
     barged_in: bool = False,
+    logic: Optional[ScenarioLogic] = None,
 ) -> "TurnPipelineResult":
     """Short-circuit persist for a STOP / STOP_WITH_RESOURCE from the input router.
 
     Writes the player turn, a synthetic NPC stop/crisis response, and a
     sanitised safety event (category + action only, no raw player text) to the
-    DB, then marks the session as Ended.  The LLM is never called.
+    DB, then marks the session as Ended.  The LLM is never called. The rules
+    stay where they stood: a session stopped on its first turn keeps their
+    opening state, so its report still says so.
     """
     session_id: str = session_row["session_id"]
     turn_number: int = int(session_row["turn_count"]) + 1
@@ -488,10 +509,14 @@ def _persist_input_safety_stop(
     # Snapshot the simulation state at this turn boundary (state unchanged by safety stop).
     current_state_vars: Dict[str, int] = json.loads(session_row["state_vars_json"] or "{}")
     current_fired_events: List[str] = json.loads(session_row["fired_events_json"] or "[]")
+    current_logic_state = _stored_logic_state(session_row)
+    if current_logic_state is None:
+        opening_state = session_logic_state(logic, session_row)
+        current_logic_state = opening_state.to_dict() if opening_state is not None else None
     safety_stop_snapshot_json = json.dumps({
         "state_vars": current_state_vars,
         "fired_events": current_fired_events,
-        "logic_state": _stored_logic_state(session_row),
+        "logic_state": current_logic_state,
     })
 
     with conn:
@@ -556,6 +581,8 @@ def _persist_input_safety_stop(
             turn_number=turn_number,
             flow_state=new_flow_state,
             ending_type=ending_type,
+            extra_sets="logic_state_json = ?, ",
+            extra_params=(json.dumps(current_logic_state) if current_logic_state is not None else None,),
         )
 
     return TurnPipelineResult(
@@ -613,6 +640,11 @@ def _fired_event_instructions(
             seen.add(event.id)
             instructions.append(event.npc_instruction)
     return instructions
+
+
+def _fired_event_labels(events: List[ScenarioEvent], triggered_ids: List[str]) -> Dict[str, str]:
+    """What the player is told has changed, for each triggered event whose author wrote it."""
+    return {event.id: event.label for event in events if event.label and event.id in triggered_ids}
 
 
 def _load_recent_turns(session_id: str, conn: sqlite3.Connection, limit: int = 12) -> List[TranscriptEntry]:
@@ -784,8 +816,8 @@ def _repair_is_coming(
 #     before it is released, with the output check. A sentence that breaks the
 #     ruling is never shown. If earlier sentences were, they stand (released
 #     text is committed text, #538): the engine adds its own line where the
-#     reply still owes a figure, and generation runs on unseen so the turn's
-#     bookkeeping still arrives.
+#     reply still owes a figure or a question, and generation runs on unseen
+#     so the turn's bookkeeping still arrives.
 #   - A reply nobody has seen yet is checked whole. The sentences that obey
 #     are kept and the engine's line finishes them. When none obeys, the model
 #     is asked once more, told what was wrong; failing that, the engine's line
@@ -814,9 +846,28 @@ def _stored_logic_state(session_row: Any) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
+def begun_without_logic(session_row: Any) -> bool:
+    """Whether a session has turns behind it that no logic state was kept for.
+
+    One begun before its scenario had rules, or before the app kept them.
+    Nothing says what was offered and given in it, so it goes on as it began,
+    without them. Read as the scenario's opening state, it would put a price
+    the character has long come down from back on the table.
+    """
+    try:
+        turns = int(session_row["turn_count"] or 0)
+    except (IndexError, KeyError):
+        return False
+    return turns > 0 and _stored_logic_state(session_row) is None
+
+
 def session_logic_state(logic: Optional[ScenarioLogic], session_row: Any) -> Optional[LogicState]:
-    """Where a session's logic stands: its stored state, or the scenario's opening one."""
-    if logic is None:
+    """Where a session's logic stands: its stored state, or before its first turn the opening one.
+
+    None without logic, and for a session that was begun without it
+    (``begun_without_logic``).
+    """
+    if logic is None or begun_without_logic(session_row):
         return None
     return load_state(logic, _stored_logic_state(session_row))
 
@@ -848,30 +899,50 @@ def _with_tail(line: str, tail: str) -> str:
 
 # What a reply that was ended before a repeated sentence is noted as.
 _ENDED_BEFORE_REPEAT = "the reply was complete before a sentence that repeats an earlier line"
+# And, in a conversation played in stages, one that was about to ask the last
+# line's question again, or to say again what the character has just said.
+_ENDED_BEFORE_SAME_QUESTION = "the next sentence is the question the character's last line ended on"
+_ENDED_BEFORE_SAID_AGAIN = "the next sentence is one the character has just said"
+_GOES_ON_INSTEAD = (_ENDED_BEFORE_SAME_QUESTION, _ENDED_BEFORE_SAID_AGAIN)
 
 
 def _ends_before_repeat(
     logic: ScenarioLogic, ruling: Ruling, text: str, previous_lines: Sequence[str]
 ) -> Optional[str]:
-    """Why a negotiation's reply should end before the last sentence of ``text``; None if not.
+    """Why a reply should end before the last sentence of ``text``, which repeats; None if not.
 
-    The last sentence repeats one of the character's last lines, and what
-    comes before it has already said what the ruling owes the player: the
-    figure the character stands on. Elsewhere a repeat late in a line is let
-    through, because cutting it can leave an answer without its question
-    (issue #580). Here the engine can tell that it does not. Never the first
-    sentence, which is the repetition guard's to retry, and never a
-    conversation played in stages, where only the model knows what the reply
-    is for.
+    In a negotiation: what comes before it has already said what the ruling
+    owes the player, the figure the character stands on. The words it repeats
+    may begin in the sentence before ("My best number is $14,600. That's what
+    I'll go for.", a turn after "$14,600 — that's what I'll go for"). In a conversation
+    played in stages only the model knows what a reply is for, and cutting it
+    can leave an answer without its question (issue #580). So there it ends
+    only before a sentence that says nothing new, the question the last line
+    ended on (which the player has just answered) or a sentence of it said
+    over, and only where the turn has something else to go on with: the
+    stage's own question, or the scenario's last line (``goes_on_with``).
+    Never the first sentence, which is the repetition guard's to retry.
     """
-    if ruling.kind == NO_NEGOTIATION or not previous_lines:
+    if not previous_lines:
         return None
     try:
         starts = [end for end in sentence_boundaries(text) if end < len(text)]
         if not starts:
             return None
         kept, last = text[: starts[-1]], text[starts[-1]:]
+        if ruling.kind == NO_NEGOTIATION:
+            instead = goes_on_with(ruling)
+            if (
+                instead is None or check_repetition(instead, previous_lines).flagged
+                or asked_again(instead, previous_lines[0])
+            ):
+                return None
+            if asked_again(last, previous_lines[0]):
+                return _ENDED_BEFORE_SAME_QUESTION
+            return _ENDED_BEFORE_SAID_AGAIN if said_again(last, previous_lines) else None
         report = check_repetition(last, previous_lines, similarity=False)
+        if not report.flagged and not check_repetition(kept, previous_lines, similarity=False).flagged:
+            report = check_repetition(text, previous_lines, similarity=False)
         if not report.flagged or closing_words(logic, ruling, kept, cut=True):
             return None
         return f"{_ENDED_BEFORE_REPEAT} ({report.describe()})"
@@ -889,9 +960,9 @@ def _logic_gate_checker(
 ) -> Callable[[str], OutputValidationResult]:
     """The sentence gate's check for a turn with a ruling: the output check, then the ruling.
 
-    With ``previous_lines`` (the NPC's last lines, newest first), a
-    negotiation's reply also ends before a sentence that repeats them, once
-    it has said what it owes (``_ends_before_repeat``).
+    With ``previous_lines`` (the NPC's last lines, newest first), a reply
+    also ends before a sentence that repeats them where it can do without
+    that sentence (``_ends_before_repeat``).
     """
 
     def check(text: str) -> OutputValidationResult:
@@ -915,6 +986,12 @@ def _logic_gate_checker(
 def _blocked_by_logic(result: Optional[OutputValidationResult]) -> bool:
     violation = result.first_violation if result is not None else None
     return violation is not None and violation.category == LOGIC_CATEGORY
+
+
+def _heard_it_before(result: Optional[OutputValidationResult]) -> bool:
+    """Whether the gate ended a staged reply before a sentence the character had just said."""
+    violation = result.first_violation if result is not None else None
+    return violation is not None and violation.reason in _GOES_ON_INSTEAD
 
 
 def _logic_event(event_type: str, reason: str, *, rejected: bool = False) -> TurnEvent:
@@ -1328,9 +1405,12 @@ async def _closing_line(
     timing: TurnTimingBuilder,
     timeout_s: float,
     public_brief: Sequence[str] = (),
+    *,
+    decided: str = "",
+    allowed: Optional[Callable[[str], tuple[str, str]]] = None,
 ) -> tuple[Optional[str], str, Optional[str]]:
     """One short line that closes the conversation; or None, why not, and the
-    output check's category when it was the check that turned the line down.
+    category of the check that turned the line down, when one did.
 
     A scenario's ending is decided after the NPC's reply, on the state that
     reply produced, so the NPC never knew its line was the last one and the
@@ -1339,9 +1419,11 @@ async def _closing_line(
     the prompt cache serves it, for a closing line with no question. The call
     is recorded as a ``closing_line`` extra call. The line is kept only if it
     parses and passes the output check as written, and any question in it is
-    dropped. Never raises.
+    dropped. ``decided`` is what the scenario's rules decided, for the
+    prompt; ``allowed`` gives what of the line they let stand, and why not
+    the rest. Never raises.
     """
-    closing_prompt = compose_closing_prompt(prompt, npc_line, ending_type)
+    closing_prompt = compose_closing_prompt(prompt, npc_line, ending_type, decided=decided)
     closing_request = request.model_copy(update={
         "messages": [
             ChatMessage(role="system", content=closing_prompt.system_prompt),
@@ -1381,6 +1463,14 @@ async def _closing_line(
     line = _without_questions(output.npc_utterance)
     if not line:
         return None, "the closing line was only a question", None
+    if allowed is not None:
+        try:
+            line, why = allowed(line)
+        except Exception:  # noqa: BLE001 — unchecked, it could say a deal nobody made
+            logger.exception("Scenario logic could not check a closing line; ending on the reply as it was")
+            return None, "the closing line could not be checked against the scenario's rules", None
+        if not line:
+            return None, f"the closing line broke the scenario's rules: {why}", LOGIC_CATEGORY
     if len(line) > _MAX_CLOSING_CHARS:
         return None, "the closing line was too long", None
     if " ".join(line.lower().split()) in " ".join(npc_line.lower().split()):
@@ -1483,7 +1573,7 @@ def _trim_repeat(
     previous_lines: Sequence[str],
     events: List[TurnEvent],
 ) -> None:
-    """End a negotiation's unseen reply before a sentence that repeats, once it has said what it owes.
+    """End an unseen reply before a sentence that repeats, where it can do without that sentence.
 
     What the sentence gate does to a streamed line (``_ends_before_repeat``),
     done to a line nobody has seen, and before the repetition guard reads
@@ -1500,12 +1590,76 @@ def _trim_repeat(
         for end in ends:
             why = _ends_before_repeat(logic, ruling, line[:end], previous_lines)
             if why is not None:
-                kept = [e for e in ends if e < end][-1]
-                turn_output.npc_utterance = line[:kept].rstrip()
+                kept = line[:[e for e in ends if e < end][-1]].rstrip()
+                instead = goes_on_with(ruling) if why in _GOES_ON_INSTEAD else ""
+                turn_output.npc_utterance = kept + _with_tail(kept, instead or "")
                 events.append(_repetition_event("repetition_trimmed", why))
                 return
     except Exception:  # noqa: BLE001 — the guard must never cost the player a turn
         logger.exception("Trimming a repeated sentence failed; keeping the reply as it was")
+
+
+#: How many words of a staged reply have to be left for it to be a reply.
+_WHOLE_REPLY_WORDS = 10
+
+
+def _leave_off_repeat(
+    turn_output: TurnOutput,
+    logic: Optional[ScenarioLogic],
+    ruling: Optional[Ruling],
+    previous_lines: Sequence[str],
+    events: List[TurnEvent],
+) -> None:
+    """Say an unseen reply without what the character has just said, where the rest is a whole reply.
+
+    "Actually, I meant Thursday after class — I'll be there with my notebook
+    ready for bird stories. It's my turn to order. See you then." needs no
+    second model call to stop repeating the line before it, only its first
+    sentence cut at the dash (``without_said_again``). A negotiation's reply
+    is whole when it still says what the ruling owes; any other when enough
+    is left of it, or on the turn that ends the conversation. Where it is not,
+    or would still repeat, the reply is left to the repetition guard as it
+    is. Never raises: on any error the reply stands.
+    """
+    try:
+        if not previous_lines or not _is_model_line(turn_output):
+            return
+        line = turn_output.npc_utterance
+        report = check_repetition(line, previous_lines)
+        if not report.flagged:
+            report = first_sentence_repeats(line, previous_lines)
+        if not report.flagged:
+            return
+        ends = sentence_boundaries(line)
+        if not ends or ends[-1] != len(line):
+            ends.append(len(line))
+        kept, start = "", 0
+        for end in ends:
+            sentence, start = line[start:end], end
+            less = without_said_again(sentence, previous_lines)
+            if less is None:
+                kept += sentence
+            elif less:
+                kept += sentence[: len(sentence) - len(sentence.lstrip())] + less
+        kept = kept.strip()
+        if not kept or kept == line.strip():
+            return
+        if logic is not None and ruling is not None and ruling.kind != NO_NEGOTIATION:
+            whole = not closing_words(logic, ruling, kept)
+        else:
+            said = words(kept)
+            whole = len(said) >= _WHOLE_REPLY_WORDS * length_scale(said) or (ruling is not None and ruling.closes)
+        if (
+            not whole or check_repetition(kept, previous_lines).flagged
+            or first_sentence_repeats(kept, previous_lines).flagged
+        ):
+            return
+        turn_output.npc_utterance = kept
+        events.append(_repetition_event(
+            "repetition_trimmed", f"what the character had just said is left off ({report.describe()})",
+        ))
+    except Exception:  # noqa: BLE001 — the guard must never cost the player a turn
+        logger.exception("Leaving off a repeat failed; keeping the reply as it was")
 
 
 def _own_line_for_repeat(
@@ -1569,6 +1723,9 @@ class _TurnInputs:
     # has spoken (the read-ahead).
     logic_state: Optional[LogicState] = None
     ruling: Optional[Ruling] = None
+    # The state as the session row holds it, untouched: what is written
+    # back when the engine could not even load it.
+    stored_logic_state: Optional[Dict[str, Any]] = None
 
 
 def _gather_turn_inputs(
@@ -1621,20 +1778,27 @@ def _gather_turn_inputs(
     event_instructions = _fired_event_instructions(events, triggered_events)
 
     # 3c. Scenario logic: where the rules stand, and the ruling on this line.
-    #     A failure here plays the turn without its logic and leaves the
-    #     stored state as it was; it never costs the player the turn.
+    #     A failure here plays the turn without its ruling and leaves the
+    #     stored state as it was: it never costs the player the turn, and
+    #     never the ledger of the turns before it.
     logic_state: Optional[LogicState] = None
     ruling: Optional[Ruling] = None
     logic_state_lines: List[str] = []
+    stored_logic_state = _stored_logic_state(session_row) if logic is not None else None
     if logic is not None:
         try:
             logic_state = session_logic_state(logic, session_row)
             logic_state_lines = position_lines(logic, logic_state)
-            if player_text:
-                ruling = begin_turn(logic, logic_state, player_text, turn_number)
         except Exception:  # noqa: BLE001
-            logger.exception("Scenario logic failed before turn %d of session %s", turn_number, session_id)
-            logic_state, ruling, logic_state_lines = None, None, []
+            logger.exception("Scenario logic could not be loaded for turn %d of session %s", turn_number, session_id)
+            logic_state, logic_state_lines = None, []
+        if logic_state is not None and player_text:
+            try:
+                ruling = begin_turn(logic, logic_state, player_text, turn_number)
+            except Exception:  # noqa: BLE001
+                # The state loaded is kept: it is what the turn writes back.
+                logger.exception("Scenario logic failed before turn %d of session %s", turn_number, session_id)
+                ruling = None
 
     # 4. Get recent transcript.
     recent_transcript = _load_recent_turns(session_id, conn)
@@ -1686,6 +1850,7 @@ def _gather_turn_inputs(
         composer_input=composer_input,
         logic_state=logic_state,
         ruling=ruling,
+        stored_logic_state=stored_logic_state,
     )
 
 
@@ -1710,6 +1875,8 @@ async def prewarm_next_turn(
     first turn read the whole prompt cold: 32 s on a laptop processor for the
     demo's Used Car Deal. Returns whether the engine read it. Never raises.
     """
+    if begun_without_logic(session_row):
+        logic = None
     try:
         inputs = _gather_turn_inputs(
             session_row,
@@ -1793,6 +1960,8 @@ async def process_turn(
     """
     if timing is None:
         timing = TurnTimingBuilder(clock=TurnClock(), runtime_id=runtime.id)
+    if begun_without_logic(session_row):
+        logic = None
     # Capture the moment the player's turn arrived, before any LLM work. The
     # player turn is persisted with this timestamp while the NPC turn is stamped
     # after inference completes, so their gap reflects real response latency
@@ -1828,6 +1997,7 @@ async def process_turn(
             source_mode=source_mode,
             save_transcript=save_transcript,
             barged_in=barged_in,
+            logic=logic,
         )
     # REDIRECT: safety policy is already injected into the LLM prompt; continue.
     # OK: proceed normally.
@@ -1932,6 +2102,13 @@ async def process_turn(
         "final_sent": False, "tail": "",
     }
 
+    def _own_words_after(released: str, cut: bool) -> str:
+        """The scenario's own words that finish the released ones, or ""."""
+        assert logic is not None and ruling is not None
+        if _heard_it_before(gate.blocked):
+            return _with_tail(released, goes_on_with(ruling) or "")
+        return _with_tail(released, _logic_tail(logic, ruling, released, cut=cut))
+
     async def _finish_streamed_line(cut: bool) -> None:
         """Send the complete streamed line, with the ruling's line where it is owed."""
         assert streamer is not None
@@ -1940,7 +2117,7 @@ async def process_turn(
         stream_state["final_sent"] = True
         released = gate.released_text
         if logic is not None and ruling is not None:
-            tail = _with_tail(released, _logic_tail(logic, ruling, released, cut=cut))
+            tail = _own_words_after(released, cut)
             if tail:
                 stream_state["tail"] = tail
                 await streamer.token(tail)
@@ -2034,20 +2211,20 @@ async def process_turn(
         )
         salvaged = salvage.salvaged
         if logic is not None and ruling is not None:
-            # The ruling's line where the released words still owe a figure:
+            # The ruling's line where the released words still owe a figure or a question:
             # already on the socket when the line was finished there, added
             # now when the stream stopped before it could be.
             if stream_state["final_sent"]:
                 logic_tail = stream_state["tail"]
             else:
-                logic_tail = _with_tail(released_line, _logic_tail(
-                    logic, ruling, released_line, cut=logic_blocked or not (extractor and extractor.done),
-                ))
+                logic_tail = _own_words_after(
+                    released_line, logic_blocked or not (extractor and extractor.done),
+                )
             if logic_blocked and gate.blocked is not None and gate.blocked.first_violation is not None:
                 why_cut = gate.blocked.first_violation.reason or ""
-                if why_cut.startswith(_ENDED_BEFORE_REPEAT):
-                    # Nothing broke the ruling: the reply had said what it
-                    # owed, and the next sentence was one the player had heard.
+                if why_cut.startswith((_ENDED_BEFORE_REPEAT, *_GOES_ON_INSTEAD)):
+                    # Nothing broke the ruling: the reply could do without the
+                    # next sentence, and it was one the player had heard.
                     turn_parse_events.append(_repetition_event("repetition_trimmed", why_cut))
                 else:
                     turn_parse_events.append(_logic_event(
@@ -2128,9 +2305,10 @@ async def process_turn(
         # way, and a replacement that no longer opens with the repeat is not
         # retried for it.
         if logic is not None and ruling is not None:
-            # A negotiation's reply that is whole without its repeated last
-            # sentence ends before it, and is not retried for it.
+            # A reply that can do without its repeated last sentence ends
+            # before it, and is not retried for it.
             _trim_repeat(turn_output, logic, ruling, guarded_lines, turn_parse_events)
+        _leave_off_repeat(turn_output, logic, ruling, guarded_lines, turn_parse_events)
         held: Optional[RepetitionReport] = None
         if gate.repeated is not None and _is_model_line(turn_output):
             again = first_sentence_repeats(turn_output.npc_utterance, guarded_lines)
@@ -2156,6 +2334,7 @@ async def process_turn(
             turn_output = kept_retry.output
             raw_text = kept_retry.raw_text
             native_structured = kept_retry.structured
+            _leave_off_repeat(turn_output, logic, ruling, guarded_lines, turn_parse_events)
         # 8d. Scenario logic: the line, whichever reply it came from, is held
         # to the ruling before anyone sees it.
         if logic is not None and ruling is not None:
@@ -2316,6 +2495,14 @@ async def process_turn(
                 * ((observation.final_at or time.perf_counter()) - observation.sent_at),
             ),
             public_brief=public_brief,
+            decided=(
+                closing_note(logic, ruling, turn_logic.state, ending_type)
+                if logic is not None and ruling is not None and turn_logic is not None else ""
+            ),
+            allowed=(
+                functools.partial(keep_closing, logic, ruling, turn_output.npc_utterance)
+                if logic is not None and ruling is not None else None
+            ),
         )
         if closing_line:
             turn_output.npc_utterance = f"{turn_output.npc_utterance.rstrip()} {closing_line}"
@@ -2337,7 +2524,11 @@ async def process_turn(
 
     # State snapshot stored on the NPC turn row so any completed game turn can
     # serve as a fork point for branch sessions (see branch_service.py).
-    logic_state_dict = logic_state_after.to_dict() if logic_state_after is not None else None
+    # The ledger is never written away: with no state to write (the engine
+    # could not load it), what the row held goes back as it was.
+    logic_state_dict = (
+        logic_state_after.to_dict() if logic_state_after is not None else inputs.stored_logic_state
+    )
     state_snapshot_json = json.dumps({
         "state_vars": delta_result.new_state,
         "fired_events": list(fired_event_ids),
@@ -2555,6 +2746,7 @@ async def process_turn(
         new_flow_state=new_flow_state,
         turn_number=turn_number,
         used_fallback=used_fallback,
+        scenario_event_labels=_fired_event_labels(inputs.events, triggered_events),
         timing=timing,
         salvaged=salvaged,
         streamed_line=(released_line + stream_state["tail"]) if released_line else None,

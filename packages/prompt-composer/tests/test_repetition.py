@@ -38,10 +38,13 @@ from convsim_prompt.repetition import (
     SIMILARITY_THRESHOLD,
     RepetitionMatch,
     RepetitionReport,
+    asked_again,
     asks_for_repeat,
     check_repetition,
     ending_question,
     less_repetitive,
+    said_again,
+    without_said_again,
     shared_runs,
     trigram_similarity,
     words,
@@ -212,6 +215,129 @@ class TestCheckRepetition:
         assert q.describe() == "ends with the same 4-word question as the previous NPC line"
         s = RepetitionMatch(kind=SIMILAR, against=0, similarity=0.6667)
         assert s.describe() == "has trigram similarity 0.67 with the previous NPC line"
+
+
+# What Diane and Hannah asked and said, in talks with the starter model, and what they said next.
+_CONSIDER = "I see that's hard. Is there anything else you'd like me to consider before we close this discussion?"
+_HIGHLIGHT = "I see. Is there anything else about your role or impact you’d like to highlight before we move forward?"
+_NOTEBOOK = (
+    "Yes, I’d actually love that. I’ll be there with my notebook and a cup of tea if you want to catch up on "
+    "sparrows and problem sets too."
+)
+
+
+class TestOneSentenceSaidAgain:
+    @pytest.mark.parametrize("sentence, previous", [
+        (
+            "I’ll need to confirm if there’s anything else about your role or impact you’d like to highlight "
+            "before we move forward.", [_HIGHLIGHT],
+        ),
+        (
+            "I’ll be there with my notebook and a cup of tea if you want to catch up on sparrows and problem "
+            "sets too.", [_NOTEBOOK],
+        ),
+        ("And so I'll be there with my notebook and a cup of tea.", [_NOTEBOOK]),
+        # The line before the last one counts as well.
+        ("I'll be there with my notebook and a cup of tea.", ["See you Thursday.", _NOTEBOOK]),
+    ])
+    def test_a_sentence_of_the_last_two_lines_is_found(self, sentence, previous):
+        assert said_again(sentence, previous)
+
+    @pytest.mark.parametrize("sentence, previous", [
+        # What the reply is for, with the words of the offer it carries out.
+        (
+            "I'll process a full refund of $89.99 to your original payment method.",
+            ["I can do a full refund of $89.99 to your original payment method, or a replacement blender."],
+        ),
+        (
+            "A full refund of $89.99 to your original payment method.",
+            ["I can do a full refund of $89.99 to your original payment method, or a replacement blender."],
+        ),
+        (
+            "I'll set up a new blender for you under the warranty.",
+            ["I can set up a new blender for you under the warranty."],
+        ),
+        ("I can't be there with my notebook and a cup of tea.", ["I'll be there with my notebook and a cup of tea."]),
+        (
+            "The claim is valid under the manufacturer's one-year defect warranty.",
+            ["I see you're referring to the manufacturer's one-year defect warranty. That's a separate policy."],
+        ),
+        ("I'll be there with my notebook.", ["I'll bring my notebook."]),
+        ("See you Thursday.", ["See you Thursday."]),
+        # Three lines back is a while ago.
+        ("I'll be there with my notebook and a cup of tea.", ["Okay.", "See you Thursday.", _NOTEBOOK]),
+        ("I'll be there with my notebook and a cup of tea.", []),
+    ])
+    def test_a_sentence_with_something_of_its_own_to_say_is_not(self, sentence, previous):
+        assert not said_again(sentence, previous)
+
+
+class TestASentenceLessWhatWasJustSaid:
+    """What a sentence says once the clause the character has just said is left off."""
+
+    BIRDS = "Yes, I'd love that. I'll be there with my notebook ready for bird stories."
+
+    @pytest.mark.parametrize("sentence, less", [
+        (
+            "Actually, I meant Thursday after class — I'll be there with my notebook ready for bird stories.",
+            "Actually, I meant Thursday after class.",
+        ),
+        (
+            " Actually, I meant Thursday after class; I'll be there with my notebook ready for bird stories!",
+            "Actually, I meant Thursday after class!",
+        ),
+        (
+            "Thursday after class works for me, and I'll be there with my notebook ready for bird stories.",
+            "Thursday after class works for me.",
+        ),
+        ("I'll be there with my notebook ready for bird stories.", ""),
+        ("So I'll be there with my notebook ready for bird stories.", ""),
+        # Nothing of it was said, or it is not at the end.
+        ("I'll bring a pencil — there may be sparrows.", None),
+        ("I'll be there with my notebook ready for bird stories — it's a promise I mean to keep.", None),
+        # Not a question, not down to a word or two, and not out of a quotation.
+        ("Will you mind if I'll be there with my notebook ready for bird stories?", None),
+        ("Thursday then — I'll be there with my notebook ready for bird stories.", None),
+        ("She said “Thursday after class it is — I'll be there with my notebook ready for bird stories.”", None),
+        ("", None),
+    ])
+    def test_only_what_was_just_said_is_left_off(self, sentence, less):
+        assert without_said_again(sentence, [self.BIRDS]) == less
+
+    def test_a_clause_with_a_figure_in_it_stays(self):
+        before = "I can do $15,000 with every service record in the folder."
+        assert without_said_again("Look, here is what I can say — I can do $15,000 with every service record.", [before]) is None
+
+
+class TestAskedAgain:
+    @pytest.mark.parametrize("sentence, previous", [
+        ("Is there anything else you’d like to add before we close this discussion?", _CONSIDER),
+        (_CONSIDER, _CONSIDER),
+        (
+            "Would you still be open to revisiting this in Q3 with updated market data?",
+            "Raises wait until the next review window. Would you be open to revisiting this in Q3?",
+        ),
+        ("What's the smallest you'd be open to for the car?", RAY_T3),
+    ])
+    def test_the_question_the_last_line_ended_on_is_found(self, sentence, previous):
+        assert asked_again(sentence, previous)
+
+    @pytest.mark.parametrize("sentence, previous", [
+        # A formula questions start with is not what they ask.
+        ("Tell me about a time you led a team?", "Tell me about a time you failed?"),
+        ("Is there anything else about the budget I should know?", _CONSIDER),
+        ("Could you clarify how the wider scope has changed your week?", "Could you clarify how the wider scope justifies this?"),
+        ("Does that work?", "Does that work?"),
+        ("We close this discussion here.", _CONSIDER),
+        ("Is there anything else you'd like to add before we close this discussion?", "I see that's hard."),
+        ("", _CONSIDER),
+    ])
+    def test_another_question_is_not(self, sentence, previous):
+        assert not asked_again(sentence, previous)
+
+    def test_a_question_in_japanese_is_measured_in_characters(self):
+        assert asked_again("ほかに何かお探しですか？", "お茶はあちらです。ほかに何かお探しですか？")
+        assert not asked_again("何ですか？", "いいえ。何ですか？")
 
 
 class TestAsksForRepeat:

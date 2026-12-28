@@ -118,6 +118,7 @@ difficulty:
       description: "Ray is short on time and hard to impress. No hints, and anything that sounds rehearsed counts against you."
 events:
   - id: overqualified_flag
+    label: Ray wonders whether you would stay
     when:
       type: variable_above
       variable: overqualified_concern
@@ -129,6 +130,7 @@ events:
       Which question he asks is in the RULING.
     repeat: false
   - id: reliability_probe
+    label: Ray noticed something that does not add up
     when:
       type: variable_below
       variable: reliability_signals
@@ -139,6 +141,7 @@ events:
       noticed. Which question he asks is in the RULING.
     repeat: true
   - id: crew_fit_test
+    label: Ray can see you on the crew
     when:
       type: variable_above
       variable: trust

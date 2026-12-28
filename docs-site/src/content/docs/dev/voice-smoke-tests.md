@@ -172,6 +172,12 @@ it is checked by hand. Run it in the full app and in the demo.
 6. Check the debrief: `interruption_count` is not raised by hands-free turns.
 7. Repeat with TTS off: the microphone opens once the reply's words are
    complete.
+8. Unplug the microphone in the middle of a sentence: the reply box says it
+   was disconnected and nothing is sent. Plug it in again: the status is
+   *Your turn* without a press.
+9. Talk for two minutes: the last twenty seconds are counted down, and the
+   turn is sent at the first pause after them, not in the middle of a
+   sentence.
 
 ## Backchannel test script
 

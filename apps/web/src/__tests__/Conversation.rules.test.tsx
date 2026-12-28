@@ -398,6 +398,22 @@ describe('the rules panel on the conversation screen', () => {
     expect(figure('agreed')).toHaveTextContent('$14,200')
     // The figure the scenario kept back is still not here: that is the debrief's.
     expect(screen.getByTestId('rules-panel')).not.toHaveTextContent('13,900')
+    // The page says it the way the rules do, not "success".
+    expect(screen.getByText('Session ended. Outcome: A fair deal.')).toBeInTheDocument()
+    expect(screen.getByTestId('conversation-subhead')).toHaveTextContent('Finished(A fair deal)')
+  })
+
+  it('keeps the ending’s own name in technical wording', async () => {
+    localStorage.setItem('convsim.ui.languageLevel', 'technical')
+    mockApi.submitTurn.mockResolvedValue({
+      ok: true,
+      data: turnResponse(carDealView, { state: 'Ended', ending_type: 'success' }),
+    })
+    renderConversation()
+    await opened()
+    await send('OK, 14,200. Deal.')
+
+    expect(await screen.findByText('Session ended. Outcome: success.')).toBeInTheDocument()
   })
 
   it('shows the step being played for a conversation that runs in steps', async () => {

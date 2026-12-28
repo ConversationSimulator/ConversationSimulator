@@ -214,11 +214,70 @@ describe('HandsFreeStatus — shortcuts that are never required', () => {
   )
 })
 
+// The page takes Space, Enter and Esc when nothing has the focus
+// (VoiceInput.test.tsx). A control here that has it must not turn them into
+// something else.
+describe('HandsFreeStatus — the keys, with a control here in focus', () => {
+  it('sends on Enter from the microphone control, as the screen says Enter does', () => {
+    const { onSendNow, onTogglePause } = renderStatus({ phase: 'hearing' })
+    const mic = screen.getByTestId('hands-free-mic')
+    mic.focus()
+    // Not cancelled, the key would press the button it is on: pause.
+    const pressed = fireEvent.keyDown(mic, { key: 'Enter' })
+    expect(pressed).toBe(false)
+    expect(onSendNow).toHaveBeenCalledOnce()
+    expect(onTogglePause).not.toHaveBeenCalled()
+  })
+
+  it('starts over on Esc from any control here', () => {
+    const { onStartOver } = renderStatus({ phase: 'pausing', quietMs: 500 })
+    fireEvent.keyDown(screen.getByTestId('hands-free-mic'), { key: 'Escape' })
+    fireEvent.keyDown(screen.getByTestId('hands-free-send-now'), { key: 'Escape' })
+    expect(onStartOver).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves Enter on the other buttons to press them', () => {
+    const { onSendNow, onStartOver } = renderStatus({ phase: 'pausing', quietMs: 500 })
+    const startOver = screen.getByTestId('hands-free-start-over')
+    expect(fireEvent.keyDown(startOver, { key: 'Enter' })).toBe(true)
+    expect(onSendNow).not.toHaveBeenCalled()
+    expect(onStartOver).not.toHaveBeenCalled()
+  })
+
+  it('leaves Space to the button it is on', () => {
+    const { onSendNow, onStartOver } = renderStatus({ phase: 'hearing' })
+    expect(fireEvent.keyDown(screen.getByTestId('hands-free-mic'), { key: ' ', code: 'Space' })).toBe(true)
+    expect(onSendNow).not.toHaveBeenCalled()
+    expect(onStartOver).not.toHaveBeenCalled()
+  })
+
+  it.each(['listening', 'paused', 'sending', 'reviewing'] as const)(
+    'does nothing with them while %s: there is nothing said to send or drop',
+    (phase) => {
+      const { onSendNow, onStartOver } = renderStatus({ phase, userPaused: phase === 'paused' })
+      const mic = screen.getByTestId('hands-free-mic')
+      expect(fireEvent.keyDown(mic, { key: 'Enter' })).toBe(true)
+      expect(fireEvent.keyDown(mic, { key: 'Escape' })).toBe(true)
+      expect(onSendNow).not.toHaveBeenCalled()
+      expect(onStartOver).not.toHaveBeenCalled()
+    },
+  )
+
+  it('ignores a key held down, and one pressed with Ctrl', () => {
+    const { onSendNow } = renderStatus({ phase: 'hearing' })
+    const mic = screen.getByTestId('hands-free-mic')
+    fireEvent.keyDown(mic, { key: 'Enter', repeat: true })
+    fireEvent.keyDown(mic, { key: 'Enter', ctrlKey: true })
+    expect(onSendNow).not.toHaveBeenCalled()
+  })
+})
+
 describe('HandsFreeStatus — notices', () => {
   it('says it did not catch that once listening again', () => {
     renderStatus({ phase: 'listening', notice: 'not_heard' })
     expect(screen.getByTestId('hands-free-notice')).toHaveTextContent('Didn’t catch that. Say it again.')
-    expect(screen.getByTestId('hands-free-notice')).toHaveAttribute('role', 'status')
+    // Shown and not read out: the microphone is open again by now.
+    expect(screen.getByTestId('hands-free-notice')).not.toHaveAttribute('role')
   })
 
   it('does not say so over the other person’s turn', () => {
@@ -253,7 +312,32 @@ describe('HandsFreeStatus — notices', () => {
     expect(screen.getByTestId('hands-free-notice')).toHaveTextContent(
       'The voice stopped before the reply was finished, so it is your turn. The whole reply is in the transcript.',
     )
-    expect(screen.getByTestId('hands-free-notice')).toHaveAttribute('role', 'status')
+    expect(screen.getByTestId('hands-free-notice')).not.toHaveAttribute('role')
+  })
+
+  it('says that what the player was saying was not sent when the microphone went away', () => {
+    const { unmount } = renderStatus({ phase: 'listening', notice: 'mic_lost' })
+    expect(screen.getByTestId('hands-free-notice')).toHaveTextContent(
+      'The microphone was disconnected, so what you were saying was not sent. Say it again.',
+    )
+    unmount()
+    // Not during the other person's turn, when it would be about nothing.
+    renderStatus({ phase: 'locked', notice: 'mic_lost' })
+    expect(screen.queryByTestId('hands-free-notice')).not.toBeInTheDocument()
+  })
+
+  it('reads a notice out only while the microphone is off', () => {
+    const role = (props: Partial<HandsFreeStatusProps>) => {
+      const { unmount } = renderStatus(props)
+      const value = screen.getByTestId('hands-free-notice').getAttribute('role')
+      unmount()
+      return value
+    }
+    expect(role({ phase: 'opening', notice: 'not_heard' })).toBeNull()
+    expect(role({ phase: 'hearing', voiceStopped: true })).toBeNull()
+    expect(role({ phase: 'pausing', voiceStopped: true })).toBeNull()
+    expect(role({ phase: 'paused', userPaused: true, notice: 'kept' })).toBe('status')
+    expect(role({ phase: 'paused', userPaused: true, notice: 'stt_unavailable' })).toBe('status')
   })
 
   it('keeps saying so through the player’s turn, and while listening is paused', () => {
@@ -284,19 +368,33 @@ describe('HandsFreeStatus — notices', () => {
 describe('HandsFreeStatus — what a screen reader is told', () => {
   const announced = () => screen.getByTestId('hands-free-announce').textContent
 
-  it('announces a change of turn', () => {
+  it('announces the other person’s turn, and that the microphone will open by itself', () => {
     renderStatus({ phase: 'locked' })
-    expect(announced()).toBe('Dana’s turn. Your microphone is off.')
+    expect(announced()).toBe('Dana’s turn. Your microphone is off, and opens by itself when they finish.')
+
+    renderStatus({ phase: 'locked', counterpartName: null })
+    expect(screen.getAllByTestId('hands-free-announce')[1]).toHaveTextContent(
+      'Their turn. Your microphone is off, and opens by itself when they finish.',
+    )
   })
 
-  it('says one thing for listening, hearing and the wait, so it never talks over the player', () => {
+  // A screen reader speaks through the speakers the microphone listens to.
+  // A line read out as the microphone opened would be recorded and sent as
+  // the player's own turn, every turn.
+  it('reads nothing out while the microphone is open', () => {
     const lines = (['opening', 'listening', 'hearing', 'pausing'] as const).map((phase) => {
       const { unmount } = renderStatus({ phase, quietMs: 1000 })
       const line = announced()
       unmount()
       return line
     })
-    expect(new Set(lines)).toEqual(new Set(['Your turn. Your microphone is on.']))
+    expect(lines).toEqual(['', '', '', ''])
+  })
+
+  it('still says whose turn it is on the screen, where a reader can go and find it', () => {
+    renderStatus({ phase: 'listening' })
+    expect(title()).toHaveTextContent('Your turn')
+    expect(screen.getByTestId('hands-free-mic')).toHaveAccessibleName('Pause listening')
   })
 
   it('announces sending, checking and a pause', () => {
@@ -309,6 +407,30 @@ describe('HandsFreeStatus — what a screen reader is told', () => {
     expect(line('sending')).toBe('Sending what you said.')
     expect(line('reviewing')).toBe('Check your words before they are sent.')
     expect(line('paused')).toBe('Listening is paused. Your microphone is off.')
+  })
+})
+
+describe('HandsFreeStatus — a turn near its limit', () => {
+  it('says how long is left, and that it is sent at a pause and not in mid-sentence', () => {
+    for (const phase of ['hearing', 'pausing'] as const) {
+      const { unmount } = renderStatus({ phase, turnLeftSeconds: 18 })
+      expect(detail()).toHaveTextContent(
+        'This turn has 18 s left. After that it is sent at your next pause.',
+      )
+      expect(detail()).toHaveClass('is-limit')
+      unmount()
+    }
+    renderStatus({ phase: 'hearing', turnLeftSeconds: 0 })
+    expect(detail()).toHaveTextContent('This turn is at its limit. It is sent at your next pause.')
+  })
+
+  it('says nothing of it while there is plenty left, or nobody is speaking', () => {
+    const { unmount } = renderStatus({ phase: 'hearing', turnLeftSeconds: null })
+    expect(detail()).toHaveTextContent('Take your time. Pauses are fine.')
+    expect(detail()).not.toHaveClass('is-limit')
+    unmount()
+    renderStatus({ phase: 'sending', turnLeftSeconds: 3 })
+    expect(detail()).toHaveTextContent('Your mic is off while your words are sent.')
   })
 })
 

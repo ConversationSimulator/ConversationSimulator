@@ -2,17 +2,22 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import type { InputMode } from '@convsim/shared'
 import { apiClient, api } from '../api/client'
-import { useMicCapture, MAX_RECORDING_SECONDS } from '../hooks/useMicCapture'
+import { useMicCapture, MAX_RECORDING_SECONDS, type MicLoss } from '../hooks/useMicCapture'
 import { useVad, type VadMode } from '../hooks/useVad'
 import {
   useHandsFreeLoop,
   type HandsFreeHeardLine,
   type HandsFreeTranscription,
 } from '../hooks/useHandsFreeLoop'
-import { hasSpokenWords } from '../lib/handsFreeLoop'
-import { recordingForUpload, type RecordingTrim } from '../lib/wavAudio'
+import {
+  HANDS_FREE_RECORDER_SECONDS,
+  hasSpokenWords,
+  type HandsFreeMicrophone,
+} from '../lib/handsFreeLoop'
+import { recordingForUpload, WHOLE_RECORDING, type RecordingTrim } from '../lib/wavAudio'
 import { getHandsFreeWaitMs, getReviewBeforeSend, setHandsFreeWaitMs } from '../lib/voicePrefs'
 import { microphoneAlreadyAllowed } from '../lib/micPermission'
+import { releasePointerFocus, takesKeys } from '../lib/pageKeys'
 import { ttsAudioUrl } from '../api/origin'
 import { useTranslation } from '../i18n'
 import MicButton from './MicButton'
@@ -56,6 +61,15 @@ export interface SubmitMeta {
   handsFree: true
 }
 
+/** What hands-free is doing in the reply box, for a screen that has to keep quiet around it. */
+export type HandsFreeListening =
+  /** Not in use: another way of answering, or no microphone. */
+  | 'off'
+  /** On, with listening paused by the player. */
+  | 'paused'
+  /** On: the microphone is open whenever it is the player's turn. */
+  | 'on'
+
 interface VoiceInputProps {
   /** A typed or push-to-talk line comes with no `meta`; a hands-free one says so. */
   onSubmit?: (text: string, meta?: SubmitMeta) => void
@@ -71,6 +85,8 @@ interface VoiceInputProps {
   onRecordingStart?: () => void
   disabled?: boolean
   language?: string
+  /** The conversation being had, so that speech-to-text knows what it is listening to. */
+  sessionId?: string
   /**
    * Input mode selected at session setup. Initialises the VAD mode and hides
    * mic controls when set to 'text-only'. Can be overridden mid-session via the
@@ -105,17 +121,13 @@ interface VoiceInputProps {
    * is why it is the player's turn before the reply was heard to its end.
    */
   counterpartVoiceStopped?: boolean
+  /** Hands-free was switched on or off, paused or resumed, or lost its microphone. */
+  onHandsFreeChange?: (listening: HandsFreeListening) => void
   /**
    * A typed message the conversation took and could not send, handed back to
    * go in the text box. A new `id` marks a new hand-back.
    */
   returnedText?: { id: number; text: string } | null
-}
-
-function isInteractiveElement(el: Element | null): boolean {
-  if (!el) return false
-  const tag = el.tagName.toLowerCase()
-  return tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button' || tag === 'a'
 }
 
 export default function VoiceInput({
@@ -125,6 +137,7 @@ export default function VoiceInput({
   onRecordingStart,
   disabled = false,
   language,
+  sessionId,
   inputMode,
   backchannelEnabled = false,
   counterpartBusy,
@@ -132,6 +145,7 @@ export default function VoiceInput({
   counterpartName,
   turnFailures = 0,
   counterpartVoiceStopped = false,
+  onHandsFreeChange,
   returnedText = null,
 }: VoiceInputProps) {
   const { t } = useTranslation()
@@ -233,13 +247,13 @@ export default function VoiceInput({
    * utterance, which the hands-free loop knows and push-to-talk does not need.
    */
   const transcribe = useCallback(
-    async (blob: Blob, trim?: RecordingTrim): Promise<HandsFreeTranscription> => {
+    async (blob: Blob, trim: RecordingTrim = WHOLE_RECORDING): Promise<HandsFreeTranscription> => {
       const sttStart = performance.now()
       let giveUpTimer: ReturnType<typeof setTimeout> | null = null
       try {
         // The speech engine reads WAV; the browser records Opus. Converting
         // here means the player needs no ffmpeg (lib/wavAudio.ts).
-        const upload = apiClient.uploadAudio(await recordingForUpload(blob, trim), language)
+        const upload = apiClient.uploadAudio(await recordingForUpload(blob, trim), language, sessionId)
         // A request that never answers would leave push-to-talk on "sending"
         // and the hands-free loop with its microphone off, for good.
         const result = await Promise.race([
@@ -273,7 +287,7 @@ export default function VoiceInput({
         if (giveUpTimer !== null) clearTimeout(giveUpTimer)
       }
     },
-    [language, onSttLatency],
+    [language, sessionId, onSttLatency],
   )
 
   /** Send a spoken line, or keep it in the text box when nothing can be sent right now. */
@@ -332,12 +346,16 @@ export default function VoiceInput({
     recordingSeconds,
     error,
     stream,
+    lost: microphoneLoss,
     requestPermission,
-    startRecording: startPttRecording,
-    stopRecording: stopPttRecording,
+    startRecording: startMicRecording,
+    stopRecording: stopMicRecording,
     cancelRecording,
     releaseStream,
+    loseStream,
   } = useMicCapture(handleAudioReady)
+  // Set while the microphone this conversation was using is gone.
+  const lost = microphoneLoss ?? null
 
   // Set while listening is paused because of what is in the text box (typed
   // text, or spoken words the loop handed back), so that it picks up again
@@ -348,19 +366,25 @@ export default function VoiceInput({
   // Hands-free runs itself (hooks/useHandsFreeLoop.ts): the microphone opens
   // when it is the player's turn, a visible timer counts the quiet after they
   // stop talking, their words are sent when it runs out, and the microphone
-  // stays off until the other person has finished thinking and speaking.
-  // Calibration records the room, so the loop stands aside while it is open.
-  const handsFreeActive =
-    isHandsFree && !textOnly && permission === 'granted' && stream !== null && !showCalibration
+  // stays off until the other person has finished thinking and speaking. It
+  // runs for as long as hands-free is the way the player chose to talk, and is
+  // told separately whether there is a microphone, so that one which goes away
+  // and comes back, or is lent to the calibration (which records the room),
+  // changes nothing else: a pause is still a pause afterwards.
+  const handsFreeChosen = isHandsFree && !textOnly
+  const microphone: HandsFreeMicrophone =
+    permission !== 'granted' || stream === null ? 'none' : showCalibration ? 'busy' : 'ready'
+  const handsFreeActive = handsFreeChosen && microphone === 'ready'
   const loop = useHandsFreeLoop({
-    enabled: handsFreeActive,
+    enabled: handsFreeChosen,
+    microphone,
     counterpartBusy: counterpartBusy ?? disabled,
     canSend: canSend ?? !disabled,
     waitMs,
     reviewBeforeSend,
     stream,
-    startRecording: startPttRecording,
-    stopRecording: stopPttRecording,
+    startRecording: () => startMicRecording(HANDS_FREE_RECORDER_SECONDS),
+    stopRecording: stopMicRecording,
     cancelRecording,
     vad,
     transcribe,
@@ -392,32 +416,77 @@ export default function VoiceInput({
       setModeState('ptt')
       vadSetMode('ptt')
     },
+    onMicrophoneLost: loseStream,
   })
   audioSinkRef.current = isHandsFree ? loop.handleAudio : (blob) => void handlePushToTalkAudio(blob)
 
   const handsFreeLocked = loop.phase === 'locked'
   const handsFreeSpeaking = loop.phase === 'hearing' || loop.phase === 'pausing'
   const handsFreeHearing = handsFreeActive && loop.phase === 'hearing'
+  // The microphone is open, or a moment from it. Nothing is read out then: a
+  // screen reader's voice would be recorded as the player's.
+  const handsFreeOpen =
+    handsFreeActive && (loop.phase === 'opening' || loop.phase === 'listening' || handsFreeSpeaking)
+  const handsFreeListening: HandsFreeListening = !handsFreeActive ? 'off' : loop.userPaused ? 'paused' : 'on'
+  useEffect(() => {
+    onHandsFreeChange?.(handsFreeListening)
+    return () => onHandsFreeChange?.('off')
+  }, [handsFreeListening, onHandsFreeChange])
   // Hands-free with no live microphone yet: the one tap it ever needs.
   const micNeedsEnabling =
     permission === 'idle' || permission === 'requesting' || (permission === 'granted' && stream === null)
+  // The microphone went away in the middle of the conversation.
+  const micLost = lost !== null && (permission === 'idle' || permission === 'requesting')
+
+  // Counts the times a sound device was plugged in or taken out.
+  const [deviceChanges, setDeviceChanges] = useState(0)
+  const watchDevices = !textOnly && (isHandsFree || lost !== null)
+  useEffect(() => {
+    if (!watchDevices) return
+    const devices = navigator.mediaDevices as MediaDevices | undefined
+    const onChange = () => setDeviceChanges((n) => n + 1)
+    devices?.addEventListener?.('devicechange', onChange)
+    return () => devices?.removeEventListener?.('devicechange', onChange)
+  }, [watchDevices])
 
   // A microphone this webview already has leave to use is switched on without
   // asking for a tap: hands-free means the player touches nothing. A first
-  // grant still takes the tap on "Enable mic" below.
-  const autoRequestedRef = useRef(false)
+  // grant still takes the tap on "Enable mic" below. One that went away is
+  // asked for again, in either way of talking: once when it goes, because
+  // there may be another, and once each time a device is plugged in or out.
+  const askedRef = useRef<{ lost: MicLoss | null; deviceChanges: number } | null>(null)
   useEffect(() => {
-    if (!isHandsFree || textOnly || permission !== 'idle' || autoRequestedRef.current) return
+    if (textOnly || permission !== 'idle' || !(isHandsFree || lost !== null)) return
+    const asked = askedRef.current
+    if (asked !== null && asked.lost === lost && asked.deviceChanges === deviceChanges) return
     let cancelled = false
+    const ask = () => {
+      askedRef.current = { lost, deviceChanges }
+      // The first try says why it failed. Later ones are the app's own idea,
+      // and the notice already says that there is no microphone.
+      void requestPermission({ quiet: asked !== null || lost !== null })
+    }
+    if (lost !== null) {
+      ask()
+      return
+    }
     void microphoneAlreadyAllowed().then((allowed) => {
-      if (cancelled || !allowed || autoRequestedRef.current) return
-      autoRequestedRef.current = true
-      void requestPermission()
+      if (!cancelled && allowed) ask()
     })
     return () => {
       cancelled = true
     }
-  }, [isHandsFree, textOnly, permission, requestPermission])
+  }, [isHandsFree, textOnly, permission, lost, deviceChanges, requestPermission])
+
+  // Push-to-talk: the words being said when the microphone went were not sent.
+  // Said here because another microphone may take its place at once, and the
+  // notice that it went is gone with that. Hands-free says it itself.
+  const lossSeenRef = useRef<MicLoss | null>(null)
+  useEffect(() => {
+    if (lost === null || lossSeenRef.current === lost) return
+    lossSeenRef.current = lost
+    if (lost.whileRecording && !isHandsFree) setUploadError(t('handsFree.notice.micLost'))
+  }, [lost, isHandsFree, t])
 
   // Typing with the microphone open would have the loop hear the keyboard as
   // speech. Listening is paused while there is typed text and picks up again
@@ -426,7 +495,7 @@ export default function VoiceInput({
   loopPausedRef.current = loop.userPaused
   const { pause: pauseLoop, resume: resumeLoop } = loop
   useEffect(() => {
-    if (!handsFreeActive) {
+    if (!handsFreeChosen) {
       typingPausedRef.current = false
       return
     }
@@ -437,7 +506,7 @@ export default function VoiceInput({
       typingPausedRef.current = false
       if (loopPausedRef.current) resumeLoop()
     }
-  }, [hasTypedText, handsFreeActive, pauseLoop, resumeLoop])
+  }, [hasTypedText, handsFreeChosen, pauseLoop, resumeLoop])
 
   // A typed message the conversation could not send comes back to the box it
   // was typed in, ahead of anything typed since.
@@ -460,14 +529,21 @@ export default function VoiceInput({
     onRecordingStart?.()
     // Start a timer to play a backchannel acknowledgment during extended speech.
     _startBackchannelTimer()
-    startPttRecording()
+    try {
+      startMicRecording()
+    } catch (err) {
+      // There is a microphone and it will not record.
+      console.error('Could not start recording:', err)
+      _cancelBackchannelTimer()
+      setUploadError(STT_FAILED_MESSAGE)
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startPttRecording, onRecordingStart, backchannelEnabled])
+  }, [startMicRecording, onRecordingStart, backchannelEnabled])
 
   const stopRecording = useCallback(() => {
     _cancelBackchannelTimer()
-    stopPttRecording()
-  }, [stopPttRecording])
+    stopMicRecording()
+  }, [stopMicRecording])
 
   // A push-to-talk recording that ended by itself (the length cap) bypasses the
   // stopRecording() wrapper, so cancel any pending backchannel here too.
@@ -530,7 +606,7 @@ export default function VoiceInput({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return
-      if (isInteractiveElement(document.activeElement)) return
+      if (takesKeys(document.activeElement)) return
       // In text-only mode there is no mic recording — the hotkey must be inert
       // even when microphone permission is still granted from an active stream.
       if (textOnly) return
@@ -558,7 +634,7 @@ export default function VoiceInput({
 
     const handleKeyUp = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return
-      if (isInteractiveElement(document.activeElement)) return
+      if (takesKeys(document.activeElement)) return
       if (textOnly || isHandsFree) return
       if (permission !== 'granted' || isSubmitting || (disabled && !isRecording)) return
       // Release Space to stop.
@@ -699,11 +775,13 @@ export default function VoiceInput({
   }
 
   return (
-    <div style={containerStyle}>
+    <div style={containerStyle} onClick={releasePointerFocus}>
       {showDeniedNotice && (
         <p role="status" style={noticeStyle}>
-          Microphone access denied. Please type your response below, or allow microphone access in
-          your browser settings and reload.
+          {t('voiceInput.denied')}{' '}
+          <button type="button" onClick={() => void requestPermission()} style={noticeButtonStyle}>
+            {t('voiceInput.tryAgain')}
+          </button>
         </p>
       )}
       {showUnsupportedNotice && (
@@ -722,7 +800,7 @@ export default function VoiceInput({
         </p>
       )}
       {uploadError && (
-        <p role="alert" style={{ ...noticeStyle, color: '#f87171' }}>
+        <p role={handsFreeOpen ? undefined : 'alert'} style={{ ...noticeStyle, color: '#f87171' }}>
           {uploadError}{' '}
           <CopyDiagnosticsButton
             header={`ConversationSimulator diagnostics\nkind: voice-upload-error\nmessage: ${uploadError}\ntime: ${new Date().toISOString()}`}
@@ -748,6 +826,7 @@ export default function VoiceInput({
           userPaused={loop.userPaused}
           quietMs={loop.quietMs}
           waitMs={waitMs}
+          turnLeftSeconds={loop.turnLeftSeconds}
           counterpartName={counterpartName}
           voiceStopped={counterpartVoiceStopped}
           meterRef={loop.meterRef}
@@ -757,8 +836,18 @@ export default function VoiceInput({
         />
       )}
 
+      {/* The microphone went away. It is asked for again by itself, so this is
+          often on screen for no more than a moment. */}
+      {micLost && (
+        <p role="status" data-testid="microphone-lost" style={noticeStyle}>
+          <strong style={{ color: '#e4e4e7' }}>{t('voiceInput.lost.title')}</strong>{' '}
+          {isHandsFree && loop.notice === 'mic_lost' && <>{t('voiceInput.lost.notSent')} </>}
+          {t('voiceInput.lost.detail')}
+        </p>
+      )}
+
       {/* Hands-free before the microphone is on: the one tap it ever needs. */}
-      {isHandsFree && micNeedsEnabling && (
+      {isHandsFree && micNeedsEnabling && !micLost && (
         <p role="status" data-testid="hands-free-enable" style={noticeStyle}>
           <strong style={{ color: '#e4e4e7' }}>{t('handsFree.enable.title')}</strong>{' '}
           {t('handsFree.enable.detail')}
@@ -787,7 +876,7 @@ export default function VoiceInput({
                 isSubmitting={isSubmitting}
                 disabled={disabled}
                 isHandsFree={isHandsFree}
-                onRequestPermission={requestPermission}
+                onRequestPermission={() => void requestPermission()}
                 onRecordStart={startRecording}
                 onRecordStop={stopRecording}
               />
@@ -802,7 +891,7 @@ export default function VoiceInput({
                   permission === 'denied' || permission === 'unsupported'
                     ? 'Type your response…'
                     : isHandsFree
-                      ? 'Or type your response…'
+                      ? t('handsFree.controls.typeInstead')
                       : 'Type or hold the mic button to record'
                 }
                 // Hands-free records for as long as the microphone is open, and
@@ -822,17 +911,16 @@ export default function VoiceInput({
             </form>
           </div>
 
-          {/* Voice controls row: mode toggle, calibrate, text-only fallback */}
-          {permission === 'granted' && (
+          {/* Voice controls row: mode toggle, calibrate, text-only fallback.
+              Still there while a microphone that went away is being looked for. */}
+          {(permission === 'granted' || micLost) && (
             <div style={hfRowStyle}>
               <button
                 type="button"
                 onClick={handleModeToggle}
                 aria-pressed={isHandsFree}
                 aria-label={
-                  isHandsFree
-                    ? 'Hands-free is on. Activate to switch to push-to-talk.'
-                    : 'Push-to-talk is on. Activate to switch to hands-free.'
+                  isHandsFree ? t('handsFree.controls.toPushToTalk') : t('handsFree.controls.toHandsFree')
                 }
                 style={isHandsFree ? modeActiveStyle : modeInactiveStyle}
               >
@@ -844,11 +932,11 @@ export default function VoiceInput({
                 <button
                   type="button"
                   onClick={() => setShowCalibration((v) => !v)}
-                  aria-label="Listening settings: quiet time and microphone level"
+                  aria-label={t('handsFree.controls.settingsLabel')}
                   aria-expanded={showCalibration}
                   style={calibrateBtnStyle}
                 >
-                  Listening settings
+                  {t('handsFree.controls.settings')}
                 </button>
               )}
 
@@ -944,6 +1032,18 @@ const noticeStyle: React.CSSProperties = {
   background: '#27272a',
   color: '#a1a1aa',
   fontSize: '0.875rem',
+}
+
+const noticeButtonStyle: React.CSSProperties = {
+  marginLeft: '0.25rem',
+  padding: '0.2rem 0.6rem',
+  borderRadius: '6px',
+  border: '1px solid #52525b',
+  background: 'transparent',
+  color: '#e4e4e7',
+  cursor: 'pointer',
+  fontSize: '0.8rem',
+  fontWeight: 600,
 }
 
 const hintStyle: React.CSSProperties = {

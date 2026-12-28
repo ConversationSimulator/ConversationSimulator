@@ -360,6 +360,12 @@ Events let the NPC respond to a change of state. An event's
 `npc_instruction` reaches the prompt on the turn after its condition becomes
 true.
 
+Every event of an official pack has a `label`: the player reads "Something
+changed:" and that line, so it says what is now different between the two
+people ("Your manager is taking your case seriously"), in a few plain words,
+without a number, a variable's name or the way to win. A test fails for an
+event that has none.
+
 In a scenario with rules, what the character says, asks, offers or decides on
 a turn is the ruling's. An event sets the tone and leaves the rest:
 

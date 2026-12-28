@@ -53,7 +53,7 @@ Once the server is up, `GET /api/health` reports `tts.status: "ready"`.
 
 ## Voice policy
 
-Only the ten built-in voices in
+Only the thirteen built-in voices in
 `convsim_core/tts/voices.py` (`APPROVED_VOICES`) may be used for synthesis.
 `validate_voice_id()` rejects any other id — including cloned, imported, or
 real-person voice ids — with a `422` before the backend is ever called. The API

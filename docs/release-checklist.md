@@ -631,19 +631,23 @@ Invoke-RestMethod http://127.0.0.1:7355/api/health | ConvertTo-Json
 - [ ] `GET /api/health` returns `{"status": "ok", ...}`
 - [ ] No terminal window visible (sidecar runs as hidden child process)
 
-### F.4 Scripted text playthrough (fake runtime)
+### F.4 Before a model is set up
 
-With no real model installed, the app should fall back to the fake runtime.
+With no model set up, the app offers the step that is missing and starts no
+conversation. The scripted playthrough on the fake runtime is automated
+(`tests/e2e/test_scripted_playthrough.py`).
 
-In the desktop app:
+In the desktop app, on a fresh profile, click **Set me up** and then **Cancel
+and go home**:
 
 - [ ] Home screen loads without console errors
+- [ ] Home starts with the missing step: **One step and you're in** in a build
+      that includes the model, **No model configured** in one that does not
 - [ ] At least one official pack is listed in the Scenarios library
 - [ ] `behavioral_interview` scenario is present
-- [ ] Starting a session delivers an NPC opening line (fake runtime response)
-- [ ] Three scripted player turns complete without error
-- [ ] Session ends cleanly via the Stop / End Session button
-- [ ] Debrief screen loads with rubric scores and export option
+- [ ] Its brief says **Cannot start yet** and **Start conversation** is greyed out
+- [ ] In a build that includes the model, **Get it ready →** finishes setup and
+      returns to Home, and the brief then says **Ready to start**
 
 ### F.5 Scripted text playthrough (real model — optional)
 

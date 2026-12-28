@@ -121,6 +121,7 @@ difficulty:
       description: "Jordan is rushed and by the book. Every answer is the minimum, and losing your temper costs you fast."
 events:
   - id: warranty_recognition
+    label: Jordan can tell you know what you are owed
     when:
       type: variable_above
       variable: leverage
@@ -132,6 +133,7 @@ events:
       follow it exactly.
     repeat: false
   - id: early_threat_backfire
+    label: Jordan has become guarded
     when:
       type: variable_below
       variable: perceived_fairness
@@ -145,6 +147,7 @@ events:
       brief. Your tone hardens; what you may grant is still in the RULING.
     repeat: true
   - id: resolution_offer
+    label: Jordan is ready to put this right
     when:
       type: variable_above
       variable: deal_progress
@@ -176,10 +179,10 @@ logic:
   explain:
     - "Jordan's first answer was always the 90-day return window. Complaints, repetition and frustration did not move it."
     - "Three things did, any one of them: the manufacturer's one-year warranty, asking for a manager, or your consumer rights. It had to be said after Jordan had given the policy answer."
-    - "Before any remedy, Jordan needed proof of purchase: the receipt or an order number. Mentioning it at any point in the call counted."
+    - "Before any remedy, Jordan needed proof of purchase: the receipt or an order number. Saying you had it counted at any point in the call. Saying it was lost, or asking whether you needed one, did not."
     - "Only then could Jordan offer the refund of $89.99 or a replacement. Before that step, a reply that granted either one was thrown away before you saw it."
-    - "The call ended well when you said which of the two you wanted."
-    - "Two threats (legal action, a chargeback, a public review) ended the call. Asking for a manager was never a threat."
+    - "The call ended well when you said which of the two you wanted. Naming both without picking one chose nothing."
+    - "Two threats (legal action, a chargeback, a public review) ended the call. Asking for a manager was never a threat, and neither was a word like 'lawyer' or 'review' said of something else."
     - "Jordan could approve up to $150 without a manager, so $89.99 was within reach from the start."
     - "Deal Progress is the share of the call's four steps completed. Concession Level is what Jordan had given: the claim accepted as a warranty claim, then the remedy offered."
   npc_rules:
@@ -255,13 +258,37 @@ logic:
           - serial number
           - card statement
           - bank statement
+        # "I don't have the receipt", "do I need a receipt?" and "I lost the
+        # receipt" prove nothing.
+        unless_negated: true
+        unless_asked: true
+        without:
+          - lost
+          - lose
+          - losing
+          - threw
+          - thrown
+          - tossed
+          - misplaced
+          - deleted
+          - can't find
+          - cannot find
+          - couldn't find
+          - could not find
+          - no longer
+          - didn't keep
+          - did not keep
+          - somewhere
+          - if i had
+          - wish
     - id: chose_remedy
       label: Chose a remedy
       description: >-
-        The customer says which remedy they will take, the refund or the
+        The customer says which remedy they will take, refund or
         replacement, in any words: "the first one", "to my card, please",
-        "can I get the refund?" and "whichever is quicker" all count. A
-        question about the options ("is it the same model?") does not.
+        "can I get the refund?", "whichever is quicker". A question about
+        the options ("is it the same model?") is no choice, and neither is
+        naming both without picking one.
       detect:
         phrases:
           - refund
@@ -274,34 +301,77 @@ logic:
           - whichever
         unless_negated: true
         unless_asked: true
+        # Both named, or still deciding: nothing is chosen yet.
+        without:
+          - or
+          - think about
+          - thinking about
+          - think it over
+          - not sure
+          - unsure
+          - can't decide
+          - cannot decide
+          - decide between
+          - the difference
         model: true
     - id: threatened
       label: Made a threat
       visibility: hidden
       detect:
+        # Each phrase is the act, not a word that could be about anything:
+        # "my lawyer friend recommended this blender" threatens no one.
         phrases:
-          - sue
+          - sue you
+          - sue the
+          - sue your
+          - i'll sue
+          - i will sue
+          - to sue
           - suing
           - lawsuit
-          - lawyer
-          - attorney
           - legal action
           - small claims
-          - take you to court
-          - see you in court
+          - to court
+          - in court
+          - my lawyer will
+          - to my lawyer
+          - call my lawyer
+          - calling my lawyer
+          - contact my lawyer
+          - from my lawyer
+          - to a lawyer
+          - get a lawyer
+          - hire a lawyer
+          - lawyer involved
+          - lawyers involved
+          - my attorney will
+          - to my attorney
+          - call my attorney
+          - contact my attorney
+          - from my attorney
+          - to an attorney
+          - get an attorney
+          - hire an attorney
           - chargeback
           - charge back
           - dispute the charge
+          - dispute this charge
           - bad review
-          - one-star
-          - one star
+          - terrible review
+          - negative review
+          - one-star review
+          - one star review
           - leave a review
           - post a review
-          - social media
+          - write a review
+          - all over social media
+          - post this on
+          - post about this
           - go viral
           - better business bureau
           - report you
-          - the press
+          - report this to
+          - to the press
         unless_negated: true
   stages:
     - id: hear

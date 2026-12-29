@@ -142,13 +142,13 @@ _SUBJUNCTIVE = (
     r"(?:que )?(?:te |le |os |les )?(?:ponga|traiga|sirva|prepare|anada|apunte|agregue|de|anote|sume)(?:mos)?"
 )
 #: Words that offer the item after them.
-_OFFERS = (
+OFFERS = (
     r"(?:"
     r"(?:te |le |os |les |me )?(?:pongo|ponemos|sirvo|traigo|preparo|doy|anado|apunto|anoto|agrego|sumo|saco)"
     r"|(?:te|le|os|les) (?:apetecen?|apetecerian?|gustarian?|interesan?|interesarian?|provocan?|animas (?:a|con)|parece"
     r"|valen?|sirven?|va bien"
     r"|puedo (?:poner|ofrecer|servir|traer|preparar|anadir|tentar con|recomendar))"
-    rf"|(?:quieres?|quereis|quieren|querrias?|querria|desea[sn]?|prefieres?|prefieren|tomas?|tomaras?"
+    rf"|(?:quieres?|quereis|quieren|querrias?|desea[sn]?|prefieres?|prefieren|tomas?|tomaras?"
     rf"|vas a (?:tomar|querer|pedir|probar)|necesitas?)(?: {_SUBJUNCTIVE})?"
     r"|que (?:tal|te parece)(?: si)?(?: (?:prueba[sn]?|probamos|tomas?|tomamos|pides?|pedimos|comes?|comemos|anadimos|anades?"
     r"|compartimos|(?:te |le |os )?(?:pongo|anado)))?|por que no (?:pruebas?|tomas?|pides?)"
@@ -166,7 +166,7 @@ _YOU_THERE = (
     r"(?:senor(?:a|ita)?|caballero|amig[oa]|cielo|carino|guap[oa]|corazon|reina|majo|maja|sir|madam|ma'am|my friend"
     r"|dear|monsieur|madame|mademoiselle)"
 )
-_AROUND = (
+AROUND = (
     r"(?:y|e|o|u|and|or|et|ou|und|oder|entonces|pues|bueno|vale|perfecto|genial|muy bien|claro|estupendo|so|then|well"
     r"|ok|okay|great|alors|dann|tambien|ademas|also|too|aussi|auch|algo mas|anything else|something else|tal vez"
     r"|quizas?|a lo mejor|mejor|maybe|perhaps|solo|only|just|no|si|hoy|ahora|today|now|primero|de nuevo|a ver"
@@ -177,6 +177,9 @@ _AROUND = (
     r"|para (?:(?:tu|su|vuestr[oa]|la|el) [a-z]+|ella|ellos|ellas|el|ti|usted|ustedes)|for (?:your [a-z]+|her|him|them|you)"
     rf"|{_YOU_THERE})"
 )
+#: How many words of no weight are looked past in a row. Some can be read in two ways ("para él, y", "para el y..."), and
+#: a line stuck on them would have every way tried, were there no end to it.
+_SOME = "{0,16}"
 #: Said of the order as it stands.
 _CHECKS = (
     r"(?:(?:era|eran|es|son|seria|serian|has pedido|ha pedido|habias pedido|pediste|tienes|tiene|tengo|llevas"
@@ -207,15 +210,15 @@ _SWAPS_IT = (
 )
 _FOR_IT = r"(?:por|for|with|to)"
 _INSTEAD_OF = r"(?:, )?(?:en vez de|en lugar de|instead of|rather than)"
-_LEAD_OFFERS = re.compile(rf"^(?: (?:{_AROUND}|,|:))*(?: {_OFFERS})(?: (?:{_AROUND}|{_INFINITIVE}|,))* $")
-_LEAD_BARE = re.compile(rf"^(?: (?:{_AROUND}|,|:))* $")
-_LEAD_CHECKS = re.compile(rf"^(?: (?:{_AROUND}|,))*(?: {_CHECKS})(?: (?:{_AROUND}|,|apuntad[oa]s?))* $")
+_LEAD_OFFERS = re.compile(rf"^(?: (?:{AROUND}|,|:)){_SOME}(?: {OFFERS})(?: (?:{AROUND}|{_INFINITIVE}|,)){_SOME} $")
+_LEAD_BARE = re.compile(rf"^(?: (?:{AROUND}|,|:)){_SOME} $")
+_LEAD_CHECKS = re.compile(rf"^(?: (?:{AROUND}|,)){_SOME}(?: {_CHECKS})(?: (?:{AROUND}|,|apuntad[oa]s?)){_SOME} $")
 #: "¿Tienes un té ya?" asks what the player has, and "¿has dicho un té?" what they want.
 _LEAD_HAS = re.compile(r" (?:tienes|tiene|tengo|llevas|you have)(?= )")
-_LEAD_DROPS = re.compile(rf"^(?: (?:{_AROUND}|,|:))*(?: {_DROPS}) $")
-_ASKS_WHAT_GOES = re.compile(rf"^(?: (?:{_AROUND}|,|:|¿))* {_WHAT_GOES}(?= )")
-_LEAD_SWAPS = re.compile(rf"^(?: (?:{_AROUND}|,|:))*(?: {_SWAPS}) $")
-_LEAD_SWAPS_IT = re.compile(rf"^(?: (?:{_AROUND}|,|:))*(?: {_SWAPS_IT}) $")
+_LEAD_DROPS = re.compile(rf"^(?: (?:{AROUND}|,|:)){_SOME}(?: {_DROPS}) $")
+_ASKS_WHAT_GOES = re.compile(rf"^(?: (?:{AROUND}|,|:|¿)){_SOME} {_WHAT_GOES}(?= )")
+_LEAD_SWAPS = re.compile(rf"^(?: (?:{AROUND}|,|:)){_SOME}(?: {_SWAPS}) $")
+_LEAD_SWAPS_IT = re.compile(rf"^(?: (?:{AROUND}|,|:)){_SOME}(?: {_SWAPS_IT}) $")
 _LEAD_FOR_IT = re.compile(rf"^ {_FOR_IT} $")
 _LEAD_INSTEAD = re.compile(rf"^ {_INSTEAD_OF} $")
 _HOW_MANY = (
@@ -223,21 +226,21 @@ _HOW_MANY = (
 )
 #: "¿Cuántos cruasanes te pongo?", up to the name. "¿Cuántos azúcares en el té?" asks for no number of teas.
 _LEAD_HOW_MANY = re.compile(
-    rf"^(?: (?:{_AROUND}|,|¿))* {_HOW_MANY}(?: (?:mas|more|{CONTAINER} (?:de|of)|de (?:l[oa]s|es[oa]s|est[oa]s)"
+    rf"^(?: (?:{AROUND}|,|¿)){_SOME} {_HOW_MANY}(?: (?:mas|more|{CONTAINER} (?:de|of)|de (?:l[oa]s|es[oa]s|est[oa]s)"
     r"|of (?:the|those|these)))* $"
 )
 #: "¿Cuántos te pongo?", "¿uno o dos?"
 _HOW_MANY_OF_IT = re.compile(
-    rf"^(?: (?:{_AROUND}|,|¿))* {_HOW_MANY}(?: (?:{_AROUND}|{_OFFERS}|{_INFINITIVE}|{_SUBJUNCTIVE}|{CONTAINER}|mas|more|en"
-    r"|de (?:es[oa]s|est[oa]s|ell[oa]s)|of (?:them|those|these)|en total|in total|(?:te |le |os )?(?:apetecen|gustarian)"
-    r"|seran?|serian?|son|van a ser|quieren|querias|would (?:that|it) be|will (?:that|it) be|por favor|please|,))* \? $"
+    rf"^(?: (?:{AROUND}|,|¿)){_SOME} {_HOW_MANY}(?: (?:{AROUND}|{OFFERS}|{_INFINITIVE}|{_SUBJUNCTIVE}|{CONTAINER}|mas|more|en"
+    r"|de (?:es[oa]s|est[oa]s|ell[oa]s)|of (?:them|those|these)|en total|in total|apetecen|gustarian"
+    rf"|seran?|serian?|son|van a ser|querias|would (?:that|it) be|will (?:that|it) be|por favor|please|,)){_SOME} \? $"
 )
 _ONE_OR_TWO = re.compile(
-    rf"^(?: (?:{_AROUND}|{_OFFERS}|{_INFINITIVE}|,|¿))* {NUMBER}(?:(?: ,| o| u| or)+ {NUMBER})+(?: o mas| or more)? \? $"
+    rf"^(?: (?:{AROUND}|{OFFERS}|{_INFINITIVE}|,|¿)){_SOME} {NUMBER}(?:(?: ,| o| u| or)+ {NUMBER})+(?: o mas| or more)? \? $"
 )
 #: "Cruasanes, muy bien. ¿Uno?", "¿Serán dos, entonces?"
 _JUST_SO_MANY = re.compile(
-    rf"^(?: (?:{_AROUND}|,|¿|son|seran?|serian?))* (?:un par|a couple|a pair|{NUMBER})(?: (?:,|solo|only|entonces|then|por favor|please))* \? $"
+    rf"^(?: (?:{AROUND}|,|¿|son|seran?|serian?)){_SOME} (?:un par|a couple|a pair|{NUMBER})(?: (?:,|solo|only|entonces|then|por favor|please))* \? $"
 )
 #: "¿Uno o dos cruasanes?"
 _LEAD_ONE_OR_TWO = re.compile(
@@ -261,7 +264,7 @@ _TAIL_PLAIN = re.compile(
     r"^(?: (?:,|\?|por favor|please|tambien|entonces|too|also|then|mas|more|solo|nada mas|para (?:ti|usted|vosotros"
     r"|empezar|acompanar(?:l[oa])?|llevar|tomar aqui|beber|comer|terminar)|for you|recien (?:hech[oa]s?|hornead[oa]s?)"
     r"|calentit[oa]s?|calientes?|grandes?|normal(?:es)?|natural(?:es)?|casera?s?|de la casa|a la vez|o no|or not"
-    r"|con (?:tu|su|el|ese|la) [a-z ]+|with (?:your|that|the) [a-z ]+"
+    r"|(?:con (?:tu|su|el|ese|la)|with (?:your|that|the)) [a-z]+(?: [a-z]+)*(?! ?[a-z])"
     rf"|(?:con|sin|with|without) (?:un poco de |a bit of )?{GOES_WITH}(?: (?:y|and) {GOES_WITH})?"
     rf"|hoy|ahora|{_YOU_THERE}|(?:vale|verdad|no|si|correcto)"
     r"|se quedan?|o (?:prefieres |quieres )?(?:otra cosa|algo (?:mas|distinto|diferente))|or (?:something|anything) else))* $"
@@ -331,17 +334,24 @@ _THAT = (
 _THEM = re.compile(r" l[oa]s (?=quier|quer|pongo|anado|apunto|sirvo|traigo|preparo|tomas|pruebas)")
 _NAMELESS_TAIL = (
     r"(?: (?:tambien|too|also|entonces|then|para (?:ti|acompanar(?:l[oa])?|empezar|probar|llevar|tomar aqui|comer|beber)"
-    r"|con (?:tu|el|su|la) [a-z ]+|hoy|ahora|mas|por favor|for you|o no|,))* \? $"
+    r"|con (?:tu|el|su|la) [a-z]+(?: [a-z]+)*(?! ?[a-z])|hoy|ahora|mas|por favor|for you|o no|,))* \? $"
 )
-_NAMELESS_MORE = re.compile(rf"^ (?:(?:{_AROUND}|{_OFFERS}|{_INFINITIVE}|,|¿) )*{_ONE_MORE}{_NAMELESS_TAIL}")
+_NAMELESS_MORE = re.compile(rf"^ (?:(?:{AROUND}|{OFFERS}|{_INFINITIVE}|,|¿) ){_SOME}{_ONE_MORE}{_NAMELESS_TAIL}")
 _HOW_TO_SERVE = re.compile(r" (?:para (?:llevar|tomar aqui|aqui)|to go|for here)(?= )")
 #: "Te recomiendo la napolitana. ¿Te animas?"
 _NAMELESS_WISH = re.compile(
-    r"^ (?:(?:y|entonces|pues|que|¿|,) )*(?:(?:te|le|os) (?:animas?|apetece|apeteceria|tienta|gustaria|interesa|vale|sirve)"
+    r"^ (?:(?:y|entonces|pues|que ,|¿|,) )*(?:(?:te|le|os) (?:animas?|apetece|apeteceria|tienta|gustaria|interesa|vale|sirve)"
     r"|quieres?|quereis|que (?:me dices|dices|te parece)|(?:are you )?(?:interested|tempted)|would you like that) \? $"
 )
 _NAMELESS_ONE = re.compile(
-    rf"^ (?:(?:{_AROUND}|,|¿) )*(?:{_OFFERS} (?:(?:{_AROUND}|{_INFINITIVE}) )*(?:{_ONE}|{_IT})|{_THAT}){_NAMELESS_TAIL}"
+    rf"^ (?:(?:{AROUND}|,|¿) ){_SOME}(?:{OFFERS} (?:(?:{AROUND}|{_INFINITIVE}) ){_SOME}(?:{_ONE}|{_IT})|{_THAT}){_NAMELESS_TAIL}"
+)
+#: "¿Te pongo unos?", "¿te apetecen?", "¿quieres probarlos?": of things there are several of.
+_ANY_OF_THEM = re.compile(
+    rf"^ (?:(?:{AROUND}|,|¿) ){_SOME}(?:{OFFERS}(?: {_INFINITIVE})? (?:un[oa]s|algun[oa]s?|un poco|some)"
+    r"|(?:te|le|os) (?:apetecen|apetecerian|gustarian|interesan|tientan|pongo)|(?:quieres?|quereis|te gustaria|te apetece) (?:probar|tomar|pedir)l[oa]s"
+    r"|(?:te |le |os )?l[oa]s (?:quieres?|quereis|pongo|traigo|sirvo|probamos)|(?:te |le |os )?l[oa]s? (?:quieres?|quereis) (?:probar|tomar|pedir|comer|beber)"
+    rf"){_NAMELESS_TAIL}"
 )
 #: Asks after the player, or for a nod: what is being talked about stays the same.
 _SMALL_TALK = re.compile(
@@ -359,8 +369,8 @@ _SIDE_THING = re.compile(
 )
 #: "¿Cómo quieres el café?", "¿qué café te pongo?"
 _WHICH_KIND = re.compile(
-    rf"^(?: (?:{_AROUND}|,|¿))* (?:como|que (?:tipo|clase) de|que|cual(?:es)?|how|what (?:kind|sort|type) of|which)"
-    rf"(?= )(?:.* )?(?:{_OFFERS}|quieres?|quereis|gustaria|pongo|preparo|sirvo|prefieres?|would you like|do you (?:want|take))"
+    rf"^(?: (?:{AROUND}|,|¿)){_SOME} (?:como|que (?:tipo|clase) de|que|cual(?:es)?|how|what (?:kind|sort|type) of|which)"
+    rf"(?= )(?:.* )?(?:{OFFERS}|quieres?|quereis|gustaria|pongo|preparo|sirvo|prefieres?|would you like|do you (?:want|take))"
     r"(?![a-z'])"
 )
 _NAMELESS_DROP = re.compile(
@@ -386,6 +396,13 @@ _SOMETHING_ELSE = re.compile(
 _GENDERED = re.compile(
     rf"(?<![a-z])(?:(?:otr|un)(?P<one>[oa])(?! {CONTAINER})|(?:probar|tomar|pedir|anadir|agregar|llevar)(?:te)?l(?P<it>[oa])"
     r"|l(?P<that>[oa])s? (?=quieres?|quereis|pongo|anado|apunto|sirvo|traigo|preparo|tomas|pruebas|ponga|traiga|cambi))"
+)
+
+
+#: "Una magdalena, que es solo 1,20 €, o un cruasán": said of it by the way.
+_BY_THE_WAY = re.compile(
+    r" , que (?:solo |ya |hoy )?(?:es|son|esta|estan|cuestan?|valen?|salen?|llevan?|tienen?|vienen?|acaban? de|hacemos|te (?:va|van) a)"
+    r"(?: (?![,?¿!.…](?: |$))[^ ]+){0,9}(?= (?:,|\?))"
 )
 
 
@@ -500,6 +517,27 @@ def _nameless(question: str) -> str:
     return "serve" if _HOW_TO_SERVE.search(question) else ""
 
 
+#: What a counter gives with an order, or besides it: on no menu, and no order.
+_GIVEN_FREELY = re.compile(
+    r"(?<![a-z'])(?:agua|vasos?|vasitos?|carta|menu|cuenta|wifi|clave|contrasena|bano|aseos?|servicios?|lavabo|enchufe|periodico|bandeja"
+    r"|platos?|platitos?|terraza|barra|water|glass(?:es)?|bill|check|password|toilet|bathroom|restroom|tray)(?![a-z'])"
+)
+
+
+def names_side_thing(text: str) -> bool:
+    """Whether ``text`` speaks of what a counter gives and sells to nobody: a napkin, a glass of water, the menu, a bag."""
+    said = flat(fold(text))
+    return any(pattern.search(said) is not None for pattern in (_SIDE_THING, _GIVEN_FREELY, _KANA_SIDE_THING))
+
+
+def asks_if_wanted(sentence: str) -> bool:
+    """Whether a ``sentence`` of the character's asks if the player wants what it has just spoken of: "¿te pongo unos?", "いかがですか"."""
+    text = flat(fold(sentence))
+    if CJK.search(text) is not None:
+        return is_question(sentence) and _KANA_ONE.match("".join(text.split())) is not None
+    return any(_nameless(question) in ("one", "wish", "more", "count") or _ANY_OF_THEM.match(question) for _, question in _spans(text))
+
+
 def _feminine(order: Order, item_id: str) -> Optional[bool]:
     """Whether the item's name is feminine, by its ending: "una tarta", "un zumo". ``None`` where that does not tell."""
     item = order.item(item_id) or next((family.item for family in families(order) if family.id == item_id), None)
@@ -507,9 +545,77 @@ def _feminine(order: Order, item_id: str) -> Optional[bool]:
     return {"a": True, "o": False}.get(ending)
 
 
+#: "Te recomiendo la napolitana", up to the name.
+_LEAD_RECOMMENDS = re.compile(
+    r"(?<![a-z'])(?<!no )(?:(?:te|le|os|les) (?:recomiendo|recomendamos|recomendaria|sugiero|sugerimos|sugeriria|aconsejo|aconsejaria)"
+    r"|(?:mi|nuestra) (?:recomendacion|sugerencia) es|(?:i|we)(?:'d| would)? (?:recommend|suggest)|je vous (?:recommande|conseille|suggere)"
+    # "Tienes que probar la tarta."
+    r"|(?:(?:tienes?|teneis|tienen|hay) que|deberias?|deberiais|deberian|no (?:te|se) (?:vayas?|puedes?|puede) (?:ir )?sin) probar|no (?:te|se|os) (?:pierdas?|perdais)|prueb[ae]|probad"
+    r"|you(?:'ve got to| have to| should| must|'ll have to) try"
+    rf"|(?:ich )?empfehle(?: ich)? ihnen)(?: (?:{AROUND}|{_INFINITIVE}|que pruebes?|que tomes?|trying)){_SOME} $"
+)
+#: "Tengo un cruasán que es muy rico", up to the name: an offer after "¿y algo para comer?".
+_LEAD_THERE_IS = re.compile(
+    r"(?<![a-z'])(?<!no )(?:tengo|tenemos|hay|(?:nos |me )?quedan?|(?:i|we) have|(?:i|we)'ve got|there's|there (?:is|are)|nous avons|il y a|wir haben|es gibt)"
+    rf"(?: (?:{AROUND}|muy|unos|unas|algun[oa]?s?|recien hech[oa]s?|fresc[oa]s?|buen(?:as?|os)|ric[oa]s?|delicios[oa]s?|fresh|nice|lovely|some)){_SOME} $"
+)
+#: "Nuestro cruasán es delicioso, te lo recomiendo."
+_RECOMMENDS_IT = re.compile(
+    r"(?<![a-z'])(?<!no )(?:(?:te|os|se) l[oa]s? (?:recomiendo|recomendamos|recomendaria|sugiero|aconsejo)|(?:i|we)(?:'d| would)? (?:recommend|suggest) it)(?![a-z'])"
+)
+#: "¿Y para comer? Un cruasán es delicioso.": a word for one thing, after a question for more.
+_LEAD_NAMES = re.compile(
+    r"^(?: (?:[,¡!]|pues|mira|aqui|hoy|el|la|los|las|un(?:[oa]s?|e)?|nuestr[oa]s?|well|today|the|a|an|our|some|le|les|der|die|das|ein|eine|unser|unsere))* $"
+)
+_PRAISED = re.compile(
+    r"^(?: (?:de la casa|del dia|recien hech[oa]s?|(?:que|,|aqui|hoy)))*"
+    r" (?:es|son|esta|estan|va|van|queda|quedan|sale|salen|is|are|goes|go|est|sont|ist|sind)(?: (?:muy|realmente|siempre|super|tan|very|really|always|tres|sehr))*"
+    r" (?:delicios|ric[oa]|riquisim|buen|perfect|bien|genial|ideal|estupend|fantastic|exquisit|popular|recien|fresc|una? (?:delicia|buen|maravilla|clasico)|lo mejor|nuestr"
+    r"|la especialidad|great|good|lovely|nice|excellent|the best|our|well with|lecker|gut)"
+)
+#: What takes a recommendation back in the same breath: "pero hoy no queda", "but we're out of it".
+_TAKEN_BACK = re.compile(
+    r"(?<![a-z'])(?:pero|aunque|lastima|agotad[oa]s?|no (?:hay|quedan?|tenemos)|se (?:ha|han) acabado|but|though|out of|mais|aber)(?![a-z'])"
+)
+#: "¿Te gusta lo dulce?" is asked of what was recommended, and a yes to it says no more than that.
+_ASKS_TASTE = re.compile(
+    r"^ (?:(?:y|¿|,) )*(?:te|le|os) gustan? (?:mucho )?(?:(?:el|la|lo|los|las) )?(?:(?:sabor(?:es)?|cosas?|comidas?) )?"
+    r"(?:dulces?|salad[oa]s?|chocolate|bolleria)(?: \?)* $"
+)
+
+
+_ARTICLES_BEFORE = re.compile(r"(?: (?:el|la|los|las|un(?:[oa]s?|e)?|nuestr[oa]s?|the|a|an|our|some|le|les|der|die|das|den|ein(?:en?)?))+ $")
+
+
+def _recommended(text: str, named: Sequence[Named], bill: Mapping[str, int], open_to: bool) -> Optional[Tuple[str, Optional[int]]]:
+    """What a statement recommends, and how many of it: one thing, that is not on the bill. None where it does not.
+
+    "Te recomiendo un cruasán, que cuesta 1,80 €." is an offer, though it asks
+    nothing: "sí, por favor" and "quiero uno" both take it. ``open_to``: the
+    character has just asked for something more, and "tengo un cruasán" says
+    what that could be.
+    """
+    if not named or named[0].other or bill.get(named[0].item.id) or _TAKEN_BACK.search(text):
+        return None
+    if any(not bill.get(name.item.id) for name in named[1:]):
+        return None  # "Te recomiendo una napolitana y un zumo", and not "un cruasán con tu café"
+    count, _, _ = take_count(text[: named[0].start])
+    if _RECOMMENDS_IT.search(text[named[0].end:]) is not None:
+        return named[0].item.id, count
+    lead = _ARTICLES_BEFORE.sub(" ", text[: named[0].start])
+    if _LEAD_RECOMMENDS.search(lead):
+        return named[0].item.id, count
+    if open_to and _LEAD_NAMES.match(lead) and _PRAISED.match(text[named[0].end:]):
+        # "¿Y para comer? Los cruasanes están muy ricos.": how many is still to be said.
+        return named[0].item.id, 0 if is_plural(named[0].name, named[0].item) else count
+    if open_to and _LEAD_THERE_IS.search(lead):
+        return named[0].item.id, 0 if count is None and is_plural(named[0].name, named[0].item) else count
+    return None
+
+
 def _spaced(
     order: Order, sentences: Sequence[str], bill: Mapping[str, int], about: Sequence[str],
-    choosing: Optional[Tuple[str, int]] = None,
+    choosing: Optional[Tuple[str, int]] = None, wanted: Mapping[str, int] = {},
 ) -> Asked:
     out = Asked()
     shared = {family.id: family for family in families(order)}
@@ -534,8 +640,16 @@ def _spaced(
     topic: List[str] = []
     #: The last sentence that named items and asked nothing: a recap, if a nod to it is asked for.
     stated = ""
+    #: What the reply has recommended, as long as nothing after it is about something else.
+    tip: Optional[Tuple[str, Optional[int]]] = None
+    #: ...and what before that: "Te recomiendo un café con leche. ¿Y para comer? Un cruasán es delicioso."
+    first_tip = ""
+    #: Its last question asks for something more, and names nothing: "¿y algo para comer?".
+    open_to = False
     for sentence in sentences:
         text = flat(fold(sentence))
+        if " ? " in text:
+            text = _BY_THE_WAY.sub("", text)
         of = topic or ([] if elsewhere else list(about))
         for word in asks_which(order, text):
             # "¿Solo o con leche?", unless it is said of the tea.
@@ -553,6 +667,9 @@ def _spaced(
                 # "Un cruasán, ¿vale?" asks about the croissant.
                 question = before.rstrip(" ,") + " ? "
                 named = names(question)
+            open_to = not named and _SIDE_THING.search(question) is None and (
+                _SOMETHING_MORE.search(question) is not None or _TO_GO_WITH.search(question) is not None
+            )
             if _ASKS_WHAT_GOES.match(question):
                 ids = _ids(named)
                 out.goes, topic = True, ids
@@ -564,8 +681,10 @@ def _spaced(
                 ids = _ids(named)
                 if re.match(r"^ (?:o|u|or) ", question) and any(item not in ids for item in topic):
                     either = True  # "¿Un cruasán? ¿O prefieres la tarta?"
-                    out.either.extend([*out.offers, *ids] if out.offers else [])
+                    first = out.offers or ([tip[0]] if tip is not None else [])
+                    out.either.extend([*first, *ids] if first else [])
                     continue
+                tip = None
                 count, _, lead = take_count(question[: named[0].start])
                 if _LEAD_SWAPS_IT.match(lead):
                     # "El pincho va a tardar. ¿Te lo cambio por una tostada?"
@@ -598,6 +717,11 @@ def _spaced(
                 which.update(_kinds_of(shared, new))
                 continue
             asks, how = _nameless(question), None
+            if tip is not None:
+                # "Te recomiendo un cruasán. ¿Te gusta lo dulce?" "Sí.": how many is still to be said.
+                if open_to:
+                    first_tip = first_tip or tip[0]
+                tip = (tip[0], 0) if _ASKS_TASTE.match(question) else None
             if not asks:
                 how = _WAYS.search(question)  # "Hay cruasanes. ¿Quieres uno con chocolate o de vainilla?"
                 plain = question[: how.start()] + " ? " if how is not None else ""
@@ -620,12 +744,19 @@ def _spaced(
             if not subject and asks == "more" and not elsewhere:
                 subject = list(bill)  # "Me alegro de que te guste. ¿Quieres otro?"
             item = _one_of(order, subject, question, about)
+            if asks in ("one", "wish") and len(set(subject)) > 1 and so_many(question) is None and all(
+                wanted.get(one) and not bill.get(one) for one in subject
+            ):
+                for one in dict.fromkeys(subject):
+                    out.offer(one, wanted[one])  # "¿Cuánto es un té y un cruasán?" "3,40 €. ¿Te los pongo?"
+                out.aside = False
+                continue
             comes = _how(order, item, how.group(0)) if item is not None and how is not None else ()
             if item is None or how is not None and not comes:
                 continue
             count = so_many(question)
             if count is None and _THEM.search(question):
-                count = 0  # "¿Los quieres?"
+                count = wanted.get(item, 0)  # "¿Los quieres?"
             if asks == "count":
                 out.counts.append(item)
             elif asks == "drop":
@@ -637,7 +768,7 @@ def _spaced(
                 out.how = comes
             elif bill.get(item) and _HOW_TO_SERVE.search(question):
                 out.aside = True  # "Un cruasán, apuntado. ¿Lo quieres para llevar?"
-            elif asks == "one" or asks == "wish" and told:
+            elif asks == "one" or asks == "wish" and (told or item in wanted):  # "¿Cuánto cuesta el cruasán?" "1,80 €. ¿Te apetece?"
                 if not bill.get(item):
                     out.offer(item, count)
                     out.how, out.aside = comes, False
@@ -649,8 +780,16 @@ def _spaced(
         elif here:
             topic = asked or _ids(here)  # "Un té, ¿y el cruasán? ¿Lo quieres?"
             stated = "" if is_question(sentence) else text
+            tip = tip if is_question(sentence) else _recommended(text, here, bill, open_to)
         elif _SOMETHING_ELSE.search(text):
-            elsewhere = True
+            elsewhere, tip = True, None
+    if tip is not None and not (out.read or out.goes or either or which or tip[0] in shared):
+        if first_tip not in ("", tip[0]):
+            either = True  # a yes to one of them, or to both
+            out.either.extend([first_tip, tip[0]])
+        else:
+            out.offer(*tip)
+        out.aside = False
     if choosing is not None and choosing[0] in shared and choosing[1]:
         # "Un café para mi amiga." "¿También con leche?" asks about hers, not about the one on the bill.
         hers = [item for item in out.checks if item in shared[choosing[0]].members]
@@ -735,8 +874,10 @@ _KANA_MORE = re.compile(
 #: "お一ついかがですか", "お付けしますか", "一本でよろしいですか": about the item just named.
 _KANA_ONE = re.compile(
     rf"^{_KANA_OPENING}(?:こちら|それ)?(?:も|は|を)?(?:{KANA_COUNT})?(?:も|は|を|、)*(?:いかが|どう(?:です|でしょう)|お?付けし"
-    r"|追加|ご用意し|お持ちし|召し上が|で(?:よろしい|いい|大丈夫)(?:です|でしょう))"
+    r"|追加|ご用意し|お持ちし|召し上が|お?買い(?:上げ|にな|求め)|お求め|ご?購入|になさいます|で(?:よろしい|いい|大丈夫)(?:です|でしょう))"
 )
+#: "150円です。よろしいですか？", to somebody who has asked what it costs.
+_KANA_WILL_IT_DO = re.compile(rf"^{_KANA_OPENING}(?:(?:こちら|これ|それ|そちら)(?:は|で)?、?)?(?:よろしい|いい|大丈夫)(?:です|でしょう)")
 _KANA_DROP_IT = re.compile(rf"^{_KANA_OPENING}(?:こちら|それ)?(?:は|を|も)?{_KANA_CANCEL}")
 #: "いくつお付けしますか", of the item just named: "お砂糖はいくつ" asks for no number of coffees.
 _KANA_HOW_MANY = re.compile(
@@ -758,15 +899,35 @@ _KANA_SWAPPED = re.compile(rf"^(?:を|は)、?(?:お?{_KANA_CANCEL}[^、。]{{0,
 _KANA_CHANGED = re.compile(r"^(?:に|へ)、?(?:ご?変更|お?取り替え|交換|(?:お)?(?:変え|替え|換え|かえ))")
 
 
-def _kana(order: Order, sentences: Sequence[str], bill: Mapping[str, int], about: Sequence[str]) -> Asked:
+#: "おにぎりがおすすめです。": an offer, as it is in Spanish. ("おすすめしません" is none.)
+_KANA_RECOMMENDS = re.compile(r"(?:おすすめ|お勧め|お薦め|オススメ|おススメ|人気)(?!.*(?:しません|できません|ではな|じゃな|ではあり|売り切れ|品切れ))")
+
+
+#: "お食事はいかがですか。": asks for something more, and names nothing...
+_KANA_ANYTHING = re.compile(r"何か|なにか|ほか|他|お?食事|食べ物|お?飲み物")
+#: ..."おにぎりがございます。": and this is what it could be.
+_KANA_THERE_IS = re.compile(rf"^(?:も|が|は)?(?:{KANA_COUNT})?(?:も|が)?(?:ございます|あります)(?!か)")
+
+
+def _kana(
+    order: Order, sentences: Sequence[str], bill: Mapping[str, int], about: Sequence[str], wanted: Mapping[str, int] = {},
+) -> Asked:
     out = Asked()
     topic: List[str] = []
-    elsewhere = False
+    #: The one thing it recommends: an offer, unless it goes on to something else.
+    tip: Optional[str] = None
+    open_to = elsewhere = False
     #: Said and not asked ("おにぎり二つですね。"): stands until a question about something else.
     told: List[str] = []
     for sentence in sentences:
         text, named = compact(order, fold(sentence))
         asks = is_question(sentence)
+        if asks or named:
+            only = _ids(named) if not asks and not any(name.other for name in named) else []
+            offers = _KANA_RECOMMENDS.search(text) or open_to and _KANA_THERE_IS.match(text[text.rfind(ITEM_MARK) + 1:])
+            tip = only[0] if len(only) == 1 and not bill.get(only[0]) and offers else None
+        if asks:
+            open_to = not named and _KANA_ANYTHING.search(text) is not None and _KANA_SIDE_THING.search(text) is None
         out.question += asks
         out.aside = out.aside and not asks
         if not named:
@@ -782,6 +943,10 @@ def _kana(order: Order, sentences: Sequence[str], bill: Mapping[str, int], about
                 out.goes = True
                 continue
             item = subject[0] if len(subject) == 1 else None
+            if item in wanted and not bill.get(item) and _KANA_WILL_IT_DO.match(text):  # type: ignore[arg-type]
+                out.offer(item, wanted[item] or None)  # type: ignore[arg-type, index]
+                out.aside = False
+                continue
             if _KANA_IS_RIGHT.match(text):
                 continue
             # "温めますか。"
@@ -806,7 +971,7 @@ def _kana(order: Order, sentences: Sequence[str], bill: Mapping[str, int], about
                     out.drops.append(item)
             elif _KANA_ONE.match(text):
                 if not bill.get(item):
-                    out.offer(item, count)
+                    out.offer(item, wanted.get(item) or None if count is None else count)
                     continue
                 out.checks.append(item)
                 out.say(item, count)
@@ -823,11 +988,11 @@ def _kana(order: Order, sentences: Sequence[str], bill: Mapping[str, int], about
         gaps = [text[at + 1: until] for at, until in zip(places, [*places[1:], len(text)])]
         last = gaps[-1]
         if len(named) == 2 and _KANA_SWAPPED.match(gaps[0]) and not any(name.other for name in named):
-            gone, wanted = topic[0], topic[-1]
+            gone, instead = topic[0], topic[-1]
             if bill.get(gone) and (_KANA_CHANGED.match(last) or len(gaps[0]) > 2 and _KANA_OFFER.match(last)):
                 out.drops.append(gone)
                 so_far = _KANA_SO_MANY.match(last)
-                out.offer(wanted, value(so_far.group("n")) if so_far is not None else None)
+                out.offer(instead, value(so_far.group("n")) if so_far is not None else None)
                 continue
         either = [gap for gap in gaps[:-1] if _KANA_EITHER.match(gap)]
         if any(gap.strip("、") for gap in either) or either and _ASKS_WHICH.search(text) is not None:
@@ -870,6 +1035,8 @@ def _kana(order: Order, sentences: Sequence[str], bill: Mapping[str, int], about
                     out.say(item, count or None)
         out.aside = asks and out.read == read  # "おにぎりは温めますか。"
     out.checks = [*told, *out.checks]
+    if tip is not None:
+        out.offer(tip, wanted.get(tip) or None)
     return out
 
 
@@ -896,7 +1063,7 @@ _AS_WELL_AS = re.compile(
 )
 #: "¿O además?", "¿los dos?": about what is being talked about, and no more than that.
 _JUST_AS_WELL = re.compile(
-    rf"^ (?:(?:o|u|y|or|and|¿|,|{_AROUND}|{_OFFERS}|quieres?|l[oa]s?) )*(?:ademas|tambien|aparte|l[oa]s dos|amb[oa]s|as well"
+    rf"^ (?:(?:¿|,|{AROUND}|{OFFERS}|l[oa]s?) ){_SOME}(?:ademas|tambien|aparte|l[oa]s dos|amb[oa]s|as well"
     r"|too|also|both)(?: (?:,|cosas|entonces|then|por favor|please))* \? $"
 )
 #: "¿Además del café?": the coffee is what there is already.
@@ -905,6 +1072,8 @@ _BESIDES = re.compile(
     r"|on top of)(?: (?:the|a|your|that))? $"
 )
 _SOMETHING_MORE = re.compile(r"(?<![a-z'])(?:algo|alguna cosa|otra cosa|que mas|anything|something|what else)(?![a-z'])")
+#: ...or for something that goes with it: "¿y para comer?".
+_TO_GO_WITH = re.compile(r"(?<![a-z'])(?:(?:para|de) (?:comer|beber|tomar|picar|merendar|desayunar|acompanar)|to (?:eat|drink|go with))(?![a-z'])")
 #: "ほかに追加はございますか": something else again.
 _KANA_ELSE = re.compile(r"他|ほか|何か|なにか")
 _ASKS_WHICH = re.compile(
@@ -913,7 +1082,7 @@ _ASKS_WHICH = re.compile(
 )
 #: "¿Cómo lo quieres?", "¿qué prefieres?": and not "¿qué quieres comer?".
 _AS_WHAT = re.compile(
-    rf"^(?: (?:{_AROUND}|,|¿))* (?:(?:como|how)(?: (?:te|le|os|l[oa]s?))*(?: {_OFFERS}| gusta| do you (?:take|like|have))"
+    rf"^(?: (?:{AROUND}|,|¿)){_SOME} (?:(?:como|how)(?: (?:te|le|os|l[oa]s?))*(?: {OFFERS}| gusta| do you (?:take|like|have))"
     r"(?: (?:it|that|them|one))?"
     r"|que(?: (?:te|le|os))? prefier[a-z]+|what (?:would|do) you prefer)"
     r"(?: (?:,|tu|usted|por favor|please|entonces|then|hoy|today))* \? $"
@@ -921,15 +1090,15 @@ _AS_WHAT = re.compile(
 _ASKS_HOW_MANY = re.compile(rf"(?<![a-z']){_HOW_MANY}(?![a-z'])|いくつ|何(?:個|本|杯|枚|点|つ)")
 #: Says that the menu does not have it.
 _HAVE_NONE = re.compile(
-    r"(?<![a-z'])(?:(?:no|ya no) (?:(?:me|nos|lo|la|los|las) )?(?:tenemos|tengo|hay|quedan?|vendemos|servimos|hacemos"
-    r"|trabajamos)|(?:solo|solamente|unicamente) (?:tenemos|tengo|hay|servimos|de)|lo siento|sorry|(?:don't|do not) (?:have"
+    r"(?<![a-z'])(?:(?:no|ya no) (?:(?:me|nos|lo|la|los|las) )?(?:tenemos|tengo|hay(?! (?:problema|prisa|de que|duda|nada mejor))|quedan?|vendemos"
+    r"|servimos|hacemos|trabajamos)|(?:solo|solamente|unicamente) (?:tenemos|tengo|hay|servimos|de)|lo siento|sorry|(?:don't|do not) (?:have"
     r"|sell|serve|do)|(?:only|just) (?:have|do)|(?:we're|we are) out|n'(?:avons|en avons|ai|en ai) (?:pas|plus|que)"
     r"|(?:avons|ai) seulement|desole|haben wir (?:leider |hier )?nicht|haben (?:leider )?(?:kein[a-z]*|nur)|leider)(?![a-z'])"
     r"|ありません|ございません|(?:置いて|扱って)(?:い|お)?り?ません|申し訳|あいにく|(?:だけ|のみ)(?:です|と|で|の)"
 )
 #: Asks what the player would like: "¿quieres el solo o el café con leche?" does not say which of them goes.
 _ASKS_WHAT_IS_WANTED = re.compile(
-    rf"(?<![a-z']){_OFFERS}(?![a-z'])|(?<![a-z'])(?:quier[a-z]*|quer[a-z]*|prefier[a-z]*|prefer|want|like)(?![a-z'])"
+    rf"(?<![a-z']){OFFERS}(?![a-z'])|(?<![a-z'])(?:quier[a-z]*|quer[a-z]*|prefier[a-z]*|prefer|want|like)(?![a-z'])"
     r"|なさい|よろし|いかが|(?:ほし|欲し)い|ご用意|お持ち"
 )
 
@@ -988,6 +1157,14 @@ def _asks_place(
     return instead, also
 
 
+#: "Ya tienes un cruasán. ¿Quieres otro?", "¿te refieres al que has pedido, o quieres otro?": of what was named last.
+_ASKS_ONE_MORE = re.compile(
+    r"(?<![a-z'])(?:otr[oa]s?(?: mas)?|un[oa] mas|another(?: one)?|one more)"
+    r"(?= (?:[?,.]|(?:por favor|entonces|tambien|aparte|ademas|para|please|as well|too)(?![a-z']))| $)"
+    r"|(?:もう|あと|追加で)、?(?:一|1|ひと)(?:つ|個|本|杯)|全部で、?(?:二|2|ふた|三|3)(?:つ|個|本|杯)"
+)
+
+
 def _asks_how_many(order: Order, sentences: Sequence[str], questions: Sequence[_Question], items: Set[str]) -> bool:
     """Whether it is asked how many are wanted of ``items``: "¿cuántos te pongo?", "¿uno o dos?", or "¿te pongo dos?"."""
     # "¿Cuántas unidades de té te pongo?": where the name is a small word too, "how many of" says that it is the name.
@@ -1000,6 +1177,14 @@ def _asks_how_many(order: Order, sentences: Sequence[str], questions: Sequence[_
             return True
         if of_it.search(asked.text) is not None:
             return True
+    for index, sentence in enumerate(sentences):
+        folded = fold(sentence)
+        japanese = is_japanese(order, folded)
+        line = compact(order, folded)[0] if japanese else flat(folded)
+        if is_question(sentence) and _ASKS_ONE_MORE.search(line) is not None and _SIDE_THING.search(line) is None:
+            spoken = next((ids for ids in (set(items_in(order, each)) for each in reversed(sentences[: index + 1])) if ids), set())
+            if spoken and spoken <= items:
+                return True
     read = _kana if any(is_japanese(order, fold(sentence)) for sentence in sentences) else _spaced
     out = read(order, sentences, {}, sorted(items))
     said = {item for item in (*out.offers, *out.checks) if out.amounts.get(item)}
@@ -1214,6 +1399,10 @@ def _what_was_open(
     if HOW_MANY in asked:
         one = next((family.id for family in families(order) if set(family.members) == set(asked[HOW_MANY])), None)
         out.counts = [one] if one is not None else asked[HOW_MANY]
+        if len(out.offers) == 1 and bill.get(out.offers[0]) and any(
+            is_question(sentence) and _ASKS_ONE_MORE.search(flat(fold(sentence))) for sentence in sentences
+        ):
+            out.amounts.setdefault(out.offers[0], 1)  # "Ya tienes un cruasán. ¿Quieres otro?"
         # "¿Te pongo dos?" is an offer of two. "¿Quieres cruasanes?" says no number.
         out.offers = [item for item in out.offers if out.amounts.get(item)]
     if WHICH in asked and not out.offers and not out.either:
@@ -1226,6 +1415,11 @@ def _what_was_open(
         out.offers, out.checks, out.drops, out.counts = [], [], [], []
         out.either, out.goes = (off, True) if family is None else ([], False)
         out.choosing = (family.id if family is not None else ANY, -1)
+
+
+def says_none_left(text: str) -> bool:
+    """Whether the character's ``text`` says that there is none of something: "Hoy no quedan cruasanes."."""
+    return any(_HAVE_NONE.search(flat(fold(sentence))) is not None for sentence in split_sentences(straighten(text)))
 
 
 def _offers_ours(order: Order, reply: str, item_id: str, out: Asked) -> None:
@@ -1256,7 +1450,7 @@ def items_in(order: Order, text: str) -> Tuple[str, ...]:
 def read_asked(
     order: Order, text: str, tab: Optional[Mapping[str, int]] = None, about: Sequence[str] = (),
     choosing: Optional[Tuple[str, int]] = None, unclear: Sequence[Tuple[str, str]] = (),
-    placing: Sequence[Tuple[str, int]] = (),
+    placing: Sequence[Tuple[str, int]] = (), wanted: Sequence[Tuple[str, int]] = (),
 ) -> Asked:
     """What the character's ``text`` asks about the items of ``order``.
 
@@ -1264,12 +1458,16 @@ def read_asked(
     named, which "¿Quieres otro?" asks about where the reply names nothing,
     ``choosing`` what it asked for by a word that several items share,
     ``unclear`` what it left open and ``placing`` what of that may take the
-    place of something on the bill (``BillRead``).
+    place of something on the bill (``BillRead``). ``wanted`` is what it asked
+    about, and how many: "¿los quieres?" is said of as many.
     """
     sentences = split_sentences(straighten(text))
     bill = tab or {}
     kana = [sentence for sentence in sentences if is_japanese(order, fold(sentence))]
-    out = _kana(order, sentences, bill, about) if kana else _spaced(order, sentences, bill, about, choosing)
+    out = (
+        _kana(order, sentences, bill, about, dict(wanted)) if kana
+        else _spaced(order, sentences, bill, about, choosing, dict(wanted))
+    )
     if (unclear or placing) and any(is_question(sentence) for sentence in sentences):
         _what_was_open(order, sentences, bill, unclear, placing, out)
     out.what_goes()

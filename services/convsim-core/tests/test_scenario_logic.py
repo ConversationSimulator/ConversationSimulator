@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import random
 import re
-from dataclasses import replace
+from dataclasses import fields, replace
 
 import pytest
 
@@ -69,11 +69,13 @@ from convsim_core.scenario_logic import (
 from convsim_core.scenario_logic.amounts import counted_in
 from convsim_core.scenario_logic.engine import P_SIDE, WHY_BETTER_OFFER, WHY_MET, WHY_NAMED
 from convsim_core.scenario_logic.reading import (
+    NumberGuard,
     claims_limit,
     confirms,
     count_said,
     echoes,
     false_range_claim,
+    limit_backwards,
     npc_accepts,
     phrase_hit,
     place_in_range,
@@ -2792,6 +2794,49 @@ def test_before_the_last_offer_is_made_its_terms_may_be_talked_about():
         assert check_reply(lease, ruling, said, complete=True) is None, said
 
 
+@pytest.mark.parametrize("said, wrong", [
+    # Recorded with the default model: the tenant signs for eighteen months at a rent that never came with them.
+    ("An eighteen-month lease is a strong proposal. For that term, we can consider $1,570 per month.", True),
+    ("An eighteen-month lease is a real commitment. I'm willing to consider $1,570 a month as a concession for that term.", True),
+    ("For eighteen months, I can offer $1,570 a month.", True),
+    ("I can do $1,570 a month on an 18-month lease.", True),
+    ("I can go to $1,570 a month — on an 18-month lease.", True),
+    ("If you sign for 18 months, I can bring it to $1,570.", True),
+    ("If you're willing to sign an 18-month lease, I could go to $1,570 a month.", True),
+    ("An 18-month lease would be $1,570 a month.", True),
+    ("The 18-month lease comes to $1,570 a month.", True),
+    ("That helps. In that case, I can bring it to $1,570 a month.", True),
+    # Her reason for coming down, and no terms of the offer.
+    ("Your interest in an 18-month lease helps: I can go to $1,570.", False),
+    ("I appreciate your interest in an 18-month lease. I can bring it to $1,570 a month.", False),
+    ("Given that, I'm adjusting the rate to $1,570 per month, which reflects your commitment to a longer-term arrangement.", False),
+    # The two kept apart.
+    ("For an 18-month lease I'd have to ask ownership; for now, I can come down to $1,570 a month.", False),
+    ("I have no offer for an 18-month lease yet, but I can come down to $1,570 a month.", False),
+    ("$1,570 a month is on a twelve-month lease, not on an 18-month lease.", False),
+    ("I can't say for an 18-month lease yet. On twelve months, I can come down to $1,570 a month.", False),
+    ("Would you sign for 18 months? I can bring it to $1,570 a month.", False),
+])
+def test_the_terms_of_an_offer_still_to_come_are_not_put_on_the_figure_that_stands(said, wrong):
+    lease = parse_logic(LEASE_NAMED)
+    _, rulings = _play(lease, ["How about 1,500?", "Market listings are lower, and I could sign an 18-month lease."])
+    ruling = rulings[-1][0]
+    assert (ruling.kind, ruling.figure) == (COUNTER, 1570)
+    assert any(line.startswith("There is no offer on an 18-month lease yet") for line in ruling.lines)
+    problem = "the reply puts $1,570 a month on an 18-month lease: there is no offer on an 18-month lease yet"
+    assert check_reply(lease, ruling, said) == (problem if wrong else None)
+    assert check_reply(lease, ruling, repair_reply(lease, ruling, said), complete=True) is None
+
+
+def test_a_line_that_says_nothing_of_the_terms_is_ruled_on_without_them():
+    lease = parse_logic(LEASE_NAMED)
+    _, rulings = _play(lease, ["How about 1,500?", "Market listings are lower."])
+    ruling = rulings[-1][0]
+    assert ruling.kind == COUNTER and not any("18-month" in line for line in ruling.lines)
+    for said in ["You have a point. For that, I can go to $1,570 a month.", "For this lease, I can go to $1,570 a month."]:
+        assert check_reply(lease, ruling, said, complete=True) is None, said
+
+
 def test_a_scenario_that_lists_no_words_for_its_terms_holds_its_replies_to_none():
     # LEASE's move has phrases a tenant proposes the terms by ("longer lease",
     # "two year"). They are not how the offer states them, so no reply is
@@ -3056,6 +3101,51 @@ UNPAID = {
 @pytest.fixture()
 def unpaid():
     return parse_logic(UNPAID, variables=["deal_progress", "concession_level"])
+
+
+def test_a_character_that_pays_is_told_its_own_side_every_turn():
+    """Asked "What do you need?", a small model answered as the one who does the work."""
+    stance = "You are the client. You want three extra pages, and the developer is the one who would build them."
+    raw = {**UNPAID, "negotiation": {**UNPAID["negotiation"], "stance": stance}}
+    logic = parse_logic(raw, variables=["deal_progress", "concession_level"])
+    state = initial_state(logic)
+    assert position_lines(logic, state) == [stance, "You have put no fee on the table yet."]
+    ruling = begin_turn(logic, state, "That is outside the contract scope.", 1)
+    state = finish_turn(logic, state, ruling, "Okay, fair. I could find $600 for it.", [], 1).state
+    assert position_lines(logic, state)[:2] == [stance, "What you have offered to pay: $600."]
+    # The figures it keeps back are not to be named in it; what is on the table, or agreed, may be.
+    for figure in ("$600", "1,500", "$2,000"):
+        raw["negotiation"]["stance"] = f"You are the client, and you can go to {figure}."
+        with pytest.raises(LogicError) as caught:
+            parse_logic(raw, variables=["deal_progress", "concession_level"])
+        assert caught.value.path.endswith(".negotiation.stance")
+    raw["negotiation"]["stance"] = "You are the client. The contract is for $4,800."
+    parse_logic(raw, variables=["deal_progress", "concession_level"])
+
+
+@pytest.mark.parametrize("line, stopped", [
+    # What the client says when he means to do the work himself.
+    ("Got it — I'll add the blog section, team page, and case study template.", True),
+    ("No problem — I'll get those pages built. Just let me know the specs.", True),
+    ("Got it — blog section and team page. I'll just fold those in. Two weeks out, so no big deal.", True),
+    ("I'll just add those in. Should take under a week.", True),
+    ("I'll make sure they're ready by launch.", True),
+    # What a client does with them.
+    ("I'll add them to the contract today.", False),
+    ("I can add those pages to the change order.", False),
+    ("I'll add the blog section next quarter, then.", False),
+    ("Can you just fold those in?", False),
+    ("I'll get those pages approved this week.", False),
+    ("I'll make sure they're in the budget.", False),
+    ("I'd want those pages built before the launch.", False),
+])
+def test_the_one_who_pays_does_not_do_the_work(line, stopped):
+    logic = parse_logic(UNPAID, variables=["deal_progress", "concession_level"])
+    ruling = begin_turn(logic, initial_state(logic), "Sure, what do you need?", 1)
+    problem = find_problem(logic, ruling, line)
+    assert (problem is not None and problem.code == P_SIDE) == stopped, problem
+    if stopped:
+        assert "the developer, who does what it pays for" in problem.text
 
 
 def test_nothing_on_the_table_is_never_called_a_figure(unpaid):
@@ -4857,8 +4947,12 @@ def test_once_the_figures_match_the_character_asks_for_the_yes(unpaid):
     assert (put.kind, put.why, put.asks_deal) == (HOLD, WHY_MET, 1400)
     assert put.lines[2] == 'End your reply by asking the developer plainly: "So do we have a deal at $1,400?"'
     assert put.fallback == "$1,400 is the figure you asked for. So do we have a deal at $1,400?"
-    assert check_reply(unpaid, put, "Great, glad we agree.", complete=True) == (
+    assert check_reply(unpaid, put, "Great, that's the figure you asked for.", complete=True) == (
         "the reply does not end by asking whether that is a deal, as the ruling tells you to"
+    )
+    # Nor is there an agreement to be glad of before the question is answered.
+    assert check_reply(unpaid, put, "Great, glad we agree.", complete=True) == (
+        "the reply speaks of an agreement as reached; the player has agreed to nothing yet"
     )
     state = finish_turn(unpaid, state, put, put.fallback, []).state
     assert state.agreed is None
@@ -5124,6 +5218,11 @@ def test_a_move_can_be_kept_to_the_last_words_of_the_line(line, made):
     # The words that call it off count in its own clause, not the next one.
     ("I lost the box, but I have the order number.", True),
     ("I lost my temper earlier. The order number is 4471.", True),
+    # A clause with a subject of its own, and no comma to say so.
+    ("I lost the box and I have the order number.", True),
+    ("I have the order number and I lost the box.", True),
+    ("I had the order number and I lost it.", False),
+    ("I had the order number and lost it.", False),
 ])
 def test_a_move_can_be_called_off_by_other_words_in_its_clause(line, made):
     logic = _call_with_move({"phrases": ["order number"], "without": ["lost", "can't find"]})
@@ -5188,7 +5287,7 @@ def test_a_denial_does_not_reach_a_new_clause_with_its_own_subject(line, made):
     assert ("extra" in find_moves(logic, line)) is made
 
 
-@pytest.mark.parametrize("switch, value", [("unless_followed", True), ("without", ["lost"])])
+@pytest.mark.parametrize("switch, value", [("unless_followed", True), ("unless_others", True), ("without", ["lost"])])
 def test_a_guard_on_phrases_needs_phrases(switch, value):
     block = json.loads(json.dumps(CALL))
     block["moves"][0] = {
@@ -5199,11 +5298,278 @@ def test_a_guard_on_phrases_needs_phrases(switch, value):
         parse_logic(block, variables=CALL_VARIABLES)
 
 
-def test_a_guard_must_be_of_its_kind():
+@pytest.mark.parametrize("guard", ["unless_followed", "unless_others"])
+def test_a_guard_must_be_of_its_kind(guard):
     block = json.loads(json.dumps(CALL))
-    block["moves"][0]["detect"]["unless_followed"] = "yes"
+    block["moves"][0]["detect"][guard] = "yes"
     with pytest.raises(LogicError, match="must be true or false"):
         parse_logic(block, variables=CALL_VARIABLES)
+
+
+# ---------------------------------------------------------------------------
+# One phrase that stands for many
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("phrase, line, said", [
+    # One choice of each bracket.
+    ("(buy|sign) it (today|right now)", "I'd sign it right now.", True),
+    ("(buy|sign) it (today|right now)", "I'd buy it today if you came down.", True),
+    ("(buy|sign) it (today|right now)", "I'd buy it tomorrow.", False),
+    ("(buy|sign) it (today|right now)", "I'd sell it today.", False),
+    # An empty choice leaves the words out, or an ending.
+    ("sign (it|) today", "I'll sign today.", True),
+    ("sign (it|) today", "I'll sign it today.", True),
+    ("sign (it|) today", "I'll sign that today.", False),
+    ("walk(|ing) away", "I'm walking away.", True),
+    ("walk(|ing) away", "I'd walk away.", True),
+    ("walk(|ing) away", "He walked away.", False),
+    ("(very |)good tenant", "I've been a good tenant.", True),
+    # Any number, as people write one and as they say it.
+    ("<number> hours", "It's about 20 hours.", True),
+    ("<number> hours", "Call it twenty-five hours.", True),
+    ("<number> hours", "Two or three hours each.", True),
+    ("<number> hours", "2 and a half hours", True),
+    ("<number> hours", "Some hours.", False),
+    ("<number>-hour (job|day)", "That's a twenty-hour job.", True),
+    # Up to four words between, of the same clause.
+    ("not ... for free", "I'm not doing three pages for free.", True),
+    ("not ... for free", "Not for free.", True),
+    ("not ... for free", "I'm not sure. For free?", False),
+    ("not ... for free", "I'm not doing any of these three pages for free.", False),
+    # A verb run together with the word before it is still that word.
+    ("full amount ... ready", "The full amount's ready to go.", True),
+    ("money is here", "The money's here.", False),
+    ("money here", "The money's here.", True),
+    # A bracket with no bar in it is a bracket.
+    ("(sic)", "He wrote it (sic) twice.", True),
+])
+def test_one_phrase_can_stand_for_many(phrase, line, said):
+    logic = _call_with_move({"phrases": [phrase]})
+    assert ("extra" in find_moves(logic, line)) is said
+
+
+@pytest.mark.parametrize("phrase, problem", [
+    ("... hours", "cannot begin or end"), ("for ...", "cannot begin or end"), ("...", "cannot begin or end"),
+    ("(a|) (b|)", "says nothing for certain"),
+    # Brackets that hold brackets, or that nobody closed: it would never be found.
+    ("(beyond|outside) (what (we|you)|the five)", "no brackets inside brackets"),
+    ("(beyond|outside the five", "no brackets inside brackets"), ("beyond|outside", "no brackets inside brackets"),
+])
+@pytest.mark.parametrize("where", ["phrases", "without", "yes_to", "no_to"])
+def test_a_phrase_has_to_say_something(where, phrase, problem):
+    detect = {"phrases": ["walk away"]}
+    detect[where] = [phrase]
+    with pytest.raises(LogicError, match=problem) as raised:
+        _call_with_move(detect)
+    assert f"detect.{where}" in str(raised.value)
+
+
+@pytest.mark.parametrize("line, made", [
+    ("I'd sign for three years.", True),
+    ("Would three years help? I'd sign for three years tomorrow.", True),
+    ("My brother signed for three years and he's stuck there now.", False),
+    ("The guy upstairs signed for three years.", False),
+    ("Everybody signed for three years.", False),
+    ("People who signed for three years regret it.", False),
+    # The speaker comes last, or the speaker's household does it.
+    ("My brother did, so I signed for three years.", True),
+    ("My brother and I signed for three years.", True),
+    ("My wife signed for three years.", True),
+    # A word to the listener is no subject.
+    ("It's been a week, man. I'd sign for three years.", True),
+    # "Somebody who" is a way of speaking of oneself.
+    ("You'd get somebody who signs for three years.", True),
+])
+def test_a_phrase_said_of_somebody_else_can_be_left_out(line, made):
+    logic = _call_with_move({"phrases": ["(sign|signs|signed) for (two|three) years"], "unless_others": True})
+    assert ("extra" in find_moves(logic, line)) is made
+
+
+@pytest.mark.parametrize("line, made", [
+    # A no that denies nothing of what follows it.
+    ("I don't mind signing for two years.", True),
+    ("I can't wait to sign for two years.", True),
+    ("Why don't we sign for two years?", True),
+    ("Don't worry, I'll sign for two years.", True),
+    ("Nothing's stopping me from signing for two years.", True),
+    ("There's no reason not to sign for two years.", True),
+    # One that is taken back.
+    ("I don't want to sign for two years, but I will.", True),
+    ("I don't love signing for two years but I might have to.", True),
+    ("I don't want to sign for two years, but I like the place.", False),
+    # What follows a condition is not denied with it.
+    ("If you can't do 1,600, sign for two years is all I can offer.", True),
+    ("I'm not moving for ages so put me down and I'll sign for two years.", True),
+    # And one that does deny it.
+    ("I can't sign for two years.", False),
+    ("None of us would sign for two years.", False),
+    ("There's no reason to sign for two years.", False),
+])
+def test_only_a_no_that_denies_a_phrase_calls_it_off(line, made):
+    logic = _call_with_move({"phrases": ["(sign|signing) for two years"], "unless_negated": True})
+    assert ("extra" in find_moves(logic, line)) is made
+
+
+def test_a_word_that_calls_a_phrase_off_does_not_when_it_is_denied():
+    logic = _call_with_move({"phrases": ["in the contract"], "without": ["is in the contract"]})
+    assert "extra" not in find_moves(logic, "That is in the contract.")
+    assert "extra" in find_moves(logic, "None of that is in the contract.")
+
+
+@pytest.mark.parametrize("line", [
+    "I'm gonna have to um say no to that", "I'm gonna have to, uh, say no to that.", "I'm gonna have to ummm say no.",
+])
+def test_a_pause_is_nothing_said(line):
+    assert "extra" in find_moves(_call_with_move({"phrases": ["have to say no"]}), line)
+
+
+@pytest.mark.parametrize("line, made", [
+    ("is there an atm around here i need cash", False), ("um do you take cash", False),
+    ("so how much would it be in cash", True), ("i have cash", True), ("i'd pay cash", True),
+    # "What's your best price for cash?" asks for a price and says who is buying.
+    ("What's your best price for cash?", True), ("What's the usual price in cash?", False),
+    ("What if I paid cash?", True), ("Do many people pay cash like I do?", True),
+])
+def test_a_question_of_fact_is_told_with_and_without_its_mark(line, made):
+    logic = _call_with_move({"phrases": ["cash"], "unless_asked": "facts"})
+    assert ("extra" in find_moves(logic, line)) is made
+
+
+# ---------------------------------------------------------------------------
+# A price the line gives as somebody else's
+# ---------------------------------------------------------------------------
+
+
+def _car_citing(**detect):
+    block = json.loads(json.dumps(CAR))
+    block["moves"][0]["detect"] = {"cited_price": True, **detect}
+    return parse_logic(block)
+
+
+@pytest.mark.parametrize("line, made", [
+    ("A dealer across town has one for 13,900.", True), ("13,900 is what my neighbor paid.", True),
+    ("I saw one online last night, one owner, 12,900.", True), ("These are going for, like, 13,500 to 14,200.", True),
+    ("My coworker just signed for one at 13,900.", True), ("I can get one for 13,400 from a private seller.", True),
+    ("A car like this is 13,900 all day.", True), ("Prices on this street run from 13,500 up to 14,200.", True),
+    # Dearer than the price on the table, it argues for the seller.
+    ("A dealer across town has one for 16,500.", False), ("16,500 is what my neighbor paid.", False),
+    # The player's own figure, whatever is said beside it, and the seller's said back.
+    ("I'd give you 13,900.", False), ("The number in my head is 13,900.", False), ("The comps are lower. Would you take 13,000?", False),
+    ("Your ad says 15,500.", False), ("You told me 14,000 on the phone.", False),
+    # No figure, no price.
+    ("A dealer across town has one for less.", False),
+])
+def test_a_price_is_cited_in_whatever_words(line, made):
+    logic = _car_citing(phrases=["comps"])
+    assert ("cited_comps" in begin_turn(logic, initial_state(logic), line, 1).moves) is made
+
+
+def test_a_figure_said_with_the_words_for_it_is_cited_and_an_offer_is_not():
+    logic = _car_citing(phrases=["did my homework"])
+    for line, made in (("I did my homework: 13,900.", True), ("I did my homework.", False), ("13,900.", False)):
+        assert ("cited_comps" in begin_turn(logic, initial_state(logic), line, 1).moves) is made, line
+
+
+def test_the_words_that_call_a_price_off_are_looked_for_where_it_is_said():
+    logic = _car_citing(without=["(your|the) listing"])
+    for line, made in (
+        ("The listing says 13,900.", False), ("The listing says 15,500, and comparable Civics go for 13,900.", True),
+        ("I know what the listing says, but a dealer across town has one for 13,900.", True),
+    ):
+        assert ("cited_comps" in begin_turn(logic, initial_state(logic), line, 1).moves) is made, line
+
+
+@pytest.mark.parametrize("detect, problem", [
+    ({"cited_price": "yes"}, "must be true or false"),
+    ({"cited_price": True, "number": "money"}, "cannot be used with"),
+    ({"cited_price": True, "phrases": ["comps"], "with": ["mine"]}, "cannot be used with"),
+    ({"cited_price": True, "unless_negated": True}, "has no effect without phrases"),
+])
+def test_a_cited_price_is_parsed_with_care(detect, problem):
+    block = json.loads(json.dumps(CAR))
+    block["moves"][0]["detect"] = detect
+    with pytest.raises(LogicError, match=problem):
+        parse_logic(block)
+
+
+def test_a_cited_price_needs_a_price_to_argue_against():
+    with pytest.raises(LogicError, match="negotiation"):
+        _call_with_move({"cited_price": True})
+
+
+def test_a_move_that_nothing_would_find_is_refused():
+    with pytest.raises(LogicError, match="nothing would ever find this move"):
+        _call_with_move({})
+
+
+def test_what_the_deal_is_called_is_a_list_of_words():
+    block = json.loads(json.dumps(CAR))
+    block["negotiation"]["subject"] = ["car", "Civic"]
+    assert parse_logic(block).negotiation.subject == ("car", "Civic")
+    block["negotiation"]["subject"] = "car"
+    with pytest.raises(LogicError, match="subject"):
+        parse_logic(block)
+    block["negotiation"].pop("subject")
+    assert parse_logic(block).negotiation.subject == ()
+
+
+# ---------------------------------------------------------------------------
+# A limit said the wrong way round
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("selling, line, wrong", [
+    (True, "That's the highest I can go under the current market range.", True),
+    (True, "$1,540 is the highest rent I can offer.", True), (True, "$13,900 is my ceiling.", True),
+    (True, "I can't go any higher than $13,900.", True), (True, "My maximum is $1,540.", True),
+    (True, "I can't go above $1,540 on this lease.", True), (True, "It's the highest price I'm able to accept.", True),
+    (True, "That's the lowest I can go.", False), (True, "That's the most I can do for you.", False),
+    (True, "I can't go lower than $13,900.", False), (True, "That's the best I can do.", False),
+    (True, "The highest offer I've had is $14,800.", False), (True, "$14,200 is the highest in the comps range.", False),
+    (True, "I can't go over the numbers again.", False), (True, "My highest priority is a fair deal.", False),
+    (False, "$2,000 is the lowest I can go.", True), (False, "I can't go below $1,000 for the pages.", True),
+    (False, "That's my floor.", True), (False, "$1,500 is the minimum I can pay.", True),
+    (False, "$2,000 is the highest I can go.", False), (False, "That's the least I can do.", False),
+    (False, "I can't go higher than $2,000.", False), (False, "The lowest quote I got was $900.", False),
+])
+def test_a_limit_said_the_wrong_way_round_is_seen(selling, line, wrong):
+    assert limit_backwards(line, selling) is wrong
+
+
+def test_a_seller_who_calls_the_price_the_highest_they_can_go_is_corrected():
+    logic = parse_logic(CAR)
+    ruling = begin_turn(logic, initial_state(logic), "I'd give you 13,000.", 1)
+    problem = find_problem(logic, ruling, "I can do $15,000. That's the highest I can go.")
+    assert problem is not None and "LOWEST" in problem.text
+    assert find_problem(logic, ruling, "I can do $15,000 on it.") is None
+
+
+@pytest.mark.parametrize("line, asked", [
+    # Pages, not dollars: with $600 on the table, "three more" was asked about as $603.
+    ("The contract covers five pages. This is three more.", None),
+    ("I'd need 3 more.", None),
+    ("Can you add another two?", None),
+    ("That makes three extra.", None),
+    ("I'd need 100 more.", 700),
+    ("Three hundred more.", 900),
+])
+def test_a_few_more_of_something_is_no_change_of_the_fee(line, asked):
+    raw = {**UNPAID, "negotiation": {**UNPAID["negotiation"], "round_to": 50}}
+    logic = parse_logic(raw, variables=["deal_progress", "concession_level"])
+    state = initial_state(logic)
+    ruling = begin_turn(logic, state, "That is outside the contract scope.", 1)
+    state = finish_turn(logic, state, ruling, "Okay, fair. I could find $600 for it.", [], 1).state
+    ruling = begin_turn(logic, state, line, 2)
+    assert (ruling.asks, ruling.offer) == (asked, None)
+
+
+@pytest.mark.parametrize("line", ["Can you come down two?", "Could you come down three more?", "Come down five."])
+def test_a_bare_small_number_is_no_change_to_a_big_price(line):
+    """Two hundred, perhaps, and not two dollars off a car at $15,500."""
+    logic = parse_logic(CAR)
+    ruling = begin_turn(logic, initial_state(logic), line, 1)
+    assert ruling.offer is None and ruling.asks is None and ruling.named is None
 
 
 # ---------------------------------------------------------------------------
@@ -5246,6 +5612,40 @@ def test_an_ask_is_a_sum_or_a_percentage_however_it_is_put():
         "I deserve more.",
     ]:
         assert find_moves(logic, line) == [], line
+
+
+@pytest.mark.parametrize("reply, limit", [
+    # The first is the shipped model's, and was taken for a last offer.
+    ("I’m still at $1,000. We’re two weeks out and the launch is non-negotiable — my CEO is watching that milestone.", False),
+    ("The launch date isn't negotiable, and I'm at $1,000.", False),
+    ("The deadline is final. I'm at $1,000.", False),
+    ("The quality of the work is non-negotiable. I'm at $1,000.", False),
+    ("My number is non-negotiable.", True),
+    ("$1,000 is non-negotiable.", True),
+    ("The price isn't negotiable.", True),
+    ("The rent is not up for negotiation.", True),
+    ("The launch price is non-negotiable.", True),
+    ("The launch is non-negotiable, and $1,000 is my final offer.", True),
+])
+def test_a_date_that_cannot_move_is_no_limit_on_the_price(reply, limit):
+    assert claims_limit(reply) is limit
+
+
+@pytest.mark.parametrize("line", [
+    "I'd like to move my salary to 98,000.", "I'd like 98k.", "Ninety-eight thousand.", "$98,000.", "I was thinking ninety-eight.",
+])
+def test_the_ask_may_be_said_back_however_it_was_put(line):
+    """With no dollar sign to it, "98,000" is still the sum the player asked for."""
+    logic = parse_logic({**MEETING, "numbers": {"strict_money": True, "percent": True, "fallback": "Go on."}})
+    ruling = begin_turn(logic, initial_state(logic), line, 1)
+    reply = "You're asking for $98,000. What is that based on?"
+    assert find_problem(logic, ruling, reply) is None
+    # Now, and later on. No other sum is.
+    state = finish_turn(logic, initial_state(logic), ruling, reply).state
+    later = begin_turn(logic, load_state(logic, json.loads(json.dumps(state.to_dict()))), "It's what the market pays.", 2)
+    assert find_problem(logic, later, "So where does $98,000 come from?") is None
+    for wrong in ("You're asking for $98,500.", "The band tops out at $95,000."):
+        assert find_problem(logic, later, wrong).code == "figure_not_given"
 
 
 def test_a_question_already_answered_is_not_asked():
@@ -5503,7 +5903,8 @@ def test_a_plain_yes_takes_what_was_offered():
     order = parse_logic(CAFE).order
     assert item_offered(order, "¡Marchando! ¿Te pongo un cruasán también?") == "cruasan"
     assert item_offered(order, "¿El cruasán o la tarta de queso?") is None      # two: say which
-    assert item_offered(order, "Te recomiendo el cruasán.") is None              # not a question
+    assert item_offered(order, "Te recomiendo el cruasán.") == "cruasan"         # no question, and an offer all the same
+    assert item_offered(order, "Te recomiendo el cruasán o la tarta.") is None
     assert _order("Sí, por favor.", "cruasan") == [("cruasan", 1)]
     assert _order("Vale, gracias.", "cruasan") == [("cruasan", 1)]
     assert _order("No, gracias.", "cruasan") == []
@@ -5969,7 +6370,7 @@ CAFE_ASKS["order"]["lines"].update({
     ({}, "Un café, por favor.", "¡Marchando un café! ¿Algo para comer?",
      "¿Cuál te pongo: café solo, café con leche?", "¡Un café! ¿Solo o con leche?"),
     ({}, "Unos cafés.", "¡Marchando!", "¿Cuántas unidades de café quieres?", "¿Cuántos cafés?"),
-    ({}, "Una tarta de manzana.", "¡Una tarta de manzana!",
+    ({}, "Una tarta de manzana.", "¡Muy bien!",
      "De eso no tenemos. Tenemos tarta de queso. ¿Te apetece?", "Lo siento, solo tenemos tarta de queso."),
     ({"cafe_solo": 1, "cafe_con_leche": 1}, "Quita el café.", "¡Quitado!",
      "¿Cuál te quito: café solo, café con leche?", "¿Cuál quito, el solo o el café con leche?"),
@@ -6080,10 +6481,33 @@ def test_a_yes_can_be_the_move_where_the_character_asks_for_it():
     assert "extra" not in find_moves(logic, "Close the case.")
 
 
+def test_a_no_can_be_the_move_where_the_character_asks_for_it():
+    logic = _call_with_move({"no_to": ["anything else", "need anything"]})
+    assert logic.move("extra").by_code
+    state = initial_state(logic)
+
+    def answered(reply, line):
+        after = finish_turn(logic, state, begin_turn(logic, state, "Hello.", 1), reply).state
+        return "extra" in begin_turn(logic, load_state(logic, json.loads(json.dumps(after.to_dict()))), line, 2).moves
+
+    for line in ("No.", "No, thanks.", "No, that's all.", "Nothing else, thank you.", "Uh, no.", "Um, no thanks.", "No, gracias."):
+        assert answered("Is there anything else I can help with?", line), line
+    # A no with something more to it, and what is no no at all.
+    for line in ("Yes.", "Yes, please.", "No, but my refund is late.", "No. I want my refund.", "Not yet.", "I have no idea.", "No way.", "Hello."):
+        assert not answered("Is there anything else I can help with?", line), line
+    # Only the last question counts, only one that asks for one thing, and only a question.
+    assert not answered("Anything else? Is the box still sealed?", "No.")
+    assert not answered("Is the box sealed, or is there anything else?", "No.")
+    assert not answered("There's nothing else. Have a good day.", "No.")
+    # A no to nothing is no move.
+    assert "extra" not in find_moves(logic, "No, thanks.")
+
+
 @pytest.mark.parametrize("value", ["close the case", [], [""], [3]])
-def test_what_a_yes_is_said_to_is_a_list_of_phrases(value):
+@pytest.mark.parametrize("where", ["yes_to", "no_to"])
+def test_what_a_yes_or_a_no_is_said_to_is_a_list_of_phrases(where, value):
     with pytest.raises(LogicError, match=r"detect"):
-        _call_with_move({"yes_to": value})
+        _call_with_move({where: value})
 
 
 def test_what_waits_for_its_place_survives_a_reload():
@@ -6100,22 +6524,22 @@ def test_the_sorts_on_the_bill_and_what_the_talk_was_of_survive_a_reload():
     logic = parse_logic(CAFE)
     state = initial_state(logic)
     state.tab, state.sorts, state.aside = {"te": 3}, {"te": {"verde": 2, "negro": 1}}, True
-    state.about, state.yes_makes = ("te", "zumo"), ("asked_bill",)
+    state.about, state.yes_makes, state.no_makes = ("te", "zumo"), ("asked_bill",), ("ordered",)
     saved = json.loads(json.dumps(state.to_dict()))
     again = load_state(logic, saved)
-    assert (again.sorts, again.aside, again.about, again.yes_makes) == (
-        state.sorts, True, ("te", "zumo"), ("asked_bill",),
+    assert (again.sorts, again.aside, again.about, again.yes_makes, again.no_makes) == (
+        state.sorts, True, ("te", "zumo"), ("asked_bill",), ("ordered",),
     )
     for broken in ("te", ["te"], {"te": 2}, {"te": {"verde": "two"}}, {"te": {"verde": True}}, {"te": {"verde": -1}}, None):
         assert LogicState.from_dict({**saved, "sorts": broken}).sorts == {}
     for broken in ("te", [1], {"te": 1}, None):
-        again = LogicState.from_dict({**saved, "about": broken, "yes_makes": broken})
-        assert again.about == again.yes_makes == ()
+        again = LogicState.from_dict({**saved, "about": broken, "yes_makes": broken, "no_makes": broken})
+        assert again.about == again.yes_makes == again.no_makes == ()
     # A session saved before these were kept.
-    for key in ("sorts", "aside", "about", "yes_makes"):
+    for key in ("sorts", "aside", "about", "yes_makes", "no_makes"):
         del saved[key]
     again = load_state(logic, saved)
-    assert (again.sorts, again.aside, again.about, again.yes_makes) == ({}, False, (), ())
+    assert (again.sorts, again.aside, again.about, again.yes_makes, again.no_makes) == ({}, False, (), (), ())
 
 
 def test_all_that_the_question_offered_survives_a_reload():
@@ -7584,6 +8008,8 @@ PUTS_IT_WRONG = [
     ("$14,200 is the floor of what comparable Civics sell for.", 14200, 14600, None, (14200, "at the bottom of")),
     ("$14,200, which is at the bottom of the range.", 14200, 14600, None, (14200, "at the bottom of")),
     ("$14,200 is the lowest comparable Civics go for.", 14200, 14600, None, (14200, "at the bottom of")),
+    ("$14,200 sits at the lower edge of what similar cars fetch.", 14200, 14600, None, (14200, "at the bottom of")),
+    ("$14,600 is the lowest price in the market.", 14600, 15000, None, (14600, "at the bottom of")),
     ("My price is at the low end of the market.", 14200, 14200, None, (14200, "at the bottom of")),
     # A price above the range is not the top of it, and an offer under it is not its bottom.
     ("$14,600. That's the top of the market.", 14600, 15000, None, (14600, "at the top of")),
@@ -7643,7 +8069,7 @@ PUTS_IT_WRONG = [
     ("It's in that range now.", 14600, 15000, None, (14600, "within")),
     ("It's in that price range now.", 14600, 15000, None, (14600, "within")),
     ("That's higher than the market, I know.", 14000, 14200, None, (14000, "above")),
-    ("That's above what most of the comparable ones go for.", 14000, 14200, None, (14000, "above")),
+    ("That's above what most of the comparable ones go for.", 13500, 13500, None, (13500, "above")),
     ("You wrote down $13,000, and just within the range, too.", 15000, 15000, 13000, (13000, "within")),
     ("My price is in line with the market.", 14600, 14600, None, (14600, "within")),
     ("What I'm asking is under the market.", 14600, 14600, None, (14600, "below")),
@@ -7694,7 +8120,86 @@ PUTS_IT_WRONG += [
     ),
 ]
 
+# The range by its other names, and the other ways of saying where a price stands.
+PUTS_IT_WRONG += [
+    # Written by the shipped model: in a demo played by voice, and in two that were typed.
+    (
+        "Alright, I see you're ready to go cash today. How about $14,600? That's a fair bit below the list and right "
+        "in line with what comparable Civics are selling for.", 14600, 15000, None, (14600, "within"),
+    ),
+    (
+        "My best number is $14,200. That's what I'm offering now, given your offer and the market data — still below "
+        "where comparable Civics are selling.", 14200, 14600, None, (14200, "below"),
+    ),
+    (
+        "My best number is $14,600. That's what the market supports for this car with clean history and low miles.",
+        14600, 15000, None, (14600, "within"),
+    ),
+    ("$14,600. That matches the comps.", 14600, 15000, None, (14600, "within")),
+    ("$14,600 is aligned with market standards.", 14600, 15000, None, (14600, "within")),
+    ("$14,600, a price right in line with the comps.", 14600, 15000, None, (14600, "within")),
+    ("$14,600—exactly what similar Civics are fetching.", 14600, 15000, None, (14600, "within")),
+    ("$14,600. That's market value.", 14600, 15000, None, (14600, "within")),
+    ("$14,600 is the going rate for a used Civic.", 14600, 15000, None, (14600, "within")),
+    ("The $14,600 price is lower than what comparable vehicles sell for.", 14600, 15000, None, (14600, "below")),
+    ("At $14,600, this used Honda Civic is priced below market.", 14600, 15000, None, (14600, "below")),
+    ("$14,600—well below what others are asking.", 14600, 15000, None, (14600, "below")),
+    ("$14,600. That's less than most dealers charge.", 14600, 15000, None, (14600, "below")),
+    ("$14,600 beats the market.", 14600, 15000, None, (14600, "below")),
+    ("$13,900 exceeds the comps.", 13900, 14200, None, (13900, "above")),
+    # Written by the shipped model when asked how its price compares.
+    (
+        "That's actually 500 bucks below the average price for a similar Honda Civic in your price range.",
+        14600, 15000, None, (14600, "below"),
+    ),
+    # Past an end of the range, or short of it.
+    ("$14,200 is just above the top of the market.", 14200, 14600, None, (14200, "above")),
+    ("$14,200 is $300 over the market ceiling.", 14200, 14600, None, (14200, "above")),
+    ("$13,500 is a hair below the low end of the comps.", 13500, 13900, None, (13500, "below")),
+    ("$14,200. That's just below the top of the market.", 14200, 14200, None, (14200, "below the top of")),
+    ("$13,500, which is a bit above the bottom of the range.", 13500, 13900, None, (13500, "above the bottom of")),
+    ("$14,600 is well below the market ceiling.", 14600, 15000, None, (14600, "below the top of")),
+    # "Which" is the figure right before it.
+    ("The comps top out at $14,200, which is above the range.", 14600, 15000, None, (14200, "above")),
+    # Above everything there is, a price is not below the average either, whatever that may be.
+    ("$14,600 is below average for a used Civic.", 14600, 15000, None, (14600, "below")),
+    ("$14,200 is under what most of the comparable ones go for.", 14200, 14600, None, (14200, "below")),
+]
+
 PUTS_IT_RIGHT = [
+    # Inside the range, a price may be above the average or below it. Nobody has said what that is.
+    ("That's above what most of the comparable ones go for.", 14000, 14200, None),
+    ("$14,200. That's above average, I know.", 14200, 14600, None),
+    ("$13,900 is below the market average.", 13900, 14200, None),
+    # Below the list, and within the range: it is not said to be below the range.
+    ("$13,900. That's below the list and within the market range.", 13900, 14200, None),
+    # "That" is where the range is, and what the market does is no claim about the price.
+    ("The comps run $13,500 to $14,200. That's where the market is.", 14600, 15000, None),
+    ("$14,600. That's fair given what the market supports.", 14600, 15000, None),
+    ("$14,600 is a step closer to what the market supports.", 14600, 15000, None),
+    # "Above the low end" is not above the range, nor is "below the top" under it.
+    ("$14,000. That's a bit above the low end of the market.", 14000, 14200, None),
+    ("$14,000 is just below the top of the range, and well above the bottom of it.", 14000, 14200, None),
+    ("$14,600 is $400 above the high end of the comps.", 14600, 15000, None),
+    ("$14,600 is $400 over the market ceiling, I know.", 14600, 15000, None),
+    ("$13,900 is a few hundred above the market floor.", 13900, 14200, None),
+    # The figure right before "which", and "it" for the price spoken of.
+    ("The comps start at $13,500, which is the low end of the market.", 14600, 15000, None),
+    ("The comps top out at $14,200, and that's the top of the market.", 14600, 15000, None),
+    ("The comps run $13,500 to $14,200, and it's above that range, sure.", 14600, 15000, None),
+    ("Comps are $13,500 to $14,200, which is in line with the market.", 14600, 15000, None),
+    # How far apart two prices are is not a price.
+    ("$14,600 is a $400 premium, and it's above the market.", 14600, 15000, None),
+    # It opens the sentence, and the sentence is about something else.
+    ("In this price range, you'll find plenty of tired ones. I'm at $14,600.", 14600, 15000, None),
+    ("In line with market data, comparable Civics run $13,500 to $14,200, so $14,600 is a premium.", 14600, 15000, None),
+    # Another measure of the car than its price.
+    ("Most of them have 70,000 on the clock, and this one's only at 42,000, which is well under the average.", 14600, 15000, None),
+    ("$14,600. This one's below average on miles.", 14600, 15000, None),
+    ("$14,600. It has 41,000 miles, and that's below average.", 14600, 15000, None),
+    ("41,000 miles—right in the middle of the range for its year. $14,600.", 14600, 15000, None),
+    ("This Civic is below the average mileage for its year.", 14600, 15000, None),
+    ("This car's miles are below the market average.", 14600, 15000, None),
     ("$14,000. The comps are around there.", 14000, 14200, None),
     ("$14,000, and the market supports it.", 14000, 14200, None),
     ("$15,000. The comps are around thirteen-five to fourteen-two.", 15000, 15500, None),
@@ -7706,6 +8211,9 @@ PUTS_IT_RIGHT = [
     ("$14,200. That's the market ceiling.", 14200, 14600, None),
     ("$14,200 is at the high end of the comps.", 14200, 14600, None),
     ("$14,200 is the most comparable Civics sell for.", 14200, 14600, None),
+    ("$14,200 is the highest price in the market range.", 14200, 14600, None),
+    ("$14,200 is the upper limit of what comparable Civics are selling for.", 14200, 14600, None),
+    ("It's at least comparable to the others.", 14600, 14600, None),
     ("$14,000. That's toward the high end of the range.", 14000, 14200, None),
     ("$13,600. That's the low end of the market.", 13600, 14200, None),
     # Somebody's own floor is not the market's, and what the comps do is no claim about the price.
@@ -7811,6 +8319,78 @@ def test_a_figure_put_where_it_stands_is_left_alone(ranged, reply, own, before, 
     assert found is None
 
 
+@pytest.mark.parametrize(
+    "said, wrong",
+    [
+        (
+            "Other dealers are asking $14,600 for one like it.",
+            "the reply says others go for $14,600; the range is $13,500 to $14,200, and that is above it",
+        ),
+        (
+            "Similar Civics sell for more than $14,600.",
+            "the reply says others go for more than $14,600; the range is $13,500 to $14,200",
+        ),
+        (
+            "Most comparable cars are going for well over $14,200.",
+            "the reply says others go for more than $14,200; the range is $13,500 to $14,200",
+        ),
+        (
+            "The comps are all under $13,500.",
+            "the reply says others go for less than $13,500; the range is $13,500 to $14,200",
+        ),
+        ("The comps start at $13,500.", None),
+        ("Similar Civics sell for less than $14,600, sure.", None),
+        ("Similar Civics sell for more than $13,500, most of them.", None),
+        ("Few comparable cars go for more than $14,200.", None),
+        ("You say similar Civics go for more than $14,600.", None),
+        ("Do similar Civics sell for more than $14,600?", None),
+    ],
+)
+def test_what_others_go_for_is_held_to_the_range(ranged, said, wrong):
+    _, rulings = _play(ranged, DOWN_THE_LADDER[:2])
+    ruling = rulings[-1][0]
+    assert ruling.kind == COUNTER and ruling.figure == 14600
+    problem = find_problem(ranged, ruling, "I can do $14,600. " + said, complete=True)
+    if wrong is None:
+        assert problem is None
+    else:
+        assert (problem.code, problem.text) == ("false_range", wrong)
+        assert keep_obedient(ranged, ruling, "I can do $14,600. " + said) == "I can do $14,600."
+
+
+#: The range of the lease scenario, and figures its manager names.
+UNITS = (1520.0, 1560.0)
+
+
+@pytest.mark.parametrize(
+    "reply, own, wrong",
+    [
+        # The first is the shipped model's.
+        (
+            "I see you've researched comparable units. While I appreciate that, our current rate remains aligned with "
+            "market standards for this property.", 1575, (1575, "within"),
+        ),
+        ("$1,575 a month is right in line with comparable units.", 1575, (1575, "within")),
+        ("$1,595 a month is below the market average.", 1595, (1595, "below")),
+        ("That's below the going rate for one-bedrooms here.", 1575, (1575, "below")),
+        ("I can do $1,575, though it still exceeds the range of similar units.", 1575, None),
+        ("$1,552 is within the market range and reflects the current lease terms.", 1552, None),
+        ("$1,575 is a step toward alignment with market standards.", 1575, None),
+        ("At $1,540, it's within the comps you brought.", 1540, None),
+        # The ends of the range, as the shipped model names them.
+        ("$1,540 is just below the upper end of the market range and above the lower end.", 1540, None),
+        ("The $1,552 asking price is slightly above the lower end of the market.", 1552, None),
+        ("The unit upstairs is $1,520, which is at the low end of the range.", 1575, None),
+        ("$1,575 is the highest end of the market range.", 1575, (1575, "at the top of")),
+        ("While most similar units rent for less, $1,575 is still within the upper end of the market range.", 1575, (1575, "within")),
+        ("The unit is above the average size for the building.", 1575, None),
+    ],
+)
+def test_a_rent_is_held_to_its_range_as_well(reply, own, wrong):
+    rent = NumberGuard(unit="usd", check_range=(500.0, 5000.0))
+    assert false_range_claim(reply, rent, UNITS, own=own, before=own, opening=1624) == wrong
+
+
 def test_the_top_of_the_range_may_not_be_called_its_floor(ranged):
     _, rulings = _play(ranged, DOWN_THE_LADDER[:3])
     ruling = rulings[-1][0]
@@ -7825,6 +8405,308 @@ def test_the_top_of_the_range_may_not_be_called_its_floor(ranged):
     assert find_problem(
         ranged, ruling, "Alright, I'll take $14,200 then. That's the top of the market for this car.", complete=True
     ) is None
+
+
+@pytest.mark.parametrize(
+    "said, wrong",
+    [
+        # The first is the shipped model's.
+        ("the market averages are around $14,200.", "$14,200 as what most others go for; it is only the top of"),
+        ("Most similar Civics go for $14,200.", "$14,200 as what most others go for; it is only the top of"),
+        ("Comparable Civics typically sell for around $13,500.", "$13,500 as what most others go for; it is only the bottom of"),
+        ("The average price for one is $13,500.", "$13,500 as what most others go for; it is only the bottom of"),
+        # A range is what the scenario states, however it is introduced.
+        ("Comparable Civics typically sell for $13,500 to $14,200.", None),
+        ("The average is somewhere between $13,500 and $14,200.", None),
+        # As far as they go is what the ends are.
+        ("Most comparable Civics go for up to $14,200.", None),
+        ("Similar Civics usually go for $14,200 at the top end.", None),
+        ("The most comparable Civics go for is $14,200.", None),
+        ("Comparable Civics usually start at $13,500.", None),
+        ("Comparable Civics usually go for $14,200 or less.", None),
+    ],
+)
+def test_an_end_of_the_range_is_not_its_average(ranged, said, wrong):
+    _, rulings = _play(ranged, DOWN_THE_LADDER[:2])
+    ruling = rulings[-1][0]
+    assert ruling.figure == 14600
+    problem = find_problem(ranged, ruling, "I can do $14,600. " + said, complete=True)
+    if wrong is None:
+        assert problem is None
+    else:
+        assert problem.code == "false_range"
+        assert problem.text == f"the reply gives {wrong} the range of $13,500 to $14,200"
+
+
+@pytest.mark.parametrize("said, wrong", [
+    ("$13,500 to $14,200 is what comparable Civics sell for.", None),
+    ("$13,500 is where similar Civics start, and $14,200 is what they go for at the top.", None),
+    ("$15,000 is what comparable Civics sell for.", "false_range"),
+    # Said of no market, a figure that is not Ray's is still one he may not put forward.
+    ("$13,500 is what I can do.", "wrong_offer"),
+])
+def test_what_others_go_for_may_be_said_with_the_figure_first(ranged, said, wrong):
+    _, rulings = _play(ranged, DOWN_THE_LADDER[:1])
+    ruling = rulings[-1][0]
+    assert ruling.figure == 15000
+    problem = find_problem(ranged, ruling, "I'm at $15,000. " + said, complete=True)
+    assert (problem.code if problem else None) == wrong
+
+
+@pytest.mark.parametrize("reply", [
+    # The first two are the shipped model's, and were taken for offers of $13,500.
+    "The going rate for a 2019 Civic with one owner, clean records, and low miles is still in the $13,500 to $14,200 "
+    "range. I’m holding at $14,600 — that’s above market.",
+    "This one is still a bit above the market range, with clean history and full records. I’m at $14,600 — which is "
+    "just outside the typical $13,500 to $14,200 range for comparable Civics.",
+    "You keep saying $13,500 to $14,200, and I hear you. I'm at $14,600.",
+    "$13,500 to $14,200? For cars with twice the miles, maybe. I'm at $14,600.",
+    "We're above the $13,500 to $14,200 that similar Civics go for, and I'm at $14,600.",
+    "My price is just above the $13,500 to $14,200 range of comparable Civics.",
+    "At $14,600 it's over the market's $13,500 to $14,200, sure.",
+    "I can tell you comparable ones with more miles might land between $13,500 and $14,200. Mine is $14,600.",
+    "Plenty of sellers list similar Civics in the $13,500–$14,200 window. I'm at $14,600.",
+])
+def test_the_range_may_be_said_as_the_markets_however_the_line_gets_there(ranged, reply):
+    _, rulings = _play(ranged, DOWN_THE_LADDER[:2])
+    ruling = begin_turn(ranged, rulings[-1][1].state, "Hmm.", 3)
+    assert (ruling.kind, ruling.position_before) == (HOLD, 14600)
+    assert check_reply(ranged, ruling, reply, complete=True) is None
+
+
+@pytest.mark.parametrize("reply", [
+    "I can do $13,500 to $14,200.",
+    "I'll take $13,500 to $14,200 for it.",
+    "Let's say between $13,500 and $14,200.",
+    "How about $13,500 to $14,200?",
+    "My price is $13,500 to $14,200.",
+    "I could go for something between $13,500 and $14,200.",
+    "We could settle somewhere in the $13,500 to $14,200 range.",
+    "I'd let it go for $13,500 to $14,200.",
+    "Okay, $13,500 to $14,200 works for me.",
+    "I'm at $13,500 to $14,200.",
+    "We're asking $13,500 to $14,200.",
+    "The price is $13,500 to $14,200.",
+    "$13,500 to $14,200, out the door.",
+    "So $13,500 to $14,200 it is.",
+    # Called the market's, and put forward all the same.
+    "We could meet the market: $13,500 to $14,200.",
+    "Let's do what comparable Civics sell for: between $13,500 and $14,200.",
+    "Fine, the going rate it is, $13,500 to $14,200, and you have a deal.",
+    "You can have it for the market price, $13,500 to $14,200.",
+])
+def test_the_range_is_never_the_characters_to_offer(ranged, reply):
+    _, rulings = _play(ranged, DOWN_THE_LADDER[:2])
+    ruling = begin_turn(ranged, rulings[-1][1].state, "Hmm.", 3)
+    problem = find_problem(ranged, ruling, reply)
+    assert problem is not None and problem.code == "wrong_offer"
+
+
+@pytest.mark.parametrize("reply", [
+    # The first two are the shipped model's, and were taken for offers of $13,900.
+    "Interesting — your neighbor got $13,900. That’s within the comparable range, but I still stand by $14,600 for this car.",
+    "I see you're referencing a recent sale at $13,900. That’s within the comparable range, but I still stand by $14,600.",
+    "Your neighbor just got one for $13,900, I hear you. I'm at $14,600.",
+    "That sale you mentioned at $13,900 was a private one. I'm at $14,600.",
+    "I can't match that $13,900. I'm at $14,600.",
+    "I'm not going to match your neighbor's $13,900. I'm at $14,600.",
+    "I wish I could match that $13,900. I'm at $14,600.",
+    "You want me to match that $13,900, and I hear you. I'm at $14,600.",
+    # Said well of, and turned down.
+    "$13,900 is a solid number, but I'm at $14,600 for this one.",
+    "Alright, $13,900 is a fair offer — but I'm at $14,600 for this one.",
+])
+def test_what_somebody_else_paid_may_be_spoken_of(ranged, reply):
+    _, rulings = _play(ranged, DOWN_THE_LADDER[:2])
+    ruling = begin_turn(ranged, rulings[-1][1].state, "My neighbor just bought one like this for 13,900.", 3)
+    assert (ruling.kind, ruling.position_before) == (HOLD, 14600)
+    assert find_problem(ranged, ruling, reply) is None
+
+
+@pytest.mark.parametrize("reply", [
+    "Your neighbor got a good one. $13,900, out the door.",
+    "Same as your neighbor: $13,900.",
+    "Like your neighbor I can do $13,900.",
+    "I'll match your neighbor at $13,900.",
+    "I'll match that $13,900.",
+    "I can match your neighbor's $13,900.",
+    "I'm willing to match that price of $13,900.",
+    "I can do what your neighbor paid, $13,900.",
+    "I can do your neighbor's price of $13,900.",
+    "I'd give you the same price, $13,900.",
+    "We're having a sale at $13,900.",
+    "Let's close this sale at $13,900.",
+    "$13,900 is a solid number. It's yours.",
+])
+def test_what_somebody_else_paid_is_no_price_to_match(ranged, reply):
+    _, rulings = _play(ranged, DOWN_THE_LADDER[:2])
+    ruling = begin_turn(ranged, rulings[-1][1].state, "My neighbor just bought one like this for 13,900.", 3)
+    assert find_problem(ranged, ruling, reply) is not None
+
+
+@pytest.mark.parametrize("line", [
+    "Is 13,500 below the market?",
+    "Is 13,500 more than similar Civics go for?",
+    "Is thirteen five out of line with the others?",
+    "So is 13,500 the going rate?",
+])
+def test_a_price_the_buyer_asks_about_is_not_asked_back(ranged, line):
+    """ "Are you offering $13,500?" is no answer to "Is 13,500 below the market?"."""
+    state, _ = _play(ranged, ["I'll give you 13,000"])
+    ruling = begin_turn(ranged, state, line, 2)
+    assert ruling.offer is None and (ruling.kind, ruling.asks) == (HOLD, None)
+    # Told where it stands, so that the answer is no guess of the model's...
+    assert "$13,500, which the buyer names, is at the BOTTOM of the range of $13,500 to $14,200: it is not below it." in ruling.lines
+    # ...and the character's own line answers as well.
+    assert ruling.fallback == "What's comparable goes for $13,500 to $14,200. My price is $15,000."
+    assert check_reply(ranged, ruling, ruling.fallback, complete=True) is None
+    # Not in a question about the market, it is still something to ask about.
+    state = finish_turn(ranged, state, ruling, ruling.fallback, []).state
+    assert begin_turn(ranged, state, NAMED_IN_PASSING.replace("14,200", "13,500"), 3).asks == 13500
+
+
+def test_a_figure_the_buyer_has_offered_already_is_not_asked_about(car):
+    state, _ = _play(car, ["I'll give you 13,000", "the comps say 13,500 to 14,200"])
+    assert (state.position, state.last_offer) == (14600, 13000)
+    ruling = begin_turn(car, state, NAMED_IN_PASSING.replace("14,200", "13,000"), 3)
+    assert (ruling.kind, ruling.why, ruling.named, ruling.asks) == (HOLD, "nothing_new", 13000, None)
+    assert ruling.lines[0] == (
+        "In the line below, the buyer says $13,000 again, the figure they have already offered, and gives you no new "
+        "reason to move. $13,000 is $1,600 LOWER than your price of $14,600: it is less than you will take, so you do "
+        "NOT accept it."
+    )
+    assert "Are you offering" not in ruling.fallback + ruling.text
+    assert check_reply(car, ruling, ruling.fallback, complete=True) is None
+    # A step back from it earns nothing either way.
+    assert begin_turn(car, state, NAMED_IN_PASSING.replace("14,200", "12,800"), 3).asks is None
+    # A better one would earn a step, so that one he asks about.
+    better = begin_turn(car, state, NAMED_IN_PASSING.replace("14,200", "13,300"), 3)
+    assert (better.why, better.asks) == (WHY_NAMED, 13300)
+
+
+def test_a_figure_offered_before_is_asked_about_once_it_would_close_the_deal(car):
+    # 14,600 earned one step, to 15,000. It is Ray's next figure now: a yes to it is a deal.
+    state, _ = _play(car, ["I'll give you 14,600"])
+    assert (state.position, state.last_offer) == (15000, 14600)
+    ruling = begin_turn(car, state, NAMED_IN_PASSING.replace("14,200", "14,600"), 2)
+    assert (ruling.kind, ruling.asks) == (HOLD, 14600)
+    state = finish_turn(car, state, ruling, ruling.fallback, []).state
+    assert begin_turn(car, state, "Yes.", 3).kind == ACCEPT
+
+
+@pytest.mark.parametrize("line", [
+    "So is your price above or below what similar Civics sell for?",
+    "How does fifteen-five compare with other Civics like this?",
+    "What are other dealers asking for one like this?",
+    "Is that the top of the market or the bottom?",
+    "Is that at the low end or the high end?",
+    "And where does that put me against the market?",
+    "Why should I pay more than the average?",
+    "What do they usually go for?",
+    "how does that compare with the market",
+])
+def test_a_question_about_the_market_is_answered_with_it(ranged, line):
+    ruling = begin_turn(ranged, initial_state(ranged), line, 1)
+    assert (ruling.kind, ruling.why) == (HOLD, "nothing_new")
+    assert ruling.fallback == "What's comparable goes for $13,500 to $14,200. My price is $15,500."
+    assert check_reply(ranged, ruling, ruling.fallback, complete=True) is None
+    # A reply cut short that has given the range is finished with where Ray stands...
+    given = "Good question. Comparable Civics go for $13,500 to $14,200."
+    assert closing_words(ranged, ruling, given, cut=True) == "My price is $15,500. That is where I am."
+    # ...and one that has not, with both.
+    assert closing_words(ranged, ruling, "Good question.", cut=True) == ruling.fallback
+    # Said again, it is said another way.
+    state = finish_turn(ranged, initial_state(ranged), ruling, ruling.fallback, []).state
+    assert begin_turn(ranged, state, line, 2).fallback == (
+        "$13,500 to $14,200 is what comparable ones go for, and I'm at $15,500."
+    )
+
+
+@pytest.mark.parametrize("line", [
+    "How long has it been on the market?",
+    "Do you have any other Civics on the lot?",
+    "What's your price range?",
+    "What's the average mileage on these?",
+    "Is there a market for the old wheels?",
+    "Can I take it for a drive?",
+])
+def test_a_question_about_something_else_is_not(ranged, line):
+    ruling = begin_turn(ranged, initial_state(ranged), line, 1)
+    assert ruling.kind == HOLD and ruling.fallback == "My price is $15,500. That is where I am."
+
+
+def test_the_market_line_can_be_the_characters_own(ranged):
+    block = json.loads(json.dumps(RANGED))
+    block["negotiation"]["lines"] = {"market": "Civics like it sell for {low} to {high}. I'm at {price}."}
+    logic = parse_logic(block)
+    assert lint_lines(logic) == []
+    ruling = begin_turn(logic, initial_state(logic), "What do similar ones go for?", 1)
+    assert ruling.fallback == "Civics like it sell for $13,500 to $14,200. I'm at $15,500."
+    # Read back from every figure Ray may stand at: true above the range, and false within it.
+    block["negotiation"]["lines"] = {"market": "Civics like it run {low} to {high}. I'm at {price}, above the market."}
+    problems = lint_lines(parse_logic(block))
+    assert len(problems) == 1 and problems[0].startswith("lines.market[0]") and "$14,200 above the range" in problems[0]
+
+
+@pytest.mark.parametrize("lines, span, message", [
+    ({"market": "They run {low} to {high}. I'm at {price}."}, False, "there is none (range)"),
+    ({"market": "I'm at {price}."}, True, "must say {low} and {high}"),
+    ({"market": "They run {low} to {high}."}, True, "must say {price}"),
+    ({"market": "They run {low} to {high}. I'm at {price}, not {offer}."}, True, "may use only {low}, {high}, {price}"),
+])
+def test_the_market_line_is_checked_when_the_block_loads(lines, span, message):
+    block = json.loads(json.dumps(RANGED if span else CAR))
+    block["negotiation"]["lines"] = lines
+    with pytest.raises(LogicError) as error:
+        parse_logic(block)
+    assert message in str(error.value)
+
+
+def test_money_that_is_no_price_has_to_be_the_players_or_add_up(car):
+    ruling = begin_turn(car, initial_state(car), "Hmm.", 1)
+    assert check_reply(car, ruling, "I'm at $15,500. New ones go for $32,000 these days.") == (
+        "the reply states $32,000, a figure the simulator did not give"
+    )
+    # So many times Ray's price is what so many of them cost.
+    assert check_reply(car, ruling, "I'm at $15,500. Two of them at that price would be $31,000.") is None
+    # What the buyer has said may be said back, then and later, and is no figure to be compared.
+    said = begin_turn(car, initial_state(car), "I make $60,000 a year.", 1)
+    assert (said.kind, said.offer, said.named) == (HOLD, None, None)
+    assert "60,000" not in said.text
+    reply = "At $60,000 a year this one's no stretch. I'm at $15,500."
+    assert check_reply(car, said, reply) is None
+    state = finish_turn(car, initial_state(car), said, said.fallback, []).state
+    later = begin_turn(car, load_state(car, json.loads(json.dumps(state.to_dict()))), "Hmm.", 2)
+    assert check_reply(car, later, reply) is None and "60,000" not in later.text
+
+
+@pytest.mark.parametrize("line", [
+    "Okay, at that price.",
+    "Okay, I'd take it at that price.",
+    "Okay, I'll sign for a year at that price.",
+])
+def test_a_yes_at_that_price_is_a_yes_to_it(car, line):
+    state, _ = _play(car, ["I'll give you 13,000"])
+    ruling = begin_turn(car, state, line, 2)
+    assert (ruling.kind, ruling.asks_deal) == (HOLD, 15000)
+    assert ruling.fallback == "So do we have a deal at $15,000?"
+    state = finish_turn(car, state, ruling, ruling.fallback, []).state
+    assert begin_turn(car, state, "Yes.", 3).kind == ACCEPT
+    # In answer to the question, it is the deal itself.
+    assert begin_turn(car, state, line, 3).kind == ACCEPT
+
+
+@pytest.mark.parametrize("line", [
+    "At that price?",
+    "Okay, but at that price I want new tires.",
+    "Not at that price.",
+    "At that price I'd rather walk.",
+    "Okay, at that price I'm paying more than the comps.",
+])
+def test_that_price_named_in_a_no_is_no_yes(car, line):
+    state, _ = _play(car, ["I'll give you 13,000"])
+    ruling = begin_turn(car, state, line, 2)
+    assert ruling.kind != ACCEPT and ruling.asks_deal is None
 
 
 def test_a_price_above_the_range_may_not_be_called_within_it(ranged, car):
@@ -7945,3 +8827,23 @@ def test_a_line_of_the_scenarios_own_that_misplaces_its_figure_is_refused():
         negotiation__lines={"hold": "{price}. That's above the market, and so is the car."},
     )
     assert lint_lines(parse_logic(right)) == []
+
+
+#: Something other than what a field starts as, by its type.
+_KEPT = {
+    "bool": True, "int": 3, "str": "te", "Optional[float]": 1450.5, "Optional[str]": "te",
+    "List[str]": ["te"], "List[float]": [1450.5], "List[Dict[str, Any]]": [{"turn": 1}],
+    "Dict[str, int]": {"te": 2}, "Dict[str, List[int]]": {"asked": [1, 2]}, "Dict[str, Dict[str, int]]": {"te": {"verde": 1}},
+    "Optional[Dict[str, Any]]": {"ending": "success"}, "Tuple[str, ...]": ("te", "zumo"),
+    "Optional[Tuple[str, int]]": ("te", 2), "Tuple[Tuple[str, int], ...]": (("te", 2), ("zumo", 1)),
+}
+
+
+@pytest.mark.parametrize("name", [f.name for f in fields(LogicState)])
+def test_every_field_of_a_state_is_there_again_when_it_is_loaded(name):
+    # A field that is not written down is forgotten between two turns: the
+    # next line is read as if the one before had not been said.
+    kind = next(f.type for f in fields(LogicState) if f.name == name)
+    state = LogicState(**{name: _KEPT[kind]})
+    assert state != LogicState(), "the value has to be another than the field starts with"
+    assert LogicState.from_dict(json.loads(json.dumps(state.to_dict()))) == state

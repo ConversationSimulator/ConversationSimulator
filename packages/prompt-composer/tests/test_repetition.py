@@ -78,6 +78,13 @@ class TestWords:
         assert words("¿Te gustaría un café?") == ["te", "gustaría", "un", "café"]
         assert words("") == [] and words(None) == []  # type: ignore[arg-type]
 
+    def test_a_figure_is_one_word(self):
+        """Split at its comma, "$1,595" shared a word with "$1,575", and that word made a run of six out of five."""
+        assert words("I'm at $1,595, or 1.80 €.") == ["im", "at", "1595", "or", "180"]
+        before = "I'm adjusting the rent to $1,595 a month as a compromise."
+        assert not check_repetition("I'm adjusting the rent to $1,575, given how long you've been here.", [before]).flagged
+        assert check_repetition("I'm adjusting the rent to $1,595 a month, as I said.", [before]).flagged
+
     def test_shared_runs_are_maximal_and_do_not_overlap(self):
         a = words("we do have new tires on hand so that could be nice")
         b = words("honestly we do have new tires on hand today")
@@ -88,7 +95,7 @@ class TestWords:
     def test_ending_question_is_the_last_sentence(self):
         assert ending_question(RAY_T4) == tuple(words("What's the smallest you'd be open to for the car?"))
         assert ending_question("Okay. That works for me.") is None
-        assert ending_question("The total is 8.50 euros, okay?") == ("the", "total", "is", "8", "50", "euros", "okay")
+        assert ending_question("The total is 8.50 euros, okay?") == ("the", "total", "is", "850", "euros", "okay")
         assert ending_question("¿Algo más?”") == ("algo", "más")
 
     def test_trigram_similarity(self):
@@ -530,7 +537,7 @@ class TestJapanese:
 
         assert words("いらっしゃい ラーメン") == list("いらっしゃい") + list("ラーメン")
         # Latin, digits and accents inside the same line keep their words.
-        assert words("Café 2.50 です") == ["café", "2", "50", "で", "す"]
+        assert words("Café 2.50 です") == ["café", "250", "で", "す"]
 
     def test_a_line_said_again_is_caught(self):
         from convsim_prompt.repetition import check_repetition
@@ -553,6 +560,19 @@ class TestJapanese:
             "おにぎりはこちらにございます。", ["お茶はあちらにございます。"]
         ).flagged
         assert not check_repetition("はい。何ですか？", ["いいえ。何ですか？"]).flagged
+
+    def test_a_line_over_again_but_for_its_figures(self):
+        from convsim_prompt.repetition import check_repetition, same_but_for_figures
+
+        before = ["I can come down to $15,000 on this one.", "She's a one-owner car. We have her at $15,500."]
+        again = "I can come down to $14,600 on this one."
+        assert same_but_for_figures(again, before) and same_but_for_figures(again, before[::-1])
+        # A character's own line may go on so: the figure is what is new.
+        assert not check_repetition("I can do $14,600 on it.", ["I can do $15,000 on it."]).flagged
+        assert not same_but_for_figures("All right, $14,600, out the door.", before)
+        # Two lines back, and no further.
+        assert not same_but_for_figures(again, ["Hi.", "Let me see.", *before])
+        assert not same_but_for_figures(again, [])
 
     def test_english_and_spanish_thresholds_are_unchanged(self):
         from convsim_prompt.repetition import ending_question, length_scale, words

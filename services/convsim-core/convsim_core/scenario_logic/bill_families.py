@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, Collection, Dict, List, Mapping, Optional, Tuple
 
-from .bill_names import NUMBER, ONE_PERSON, QUANTITIES, Named, items_named, name_pattern
+from .bill_names import NUMBER, ONE_PERSON, QUANTITIES, Named, is_absent, items_named, name_pattern
 from .model import Order, OrderItem
 from .text import fold
 
@@ -62,7 +62,9 @@ _NO_NAME = frozenset({
 @functools.lru_cache(maxsize=32)
 def families(order: Order) -> Tuple[Family, ...]:
     """The words of the menu that name more than one item."""
-    names = {item.id: list(dict.fromkeys(fold(phrase) for phrase in item.phrases)) for item in order.items}
+    names = {
+        item.id: list(dict.fromkeys(fold(phrase) for phrase in item.phrases)) for item in order.items if not is_absent(item.id)
+    }
     whole = {name for known in names.values() for name in known}
     longer = [
         (item_id, name, name.split()) for item_id, known in names.items() for name in known
@@ -173,6 +175,30 @@ class SoFar:
     follows: bool = False
     #: The character asked whether what is on the bill is right.
     checked: bool = False
+    #: The character's question is about an item: what it offers, or how many of it.
+    asked: bool = False
+    #: It asked what else there is to be, or nothing at all: "¿Algo más?", and not "¿Con mantequilla?".
+    what_else: bool = False
+    #: Nothing that is being talked about is had with milk, but for the coffee: "¿te pongo un cruasán?"
+    no_milk: bool = True
+    #: The word that several items share, and the one of them that is offered, where the line starts by answering that.
+    offered: Mapping[str, str] = field(default_factory=dict)
+
+
+_MILK = re.compile(r"(?<![a-z])(?:leche|milk|lait|milch)(?![a-z])")
+#: What is had with milk, other than coffee.
+_WITH_MILK = re.compile(
+    r"(?:(?:hot|iced|black|green) )?(?:te|tes|teas?|the|tee|infusion(?:es)?|manzanilla|chai|matcha|chocolates?|cacao|cocoa|cereal(?:es)?"
+    r"|avena|porridge|batidos?|smoothies?)(?: [a-z]+)*"
+)
+
+
+def takes_milk(order: Order, item_id: str) -> bool:
+    """Whether "con leche" can be how the item is had, and no coffee: a tea, and not a croissant."""
+    item = order.item(item_id)
+    if item is None or any(item_id in family.members for family in families(order)):
+        return False
+    return any(_WITH_MILK.fullmatch(fold(phrase)) is not None for phrase in item.phrases)
 
 
 #: How one is wanted, between the word and the rest: "un café grande, con leche".
@@ -200,10 +226,16 @@ _LEADS_IN = re.compile(
 )
 #: "Dos con leche": with nothing else being talked about, that many of what the menu has with milk.
 _BY_NUMBER = re.compile(rf" {NUMBER} $")
+_ALL_OF_THEM = re.compile(rf" (?:l[oa]s|the|all) {NUMBER} $")
 #: And where one of its items has been named: a second one.
 _GOES_ON = re.compile(
     rf" (?:(?:y|e|and|mas|por|for) (?:(?:el|los|the) )?(?:{NUMBER}|otr[oa]s?(?: {NUMBER})?|another)|otr[oa]s?(?: {NUMBER})?"
     r"|another) $"
+)
+#: Between the things of a list: ", uno con leche y una tostada".
+_AFTER_A_COMMA = re.compile(rf" , (?:(?:el|los|the) )?{NUMBER} $")
+_AND_ONE_MORE = re.compile(
+    rf"^ (?:, (?:(?:y|e|and) )?|(?:y|e|and) ){NUMBER} (?!(?:con|sin|with|without|para|for|de|of|mas|more|solo|sola)(?![a-z]))[a-z]"
 )
 #: Or what puts it right: "perdón, uno con leche".
 _PUTS_RIGHT = re.compile(
@@ -226,6 +258,10 @@ _HAD_IT = rf"(?:era|eran|it was|{_WANTED_IT})"
 #: "Lo quiero con leche", "ponmelo con leche": the pronoun is the word that was left out.
 _PRONOUN = re.compile(rf"(?<= )(?:(?P<who>me|nos|te|le|os) )?l[oa]s? (?=(?P<verb>[a-z]+) $)")
 _JOINED_PRONOUN = re.compile(r"(?<= )(?P<verb>(?:pon|ponga|da|de|trae|traiga|sirve|sirva|prepara)(?:me|nos))l[oa]s? $")
+#: "Sí, pero...", and what may close such a line.
+_YES_BUT = r" (?:(?:pues|bueno|ay|ah|,) )*(?:si|yes|vale|claro|ok|okay)(?: ,)? (?:pero|but)"
+_CLOSES = r"[,.!…]|por favor|porfa|please|gracias|thanks|si puede ser|si es posible"
+_STIRRED_IN = r"(?:azucar|hielo|sacarina|espuma|canela|sugar|ice)"
 #: How far back what leads in is looked for, in characters.
 _FAR_ENOUGH = 48
 
@@ -262,6 +298,10 @@ class _Patterns:
     not_that: Tuple[re.Pattern[str], ...]
     #: "Lo quería solo."
     wanted: re.Pattern[str]
+    #: "Sí, pero sin leche.", of the one that is offered.
+    but_so: re.Pattern[str]
+    #: The whole of an answer to an offer: "solo, por favor", "no, uno con leche".
+    by_itself: re.Pattern[str]
     #: "El café lo quería solo."
     its_word: re.Pattern[str]
     #: Whose one is, before what it is: "para mi amiga, solo", "el otro lo quiero con leche".
@@ -278,7 +318,7 @@ def _patterns(family: Family) -> Optional[_Patterns]:
         return None
     long = "|".join(re.escape(part) for part, _ in family.parts if " " in part) or r"(?!)"
     short = "|".join(re.escape(part) + "(?:e?s)?" for part, _ in family.parts if " " not in part) or r"(?!)"
-    part = rf"(?P<part>(?:{long})(?![a-z0-9'])|(?:{short}){_SHORT_ENDS})"
+    part = rf"(?P<part>(?:{long})(?![a-z0-9'])|(?:{short}){_SHORT_ENDS}|(?<= un )(?:{short})(?= (?:para|for) ))"
     words = "|".join(family.words)
     any_part = rf"(?:{long}|{short})"
     refused = rf"(?P<not>{any_part})(?![a-z0-9'])"
@@ -287,12 +327,18 @@ def _patterns(family: Family) -> Optional[_Patterns]:
     return _Patterns(
         part=re.compile(rf"(?<= ){part}"),
         apart=re.compile(rf"(?<= )(?P<word>(?:{words})s?) (?:{_BETWEEN} )+{part}"),
-        choice=re.compile(rf" (?:{any_part}|[a-z]+)(?: ,(?: (?:{any_part}|[a-z]+))?)* (?:o|u|or) {any_part} \? "),
+        choice=re.compile(rf" (?:{any_part}|[a-z]+)(?: ,(?: (?:(?:{long})|[a-z]+))?)* (?:o|u|or) {any_part} \? "),
         not_that=(
             re.compile(rf"(?<= )(?:no|not) (?:{_WAS} )?{refused}(?: (?:[,.]|sino|pero|but|mejor|y|and|{_WAS}))* {part}"),
             re.compile(rf"(?<= )(?:{_WAS} )?{part}(?: (?:[,.]|y|and|pero|but))* (?:no|not) (?:{_WAS} )?{refused}"),
         ),
         wanted=re.compile(rf"(?<= ){_HAD_IT} {part}"),
+        but_so=re.compile(rf"^(?P<yes>{_YES_BUT} )(?:(?:l[oa]s?|me|que|mejor|it|make|{_VERBS}) )*{part}(?=(?: (?:{_CLOSES}))* $)"),
+        by_itself=re.compile(
+            rf"^(?P<lead> (?:(?:[,.…]|si|yes|vale|claro|ok|okay|no|mejor|perdon|pues|bueno|yo|me|nos|l[oa]|{_WANTED_IT}|{_VERBS}) ){{0,12}}?)"
+            rf"(?P<one>(?:un|uno|una|one) )?{part}(?P<rest>(?: (?:{_CLOSES}|(?:y|e|con|sin) (?:(?:un poco de|poc[oa]|much[oa]) )?{_STIRRED_IN}))*"
+            rf" (?:(?:y|e|and) {NUMBER} .*)?)$"
+        ),
         its_word=re.compile(rf"(?<= )(?P<word>(?:{words})s?)(?: ,)? {_HAD_IT} {part}"),
         whose=re.compile(
             rf"(?<= )(?:(?P<rest>{_THE_REST})|(?P<other>{_THE_OTHER})|{_FOR_ONE}|{_ONES_OWN}|{ONE_PERSON}|yo|ella)"
@@ -311,6 +357,12 @@ def _whole(family: Family, part: str) -> Tuple[str, str]:
     names = dict(family.parts)
     single = next(one for one in (part, part[:-1], part[:-2]) if one in names)
     return single, names[single]
+
+
+def says_which(family: Family, text: str) -> bool:
+    """Whether ``text`` (``flat``) has the rest of a name of the family's: "uno solo y otro con leche"."""
+    patterns = _patterns(family)
+    return patterns is not None and patterns.part.search(text) is not None
 
 
 def asks_which(order: Order, text: str) -> List[str]:
@@ -392,20 +444,28 @@ def put_back(order: Order, text: str, so_far: SoFar) -> str:
 
     Where nothing has been named or asked about before the text, "dos con
     leche" can only be two of what the menu has with milk, and "no con leche,
-    solo" is about the one on the bill.
+    solo" is about the one on the bill. So it is after "¿te pongo un cruasán?"
+    and in "uno con leche y un cruasán", which nobody has with milk.
     """
     opened, near = so_far.opened, so_far.near
     for family in families(order):
         patterns = _patterns(family)
         if patterns is None or patterns.part.search(text) is None:
             continue
+        afresh = so_far.afresh or so_far.no_milk and _MILK.search(text) is not None
         text = patterns.apart.sub(lambda found, of=family: _together(of, found), text)
         text = patterns.its_word.sub(
             lambda found, of=family: f"{found.group('word')} , {PUT_BACK} {_whole(of, found.group('part'))[1]}", text,
         )
+        if family.id in so_far.offered and family.id not in opened:
+            text = _in_answer(family, patterns, text, so_far.offered[family.id])
+        elif family.id not in opened and so_far.what_else and not so_far.asked and not so_far.follows:
+            text = _another_kind(order, family, patterns, text, so_far)
+        if family.id not in opened:
+            text = _by_themselves(order, family, patterns.part, text, so_far)
         named = with_families(order, text)
-        if family.id not in opened and not named and (so_far.afresh or family.id in near):
-            right = _put_right(family, patterns, text, so_far.on_bill, family.id in near)
+        if family.id not in opened and not named and (afresh or family.id in near):
+            right = _put_right(family, patterns, text, {*so_far.on_bill, *so_far.offered.values()}, family.id in near)
             if right != text:
                 text = right
                 continue
@@ -419,7 +479,7 @@ def put_back(order: Order, text: str, so_far: SoFar) -> str:
             start, alone = own[0].end, False
         elif family.id in near:
             start, alone = 0, False
-        elif so_far.afresh and not named and _numbered(family, patterns.part, text, so_far.on_bill):
+        elif afresh and not named and _numbered(family, patterns.part, text, so_far.on_bill):
             start, alone = 0, True
         else:
             continue
@@ -443,23 +503,27 @@ def _is_one(number: str) -> bool:
     return number == "1" or QUANTITIES.get(number) == 1
 
 
-def _leads_in(before: str, part: str) -> bool:
+def _leads_in(before: str, part: str, after: str) -> bool:
     """Whether ``part`` says which one is meant, after the words ``before``."""
     return _LEADS_IN.search(before) is not None
 
 
-def _goes_on(before: str, part: str, just_one: bool, here: bool, checked: bool) -> bool:
+def _goes_on(before: str, part: str, after: str, just_one: bool, here: bool, checked: bool) -> bool:
     """Whether ``part``, after the words ``before``, goes on from an item that has been named: one more, or one in its place.
 
     ``just_one``: of that item there is one. "No, uno solo" is then no "just
     one", but another kind. ``here``: it was named in this line.
     """
-    if _GOES_ON.search(before) is not None:
+    if _GOES_ON.search(before) is not None or here and just_one and _in_a_list(before, after):
         return True
-    surely = " " in part
+    one_solo = _one_solo(before, part)
+    if one_solo and _AFTER_A_COMMA.search(before) is not None:
+        return True  # "un cortado, un solo"
+    surely = " " in part or one_solo
     found = _PUTS_RIGHT.search(before)
     if found is None:
-        return surely and not here and not checked and _OF_ANOTHER_KIND.fullmatch(before) is not None
+        sure = one_solo or not here and (surely or _several_solos(before, part))
+        return sure and not checked and _OF_ANOTHER_KIND.fullmatch(before) is not None
     if found.group("n") is None or surely or part.endswith("s"):
         return True
     return just_one and _is_one(found.group("n")) and (here or found.group("fix") is not None)
@@ -478,6 +542,98 @@ def _numbered(family: Family, pattern: re.Pattern[str], text: str, on_bill: Coll
     return " " in found.group("part") and (another or _BY_NUMBER.search(before) is not None)
 
 
+def _one_solo(before: str, part: str) -> bool:
+    """"Un solo" is a coffee. "Uno solo" is just one."""
+    return before.endswith(" un ") and " " not in part
+
+
+def _several_solos(before: str, part: str) -> bool:
+    """"Dos solos" are coffees. "Los dos solos" is both of them plain."""
+    return (
+        " " not in part and part.endswith("s") and _BY_NUMBER.search(before) is not None
+        and _ALL_OF_THEM.search(before) is None
+    )
+
+
+def _in_a_list(before: str, after: str) -> bool:
+    """"Un cortado, uno con leche y una tostada"."""
+    return _AFTER_A_COMMA.search(before) is not None and _AND_ONE_MORE.match(after) is not None
+
+
+def _by_themselves(order: Order, family: Family, pattern: re.Pattern[str], text: str, so_far: SoFar) -> str:
+    """``text`` with those put back that need nothing said before them: "un solo", "uno con leche y un cruasán".
+
+    What follows one of the family's own names goes on from that, and what
+    follows a tea may be about the tea.
+    """
+    def own(name: Named) -> bool:
+        return name.item.id == family.id or name.item.id in family.members
+
+    def with_milk(before: str, part: str, after: str) -> bool:
+        return _MILK.search(part) is not None and _BY_NUMBER.search(before) is not None
+
+    def one_word(before: str, part: str, after: str) -> bool:
+        if _several_solos(before, part):
+            return so_far.afresh
+        if so_far.asked or not _one_solo(before, part):
+            return False  # "¿Cuántos?" "Un solo.": just one, as a learner may say it
+        follows = so_far.follows or bool(items_named(order, before))
+        return not follows or _GOES_ON.search(before) is not None or _in_a_list(before, after)
+
+    until = (name.start for name in with_families(order, text) if own(name))
+    text = _put_back(family, pattern, text, 0, min(until, default=len(text)), one_word)
+    named = with_families(order, text)
+    if not named or not so_far.no_milk:
+        return text
+    until = (name.start for name in named if own(name) or takes_milk(order, name.item.id))
+    return _put_back(family, pattern, text, 0, min(until, default=len(text)), with_milk)
+
+
+#: What makes "uno solo" a black one, and not just the one: a no to the one that was offered.
+_NOT_THAT_ONE = re.compile(r" (?:no|mejor|prefiero|preferiria|preferimos) ")
+_YES_TO_IT = re.compile(r" (?:si|yes|vale|claro|ok|okay) ")
+_WAS_WRONG = re.compile(rf" (?:perdon|{_WANTED_IT}) ")
+
+
+def _in_answer(family: Family, patterns: _Patterns, text: str, offered: str) -> str:
+    """``text`` as an order of another of the family's than was ``offered``, where it is an answer that says only which.
+
+    "Solo, por favor.", to "¿te pongo un café con leche?". "Uno solo, por
+    favor" may be just the one that was offered: that is to be asked, and is
+    given as "un café".
+    """
+    found = patterns.by_itself.match(text)
+    if found is None:
+        return text
+    part, name = _whole(family, found.group("part"))
+    lead, rest = found.group("lead"), found.group("rest")
+    no, yes = _NOT_THAT_ONE.search(lead) is not None, _YES_TO_IT.search(lead) is not None
+    if {whole: item.id for whole, item in family.named}[name] == offered:
+        return text if no else f" si , un {PUT_BACK} {name}{rest}"  # "¿Te pongo un café solo?" "Solo, por favor."
+    if yes and " " not in part or found.group("one") == "uno " and " " not in part and not no:
+        return f" un {family.words[0]}{rest}"  # "Sí, solo.": only that, or a black one?
+    return f" no , un {PUT_BACK} {name}{rest}"  # "¿Te pongo un café solo?" "Sí, con leche."
+
+
+def _another_kind(order: Order, family: Family, patterns: _Patterns, text: str, so_far: SoFar) -> str:
+    """``text`` as "el café solo", where the whole of it is "solo, por favor" and the one coffee there is comes with milk.
+
+    Said after "¡Marchando un café con leche!", it wants that one black, or
+    nothing more. The character asks, as it does of "el café solo". With a
+    tea there too, "con leche" may be how the tea is wanted.
+    """
+    there = family.only_one_on(so_far.on_bill)
+    found = patterns.by_itself.match(text) if there is not None and so_far.on_bill[there] == 1 else None
+    if found is None or found.group("one") or _NOT_THAT_ONE.search(found.group("lead")) or _WAS_WRONG.search(found.group("lead")):
+        return text
+    part, name = _whole(family, found.group("part"))
+    if {whole: item.id for whole, item in family.named}[name] == there:
+        return text
+    if _MILK.search(part) is not None and any(takes_milk(order, item) for item, count in so_far.on_bill.items() if count):
+        return text
+    return f" el {name}{found.group('rest')}"
+
+
 def _put_right(family: Family, patterns: _Patterns, text: str, on_bill: Collection[str], near: bool) -> str:
     """``text`` as "no, café solo" where it says that of the one on the bill in other words: "lo quería solo"."""
     ids = {name: item.id for name, item in family.named}
@@ -489,6 +645,10 @@ def _put_right(family: Family, patterns: _Patterns, text: str, on_bill: Collecti
         refused = ids[_whole(family, found.group("not"))[1]]
         if refused in on_bill and refused != ids[name]:
             return f"{text[:found.start()]}no , {PUT_BACK} {name}{text[found.end():]}"
+    found = patterns.but_so.search(text) if near else None
+    if found is not None:
+        name = _whole(family, found.group("part"))[1]
+        return f"{found.group('yes')}{'los' if found.group('part').endswith('s') else 'el'} {name}{text[found.end():]}"
     found = patterns.wanted.search(text) if near else None
     if found is None or re.search(r" (?:no|not) $", text[:found.start()]):
         return text  # "no lo quiero solo"
@@ -502,7 +662,7 @@ def _together(family: Family, found: re.Match[str]) -> str:
 
 
 def _put_back(
-    family: Family, pattern: re.Pattern[str], text: str, start: int, end: int, fits: Callable[[str, str], bool],
+    family: Family, pattern: re.Pattern[str], text: str, start: int, end: int, fits: Callable[[str, str, str], bool],
 ) -> str:
     out: List[str] = []
     at = 0
@@ -510,7 +670,7 @@ def _put_back(
         if found.start() >= end:
             break
         before = text[max(0, found.start() - _FAR_ENOUGH):found.start()]
-        if not fits(before, found.group("part")):
+        if not fits(before, found.group("part"), text[found.end():found.end() + _FAR_ENOUGH]):
             continue
         said = text[at:found.start()]
         said = _JOINED_PRONOUN.sub(r"\g<verb> ", said)

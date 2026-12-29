@@ -180,18 +180,20 @@ logic:
     ask for the bill and pay, and it counts if you ordered, asked a question
     and said por favor or gracias on the way.
   explain:
-    - "Your bill was kept in code. An item went on it when you ordered it by its name on the menu: with a quantity (un cortado, dos magdalenas), with an order word (quisiera, me pone, para mí), or just the name (el cruasán, por favor). A plain sí to something Rosa offered ordered it too."
+    - "Your bill was kept in code. An item went on it when you ordered it by its name on the menu: with a quantity (un cortado, dos magdalenas), with an order word (quisiera, me pone, para mí), or just the name (el cruasán, por favor). A plain sí to something Rosa offered ordered it too, and so did pointing at it (ponme ese)."
     - "Asking about an item (¿cuánto cuesta...?, ¿tienen...?) ordered nothing, and neither did turning one down or saying what you had another day."
+    - "What is not on the menu could not be ordered: ask for a beer (una cerveza) or a sandwich (un bocadillo), and Rosa has to say that there is none. She could not offer you one or make up a price for it."
     - "Taking an item back took it off the bill: cancela el cortado, mejor sin el zumo, el cruasán no, un té en vez del cortado. A no to one more (no quiero otro café) took nothing off."
     - "Naming something that was already on your bill did not order it again, so saying your order over, or going over it before paying, cost nothing. One more had to be asked for as one more (otro café con leche, un cortado más, un cortado para mi amiga) or by its new number (dos cafés con leche)."
     - "Every price Rosa said was the menu's, and the total was added up by the simulator, never by Rosa."
-    - "The visit ended when you asked for the bill (¿cuánto es?, la cuenta), or said sí when Rosa asked whether to bring it, and then paid or said goodbye. If you ordered more after that, or asked her something, she gave you the new total, or an answer, first. Asking for it with nothing ordered ended nothing."
+    - "The visit ended when you asked for the bill (¿cuánto es?, la cuenta), or said sí when Rosa asked whether to bring it, and then paid or said goodbye. If you paid or said goodbye without asking (aquí tienes, hasta luego), she gave you the total first. If you ordered more after it, or asked her something, that came first too. Asking with nothing ordered ended nothing."
     - "It counted as a success if, by then, you had done three things: ordered from the menu, asked Rosa at least one question, and said por favor or gracias."
     - "Asking Rosa to repeat or slow down was never held against you."
     - "Comprehension and Confidence are how the conversation felt. They set Rosa's pace. Comprehension under 20 ended the visit early; nothing else about them decided the outcome."
   npc_rules:
     - "You never add up a bill yourself, and you say no price that is not on the menu or in the RULING."
     - "Only what the RULING lists has been ordered. You do not add an item to the order on your own."
+    - "The menu is all you sell. You never offer or recommend food or drink that is not on it, and when it is asked for you say that there is none. A glass of water, sugar and napkins cost nothing."
   moves:
     - id: ordered
       label: Ordered from the menu
@@ -232,18 +234,14 @@ logic:
       label: Asked for the bill
       detect:
         phrases:
-          - cuánto es
-          - cuánto sería
-          - cuánto era
-          - cuánto le debo
-          - cuánto te debo
-          - cuánto debo
-          - qué te debo
-          - qué le debo
-          - cuánto cuesta todo
-          - cuánto vale todo
-          - cuánto sale todo
-          - el total
+          - cuánto (es|era|sería|será|fue|ha sido|son|eran|serían)
+          - (cuánto|qué) (te|le|os) debo
+          - (cuánto|qué) (debo|debemos)
+          - cuánto (te|le|os|) (pago|pagamos|doy)
+          - cuánto (tengo|tenemos|hay) que pagar
+          - cuánto (cuesta|vale|sale) todo
+          - cuánto (cuesta|vale|sale|sería) (en total|al final)
+          - (el|precio|importe) total
           - la cuenta
           - me cobras
           - me cobra
@@ -251,29 +249,34 @@ logic:
           - cobrarme
           - cóbrame
           - cóbreme
-          - quiero pagar
-          - quisiera pagar
-          - me gustaría pagar
-          - voy a pagar
-          - puedo pagar
-          - para pagar
+          - (quiero|quisiera|quería|querría|queremos|me gustaría|necesito) pagar
+          - (voy a|vamos a|puedo|podemos|tengo que|para|listo para) pagar
+          - pagar, por favor
+          - pagar por favor
+          - (pago|pagamos) (con|en|ya|ahora)
+          - con tarjeta
+          - en efectivo
           - the bill
           - the check
-          - how much is it
-          - how much do i owe
-        # "Todavía no quiero la cuenta."
+          - how much (is|does) (it|that|this|everything)
+          - (how much|what) do i owe
+          - (can i|i'd like to|i want to|ready to) pay
+        # "Todavía no quiero la cuenta.", "¿Se puede pagar con tarjeta?"
         without:
           - todavía no
           - aún no
           - no quiero la cuenta
           - no quiero pagar
+          - se puede
+          - acepta(n|s|is|)
+          - tenéis
         # A yes to "¿Te traigo la cuenta?" asks for it.
         yes_to:
           - la cuenta
-          - te cobro
-          - le cobro
-          - quieres pagar
-          - vas a pagar
+          - (te|le) cobro
+          - (te|le) lo cobro
+          - (quieres|quiere|vas a|va a) pagar
+          - (pagas|paga) (ya|ahora)
           - the bill
           - the check
     # How the visit ends once the bill is out: paying, a goodbye or a thank
@@ -379,7 +382,7 @@ logic:
       - id: tarta_de_queso
         label: tarta de queso
         price: 3.50
-        phrases: [tarta de queso, tarta, pastel de queso, cheesecake, cheese cake]
+        phrases: [tarta de queso, tarta, pastel de queso, pastel, cheesecake, cheese cake]
         counts_as: ordered
       - id: pincho_de_tortilla
         label: pincho de tortilla
@@ -424,6 +427,11 @@ logic:
       bill:
         - "Son {total}, por favor."
         - "En total son {total}."
+      # What Rosa says when several things are asked the price of: the
+      # simulator adds them up, and nothing is ordered by asking.
+      price:
+        - "Eso serían {total}."
+        - "Pues eso son {total}."
       # What Rosa asks about something that is not on the bill yet. When the
       # reply already asks it, the simulator adds nothing.
       which:
@@ -435,6 +443,11 @@ logic:
       not_sold:
         - "De eso no tenemos. Tenemos {items}. ¿Te apetece?"
         - "Lo siento, de eso no hay. Hay {items}. ¿Te apetece?"
+      # What Rosa says of something that is on no menu here: a beer, a
+      # sandwich. It cannot be ordered, offered or priced.
+      not_on_menu:
+        - "Lo siento, no tenemos {items}. ¿Te pongo otra cosa?"
+        - "Aquí no servimos {items}, lo siento. ¿Qué otra cosa te pongo?"
       in_place:
         - "¿Te pongo {items} en lugar de algo que ya has pedido, o además?"
         - "¿Quieres {items} en lugar de algo que ya has pedido, o además?"
@@ -448,7 +461,8 @@ logic:
         Serve the customer: take what they order, answer what they ask, and
         when they leave room for it ask one short question of your own. If
         they order something without saying which (just "un café"), ask
-        which one they mean.
+        which one they mean. If they want nothing more, ask whether to bring
+        them the bill.
       advance_on: [asked_bill]
       needs: [ordered]
       unmet: >-

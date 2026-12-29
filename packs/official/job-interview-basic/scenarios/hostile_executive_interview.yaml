@@ -191,6 +191,7 @@ logic:
     - "Ask one question at a time, and only the question the RULING gives you."
     - "Pressure is professional, never personal: no insults, and nothing about the candidate as a person."
     - "Never promise an offer and never discuss pay. At the end you may say only whether the candidate goes on to the panel."
+    - "The candidate does not have the job. Asked what happens next, after today, or when they will hear: your office will be in touch."
   moves:
     - id: gave_specifics
       label: Backed a claim with specifics
@@ -233,6 +234,7 @@ logic:
         they named no decision of their own, say so and ask again for one.
       advance_on: [any_reply]
       after_replies: 2
+      wants_answer: true
     - id: pushback
       label: The pushback
       instruction: >-
@@ -251,6 +253,7 @@ logic:
         that approach holds up if the system has to go from a hundred
         thousand to ten million users in eighteen months.
       advance_on: [any_reply]
+      wants_answer: true
     - id: why_you
       label: Why you
       instruction: >-
@@ -258,6 +261,7 @@ logic:
         same thing. Ask what makes their version different, and why you
         should believe them and not the others.
       advance_on: [any_reply]
+      wants_answer: true
       ends: success
   show_stages: true
   success_requires:

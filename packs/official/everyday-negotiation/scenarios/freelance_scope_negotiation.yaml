@@ -221,150 +221,403 @@ logic:
       label: Pointed to the contract's scope
       detect:
         phrases:
-          - contract
-          - scope
-          - agreement
-          - statement of work
-          - sow
-          - five pages
-          - five-page
-          - what we signed
-          - what we agreed
-          - change order
-          - not part of
-          - wasn't part of
-          - weren't part of
-          - new work
-          - additional work
+          - (contract|agreement|proposal|brief|spec|sow|statement of
+            work|quote|paperwork|estimate|scope)
+            (that|we signed|you signed|i sent|i sent you|we both signed|)
+            (only|just|actually|clearly|specifically|both|already|)
+            (says|said|states|stated|covers|covered|lists|listed|includes|included|specifies|specified|calls for|called for|names|mentions|mentioned|is for|was for|is five|was five|has five|had five|is clear|was clear|is specific|doesn't|didn't|does not|did not|never)
+          - (in|of|under|outside|outside of|out of|beyond|past|per|according to|against|by)
+            (the|our|my|that|this|) (original|signed|current|initial|first|)
+            (contract|agreement|scope|proposal|brief|spec|quote|statement of work|deal)
+          - (look at|check|read|reread|go back to|refer to|point to|pull up|open|have)
+            (the|our|that) (contract|agreement|proposal|brief|statement of work|scope)
+          - (out of scope|out-of-scope|scope creep|creep|goalposts|goal posts|add-on|add-ons)
+          - (original|signed)
+            (contract|agreement|deal|proposal|quote|scope|price|fee|plan|terms|budget|estimate|project|job|site|brief|pages|work|five)
+          - originally ... (agreed|signed|quoted|discussed|planned|five|talked)
+          - (what|than|as|like|everything) (we|you|i|we'd|we had|we both|you and i|was|we've)
+            (had|both|originally|actually|all|)
+            (signed|agreed|discussed|quoted|scoped|planned|priced|talked about|settled on|approved)
+          - (we|you|we'd|we had|we both|you both|we've|you'd) (only|just|both|originally|had|all|)
+            (agreed|signed|priced|budgeted|settled|shook) (on|to|for|off)
+          - (we|you) (never|didn't)
+            (agree|agreed|sign|signed|discuss|discussed|mention|mentioned|talk about|talked about)
+          - (i|i'd|i had|i've) (only|just|) (quoted|priced|budgeted|scoped|bid) ...
+            (five|contract|site)
+          - (five|5) (page|pages|page site)
+          - (five-page|5-page)
+          - the (five|5) (we|you|in|from|on|that)
+          - (this|that|it|these|those|they|that's|it's|they're|which) (is|are|counts as|count as|)
+            (all|really|clearly|just|basically|definitely|)
+            (extra|additional|on top|an add-on|add-ons|an addition|additions|a
+            separate|separate|new)
+            (work|pages|page|project|request|requests|requirement|requirements|scope|deliverables|job|)
+          - those are ... (pages|extras|additions)
+          - that's <number> (extra|more|additional|new) (pages|deliverables)
+          - (a|is a|this is a|that's a) change (to|in|of) (the|our)
+            (project|plan|scope|job|brief|contract|deal)
+          - (change order|change request)
+          - (three|3) (more|extra|additional) (pages|) than
+          - (on top of|beyond|outside|outside of|over and above|above and beyond|more than|in
+            addition to|different from) (what we|what you|what i|what was|the five|the original)
+          - (not|wasn't|weren't|isn't|aren't|never|nowhere|none of that is|none of this is|none of
+            those are|nothing about) (actually|really|even|originally|)
+            (part of|included|on the list|covered|mentioned|discussed|agreed|priced|what we|what
+            you|something we|listed|specified|budgeted|quoted|in there)
+          - (it|that|which) (didn't|doesn't|did not|does not|never) (actually|)
+            (include|included|cover|covered|mention|mentioned|say anything|say a thing|say a
+            word|say|list|account for|talk about|stretch to)
+          - (got|have|had|put|agreed) in writing
+          - (contract|agreement|proposal|brief|quote|estimate|scope|fee) ...
+            (didn't|did not|doesn't|does not|never|had none|has none|had nothing|has nothing|was
+            for|is for|only covers|only covered|didn't have)
+          - (none|nothing|not one|not a word|no mention|neither) (of|about|)
+            (this|that|it|these|those|them|which|the extra|) ... in (it|there|the|our|my)
+          - (never|didn't) (came|come) up
+          - (when|before|until|since) (i|we|you) (both|first|)
+            (quoted|signed|approved|agreed|priced|scoped|shook)
+          - (not|isn't|aren't|wasn't|weren't|nowhere) (in|part of|on) (the|our|my|that)
+            (price|fee|budget|quote|contract|scope|deal|proposal|estimate|brief|agreement|list|plan)
+          - (the|that|your|our) <number>
+            (was|is|covers|covered|pays for|paid for|bought|got you|gets you|only covers|only
+            covered) ... (site|five|agreed|quoted|signed|original)
+          - not for (three|the three|these|those|extra|more|additional|new) (more|extra|)
+            (page|pages|work)
+        unless_asked: facts
         # "Yes, it's covered by the contract" gives the point away. ("It isn't
         # covered by the contract" makes it: a word that is denied calls
         # nothing off.)
         without:
-          - covers that
-          - covers it
-          - covers them
-          - covers these
-          - covered by
-          - covered in
-          - covered under
-          - included in
-          - part of the contract
-          - part of the scope
-          - in the contract already
-          - already in the contract
+          - (covers|cover|includes|include) (all|all of|)
+            (that|it|them|these|those|this|three|everything)
+          - (covers|cover|includes|include) (everything|the lot)
+          - (colours|colors|font|fonts|logo|layout|photos|images|a time|a date|the date|a call|the
+            meeting|last week|yesterday|payment terms|invoice)
+          - covered (by|in|under)
+          - (included|includes) (in|it|them|that)
+          - part of the (contract|scope|deal|agreement)
+          - (it's|that's|they're|is|are) (all|already|both|) in the (contract|agreement|scope)
+          # "That doesn't cover it", of the money.
+          - (that|it|600|six hundred) (doesn't|does not|won't|wouldn't|didn't|barely|hardly) (even|) cover
+            (it|that|my|half|the hours|the time|the work|me)
+          - (in the contract already|already in the contract)
           - falls under
-          - within the scope
-          - within scope
+          - (within the scope|within scope|in scope)
+          - (send me|copy of|haven't read|have not read)
+          - (launch date|start date) in the
+          - agreed (on|to) (these|those|this|it|the extra|the three)
     - id: gave_estimate
       label: Put the extra work in hours
       detect:
         phrases:
-          - hours
-          - hourly
-          - my rate
-          - standard rate
-          - day rate
-          - estimate
-          - estimated
-          - itemised
-          - itemized
-          - breakdown
-          - per page
-        # "I don't have an estimate yet", "500 words per page", "back in a few hours".
+          - <number> (more|extra|solid|full|good|working|billable|honest|) (hour|hours)
+          - (a lot of|lots of|many|so many|extra|several|a few|a couple of|a good few|more) hours
+          - <number> (hour|hours|day|days|week|weeks|evenings|nights|weekends)
+            (of|each|per|a|for|apiece|on|total|in total|altogether|all in|all up|minimum|at
+            least|extra|more|worth|all told|or so|easily|at|times)
+          - (design|designing|build|building|testing|coding|layout|copy|content|blog|template|page|pages|setup|cms|development|one|that|that's|it's|which)
+            ...
+            (a|an|half a|another|a good|a full|a solid|a whole|at least a|about a|nearly
+            a|<number>|a couple of|a few) (half|full|whole|good|solid|)
+            (hour|hours|day|days|week|evening|weekend|morning|afternoon)
+          - (not|isn't|aren't) (just|only|simply) (a|one|a single|copying|copy|swapping|pasting)
+            (page|copy|template|quick|click|five-minute|job|text|)
+          - (break|breaks|broke|broken) (it|this|that|them|the work|) down
+          - (the better part|most) of (a|my) (day|week|month)
+          - (about|around|roughly|maybe|probably|at
+            least|another|extra|nearly|almost|over|it's|that's|is|be|need|needs|take|takes|took|estimate|estimated|quoted|budget|budgeted|at|talking|talking about|call it|figure|reckon|say)
+            (a|about|around|roughly|maybe|another|at least|up to|me|) <number>
+            (good|full|solid|extra|more|working|billable|)
+            (hour|hours|day|days|week|weeks|evenings|nights|weekends)
+          - <number> (day|days|week|weeks) to
+            (build|do|make|finish|write|design|code|complete|turn|get them|get it|get all)
+          - (a|an|one|another|half a|the better part of a|most of a)
+            (good|full|solid|whole|extra|additional|) (hour|day|week|fortnight|month) (and a half|)
+            (of|per|for each|on each|each|apiece) (my|solid|full|hard|extra|)
+            (work|time|page|one|it|them|effort|design|development)
+          - (day's|week's|hours'|days'|weeks'|hour's) (work|worth)
+          - (it|it's|that|this|each|page|pages|these|those|they|one|together|it'll|that'll|they'll|will|would|it'd|that'd|might|could|going to|gonna)
+            (probably|easily|likely|just|only|all|)
+            (take|takes|took|taking|eat|eats|eat up|eats up|use up|cost|costs|need|needs) ...
+            (hour|hours|day|days|week|weeks|evening|evenings|weekend|weekends|fortnight|month)
+          - (take|taking|takes) (me|us) ...
+            (hour|hours|day|days|week|weeks|evenings|weekend|weekends)
+          - (each|every|one) page (is|takes|needs|would|will|runs|means|costs|comes)
+          - (hours|days) (per|each|for each|a) page
+          - (full|whole|solid|entire) (day|week|weekend|month) (of|on|for|each|per)
+          - (hourly|billable|itemised|itemized|breakdown|estimate|estimated|estimating|ballpark|man-hours|time and materials)
+          - (by the|per) (hour|page|day)
+          - (<number>|dollars|bucks) (an hour|a page|a day|each|apiece)
+          - (my|a|the|standard|normal|usual|regular|hourly|daily|day|freelance) rate
+            (is|for|would|comes|of|on)
+          - (i|i'd|i usually|i normally|i would|i typically|we) (charge|bill|invoice) ...
+            (an hour|a page|a day|per|hourly|by the|each|for one|for pages|for a page|for that|for
+            this|for work|for those)
+          - (works out|adds up|add up|comes out|worked it out|comes|come|total|totals) (at|to|as|)
+            ... (hour|hours|day|days|week|weeks)
+          - (take|takes|need|needs|working|be) ... (monday|tuesday|wednesday|thursday|friday)
+            (to|till|until|through) (tuesday|wednesday|thursday|friday|saturday|sunday)
+        # "I don't have an estimate yet", "500 words per page", "back in a few
+        # hours", and what the photographer charges.
         unless_asked: facts
+        unless_others: true
         without:
-          - no estimate
-          - back to you
-          - don't have
-          - do not have
-          - haven't
-          - have not
-          - can't give
-          - cannot give
-          - couldn't give
-          - not sure
-          - words
-          - images
-          - photos
-          - office hours
-          - business hours
-          - in a few hours
-          - in a couple of hours
-          - calls
-          - hours ago
+          - (you|you're) (reckon|think|figure|said|say|expect|assumed|believe|giving|gave|keep)
+          - (what would you|what do you|what's a|what is a)
+          - (what|how much) (would|is|does|do|are|will|did) ... (a|per) (page|hour|day)
+          - (so that's|that's only|that's just|so it's) <number> (dollars|bucks|) (a|per|each)
+            (page|)
+          - fair (hourly|rate|price|fee|amount)
+          - (rather not|not|don't|never) ... (by the hour|hourly|per hour|day rate)
+          - (charges|charged)
+          - (no estimate|not sure|back to you|get back)
+          - (don't|do not|haven't|have not|can't|cannot|couldn't)
+            (have|give|estimate|estimated|worked|put|got|done|know|say)
+          - (words|images|photos|calls|call|meeting) (a|per|for|each|ran|was)
+          - (office|business|opening|working) hours
+          - (hour|hours|day|days|week|weeks)
+            (ago|away|left|until|till|notice|from now|to launch|to go|out from)
+          - (day|days|week|weeks) before (the|your|our|we|you|launch|launching)
+          - (every|once a|times a) (day|week)
+          - (been|it's been) (a|an|<number>|a few|a couple of) (day|days|week|weeks|hour|hours)
+          - (last|old|previous|other) (designer|developer|guy|freelancer|agency|contractor)
+          - (send|sending|sent|email|emailing|text|call|ring|message|in touch|over) ... in ...
+            (hour|hours|day|days)
+          - (back|sleep|slept|drive|flight|waited|waiting|been
+            up|call|meeting|free|late|reply|answer|respond|early) ... (hour|hours|day|days)
+          - (we launch|the launch|launch is|launching)
     - id: launch_plan
       label: Offered a plan that keeps his launch date
       detect:
         phrases:
-          - before launch
-          - by launch
-          - for launch
-          - for the launch
-          - in time for launch
-          - keep the launch
-          - hit the launch
-          - make the launch
-          - meet the launch
-          - protect the launch
-          - hold the launch
-          - by the launch
-          - before the launch
-          - launch with two
-          - launch won't slip
-          - won't slip
-          - on schedule
-          - on time
-          - phase
-          - phased
-          - phasing
-          - fast-follow
-          - fast follow
-          - version two
-          - v2
-          - after launch
-          - after the launch
+          # Done in time for it.
+          - (have|get|got|be|getting|having|done|finish|finished|deliver|delivered|ready|complete|completed|build|built|make|wrap|turn|live|ship|you'll have|do)
+            ... (before|by|in time for|for|ahead of|prior to|in|on) (the|your|our|)
+            (launch|launch day|launch date|deadline|date|fifteenth|15th)
+          - in time for (the|your|our|) (launch|launch day|deadline|date)
+          - (have|get|finish|finished|deliver|delivered|up|ready|done|complete|completed|built|live)
+            ... (before|by the time|when) (you|we|it) (go live|launch|goes live|launches)
+          - (meet|hit|met) (it|that|the date|the deadline|the launch)
+          - (make|keep) (the date|the deadline|the launch)
+          - (deadline|date|launch) (will|'ll|can|is going to|would) (be|still be)
+            (met|kept|safe|hit|fine|made)
+          - (hold|leave|push|keep|save) ... (back|for later|until after|till after) ...
+            (launch|week|month|date|weeks)
+          - still (go|goes|be|launch|open|ship) (out|live|up|on time|as planned|on the)
+          - on the (date|day) (you|we|you've|you'd)
+            (wanted|promised|said|set|agreed|planned|picked|told)
+          - (be|is|it's|go|goes) live
+            (when|by|in time|before|as planned|on the day|on time|in two weeks|in <number> days)
+          - (done|ready|finished|complete|completed|delivered|built|live|wrapped up|turned
+            around|over the line) (by|before|within|inside|in under|with time) (the|your|next|)
+            (friday|monday|tuesday|wednesday|thursday|saturday|sunday|week|weekend|end
+            of|<number>|two weeks|then)
+          - (finish|deliver|complete|build|turn|get|have|do|squeeze|fit|knock)
+            (them|it|these|those|this|everything|all three|all of them|the pages|the three
+            pages|all of it) ... (by|before|within|inside|in) (the|your|next|)
+            (friday|monday|tuesday|wednesday|thursday|two weeks|weekend|time|<number> days|ten days)
+          - (by|for|at|before|on) launch
+          - (launch day|day after|the week after)
+          - (week|sprint|phase|stage|step) (one|two|1|2)
+          - (we'll|we can|we will|we'd|i'll|i can|i'd|you'll|we're going to|i'm going to|still)
+            (still|easily|definitely|absolutely|)
+            (make it|hit it|get there|pull it off|get it over the line|get this over the line)
+          - (weeks|days|friday|date|deadline|timeline|schedule|tight)
+            (is|are|but|but it's|but that's|it's|that's) (still|totally|perfectly|very|)
+            (doable|feasible|manageable|achievable)
+          - (doable|feasible|manageable|achievable|realistic) (in|by|before|within)
+            (time|the time|two weeks|the launch|launch|the deadline|that window|friday)
+          - (here's|here is) (my|the|a|how)
+            (plan|schedule|timeline|proposal|i'd|we'd|we'll|i'll|we can|i can|it goes|it works|it
+            could work)
+          - (never|haven't|not once) ... (missed|blown|slipped) ... (launch|deadline|date|one)
+          # The date holds.
+          - (keep|hit|make|meet|protect|hold|save|guarantee|safeguard|honor|honour|preserve|stick
+            to|stay on|work to|work around|not touch|not move|without touching|without
+            moving|without risking) (the|your|our|that|this|to your|the original|the same|)
+            (launch|launch date|date|deadline|timeline|schedule|two weeks|fifteenth)
+          - (launch|date|deadline|timeline|schedule|launch date)
+            (won't|will not|doesn't|stays|stay|is safe|holds|still|isn't going to|does not|would
+            still|goes ahead|doesn't have to)
+          - (won't|wouldn't|will not|without|not|don't|doesn't|needn't|no need to)
+            (have to|need to|)
+            (slip|slipping|miss|missing|delay|delaying|affect|affecting|push|pushing|risk|risking|hurt|hurting|move|moving|change|changing|touch|touching|lose|losing|shift|shifting|hold up|holding up)
+            (the|your|our|that|any|a|one|)
+            (launch|launch date|date|deadline|timeline|schedule|day|days|time)
+          - (still|you'd still|you'll still|we'd still|we'll still|we can still|you can still)
+            (be able to|get to|) (launch|go live|make it|hit|ship)
+          - (on time|on schedule|on track|in good time|time to spare|days to spare|not a day
+            late|won't be late)
+          # In stages.
+          - (launch|launching|go live|going live|ship)
+            (with|as planned|on the|without|the five|the original|the core|first|exactly|right
+            on|when you)
+          - (phase|phased|phases|phase one|phase
+            two|stages|staged|staggered|stagger|sprint|sprints|milestones|batches|fast-follow|fast
+            follow|v2|version two|round two|soft launch|placeholder|placeholders|coming
+            soon|rollout|roll out|rolling out|in parallel)
+          - (add|build|do|deliver|finish|ship|have|get|put up|drop in|slot in|bring
+            in|publish|follow with|go up|goes up|come|comes|follow|follows) ...
+            (later|after|afterwards|next month|the week after|the following week|a week
+            later|shortly after|once you're live|over the next)
+          - (the rest|the others|the other two|the third|the last one|the case study|the blog|the
+            team page|the remaining|the extras) ...
+            (later|after|afterwards|next month|next week|follow|to follow|when you're live)
+          - (after|post|following|until after) (the|) launch
           - post-launch
-          - won't miss the launch
-          - won't delay the launch
-          - won't affect the launch
-          - won't move the launch
-          - without missing the launch
-          - without delaying the launch
-          - without moving the launch
+          - (one|two|blog|team page|page|template|pages|most important|critical|priority|five)
+            (page|one|pages|) first
+          - (one|two|blog|team page|page|template|pages|most important|critical|priority|five)
+            (page|one|pages|) now (and|then|so|but|with)
+          - (start|starting|begin|kick off) ...
+            (today|tomorrow|tonight|monday|right away|immediately|straight away|this week|this
+            weekend)
+          - (split|break|divide|spread) (it|them|this|the work|the pages|things|that)
+            (up|out|into|over|between|across|)
+          - (prioritise|prioritize|prioritising|prioritizing|fast-track|fast track|expedite|rush)
+          # The hours it takes.
+          - (i'll|i will|i can|i could|i'd|i would|we'll|we can|we could|will|would|to|gladly|happily|even|and|could|can|if i)
+            (work|put in|give up|clear|block out|use) ...
+            (weekend|weekends|nights|evenings|late|overtime|schedule|calendar|around the
+            clock|double time)
+          - (by|i'm|i'll be|we'll be|i'd be|we're|mean|means|start|of|with me) (working|putting
+            in|giving up|clearing|blocking out|using) ...
+            (weekend|weekends|nights|evenings|late|overtime|schedule|calendar|around the
+            clock|double time)
+          - (guarantee|promise) (you|that|we'll|they'll|you'll|it'll|to|the|your|)
+            (launch|date|deadline|hit|have|make|deliver|be|get|finish|meet|friday|delivery)
+          - (you have my word|drop everything|clear the decks|full steam|all hands)
         # "I can't make the launch date with three more pages" is no plan, and
         # neither is "we'd miss the launch date" or asking when it is.
         unless_negated: true
+        unless_asked: facts
+        unless_others: true
         without:
-          - miss
-          - delay
-          - delays
-          - slip
-          - slips
-          - push back
-          - pushes back
-          - what do you need
+          - (mostly|usually|normally|generally)
+          - (do you need|do you want|will you need|would you like)
+          - (invoice|invoices|paperwork|receipt|deposit|party|logo)
+          - (went|was|were) (really|very|so|pretty|) (smoothly|well|great|fine|good|smooth)
+          - (lying|doubt|doubtful|not sure|unlikely)
+          - you (promised|told) (your|them|him|her|the|people)
+          - (we'd|we'll|we will|you'd|you'll|you will|i'd|i'll|going to|would|could|might|will)
+            (probably|definitely|have to|certainly|almost certainly|)
+            (miss|delay|slip|lose|push back|be late|blow)
+          - (delays|slips|pushes back|too tight|too soon|impossible|unrealistic|not enough time|no
+            way|no time|at risk|in danger)
+          - (worried|nervous|concerned|scares)
+          - (when's|when is|what is|what's|what do you need|how firm|remind me|why do you)
     - id: alternative
       label: Mentioned other work on offer
       detect:
         phrases:
-          - another client
-          - other client
-          - other clients
-          - another project
-          - other project
-          - other projects
-          - another offer
-          - other offer
-          - other work
-          - another contract
-          - another job
-          - walk away
-          - turn this down
-          - pass on this
-          - fully booked
+          - (other|another|different|new|bigger|regular|existing|paying|second|big|next|long-standing)
+            (client|clients|client's|customer|customers|project|projects|job|jobs|gig|gigs|offer|offers|booking|bookings|inquiry|inquiries|enquiry|enquiries|commitment|commitments|opportunity|opportunities|lead|leads|deadline|deadlines|company|companies|brief|briefs)
+          - (another|other|second) contract
+          - (somebody|someone) else's (shop|site|website|project|job|store|work)
+          - other (work|stuff on|things on|commitments|people waiting)
+          - (enough|plenty of|too much) work (this|already|on|without|lined up|as it is|for)
+          - (time is|time's) (limited|tight|short)
+          - (building|doing|designing|working on|finishing) a
+            (site|website|web shop|project|job|store) for (a|an|another|the|my|someone|somebody)
+          - only (take|do|take on|work|build) ... (paid|a fee|for pay)
+          - (have to|going to|gonna|i'd|i'll) (refuse|turn you down|turn it down|decline)
+          - paying (clients|client|customers|customer|work|jobs|projects)
+          - (clients|client|people|projects|jobs) (ahead of|before|in front of|in line)
+          - (can't|cannot|won't|don't|couldn't|not)
+            (say yes to|do|take on|offer|give away|accept|doing) (free|unpaid) (work|pages)
+          - (i'm|i am|count me|then i'm|i'd be) out
+          - (say|saying) no to (it|that|this|them|these|those|you)
+          - (my answer is|the answer is|it's a|that's a|i'm a) no
+          - (emailed|called|rang|messaged|contacted|approached|texted|reached out to|got in touch
+            with) me ... (about|asking|for|with|wanting)
+          - (client|clients|project|projects|job|jobs|work|gig|gigs|people|somebody|someone|company|agency|team|restaurant|shop|studio|startup|bakery)
+            (who|that|is|are|)
+            (waiting|lined
+            up|asking|knocking|booked|queued|wants|want|wanted|needs|need|wanting|starting|begging|in the pipeline|on hold|calling|offering|offered)
+          - (wants|wanted|asked|hired|booked|waiting for|waiting on) me (to|for)
+          - (book|booked|booking|hire) (me|up|out|solid|for|next|until|through|till|the whole)
+          - (fully|pretty|completely|totally|nearly|almost|heavily|already) booked
+          - (calendar|schedule|plate|diary|month|week|slate) ...
+            (full|packed|filling up|filling|booked|stacked|jammed)
+          - (full|packed|busy) (calendar|schedule|plate|month|week|slate|diary)
+          - (waiting list|waitlist|wait-list|wait list|pipeline|a queue|on my plate|in demand|back
+            burner)
+          - (plenty|lots|no shortage|loads|a lot|enough) of (other|paid|paying|)
+            (work|clients|projects|jobs|offers|demand|people|options)
+          - (i'll|i will|i'd|i would|i can|i could|i might|i may|we'll|we'd|we can|we could|we
+            might|we may|have to|need to|going to|gonna|ready to|prepared to|willing to|happy
+            to|about to|rather|still|just have to)
+            (walk|decline|pass|bow out|step away|step back|say no|skip it|leave it)
+          - count me out
+          - (i'll|i will|i'd|i would|i can|i could|i might|i may|we'll|we'd|we can|we could|we
+            might|we may|have to|need to|going to|gonna|ready to|prepared to|willing to|happy
+            to|about to|just) let (it|this|this one|that one|them) go
+          - (walk|walking|turn|turning|turned)
+            (away|it down|this down|them down|that down|those down|down)
+            (from|other|another|paid|paying|work|two|)
+          - (pass|passing) on (this|it|that|them|these|those|the extra|the pages|doing|your|other)
+          - not at that (price|rate|number)
+          - (not|can't|cannot|won't|will not|couldn't|don't|wouldn't)
+            (be|be able to|going to|gonna|really|)
+            (do|doing|take|taking|build|building|work|working|start|starting|give|giving|design|designing|touch|add|adding|deliver)
+            ...
+            (for free|for nothing|for exposure|for any less|for less money|unpaid|at that price|for
+            that price|for that money|for the money|at that rate|for that|without a fee|without
+            pay|without being paid|without more money)
+          - (i'm|i am|we're) not (doing|building|taking on|going to do|giving away)
+            (it|them|this|that|those|these|the pages|the extra|any|three)
+          - (no pay|no money|no fee|no budget)(,|) no (pages|work|deal)
+          - (say no|saying no|give up|giving up|push back|pushing back|bump|bumping|put off|putting
+            off|delay|delaying|cancel|cancelling|canceling|lose|losing|reschedule|rescheduling|drop|dropping|shuffle|shuffling|move|moving|putting)
+            ...
+            (client|clients|customer|customers|job|jobs|gig|gigs|project|projects|work|commitment)
+          - (find|get|hire|use|ask|look for) (yourself|) (someone|somebody|another|a different)
+            (else|designer|developer|freelancer|agency|person)
+          - (only|just|stick to|stick with|stop at|leave it at) (do|deliver|build|finish|) the
+            (original|five|contracted|agreed)
+          - leave ... out
+          - (hour|hours|time|day|days) ... (not|could be|instead of|i'm not|rather than)
+            (billing|earning|charging|paid|working for|working on|spending on) ...
+            (somebody|someone|other|another|paying|client|clients)
+          - (practice|gym|firm|salon|cafe|school|charity|church|hotel|brand|guy|lady|family|friend|couple|three|two|store|he's|she's|they're)
+            (who|that|is|are|all|both|)
+            (waiting on|waiting for|wanting|begging|chasing|asking|offering)
+          - (they're|they are|he's|she's|who's|who are) (all|both|already|)
+            (paying|offering|begging|chasing)
+          - (paying|pay|pays) (my|me|) (full|normal|usual|double|top|proper|good|better)
+            (rate|rates|money|price)
+          - (enquiries|enquiry|inquiries|inquiry|leads|referrals)
+            (this|in|coming|waiting|from|a week|every|already|for|sitting)
+          - (not|isn't|never|hardly)
+            (short of|short on|hurting for|desperate for|starved of|starving for|lacking)
+            (work|clients|projects|business|money|offers)
+          - (won't|will not|can't|cannot|not|wouldn't) (be|)
+            (build|building|do|doing|start|starting|touch|touching|add|adding|design|designing|take|taking)
+            ... (unless|without|until)
+          - (juggling|balancing|managing|handling|working with|working for|working on|on)
+            (<number>|several|a few|a couple of|other|multiple) ...
+            (clients|projects|jobs|sites|gigs)
+          - (begging|chasing|asking|hounding|calling|emailing|ringing|pestering|hiring|wanting|after)
+            ... (me for|for me|off me|from me|out of me)
+          - (free|unpaid|for nothing) (is|) (not|isn't|never)
+            (happening|an option|going to happen|gonna happen|how i work|something i do)
+          - (free's|free is) not
+          - (else|client|clients|company|agency|firm|shop|guy|they|who|has|have|had|got|been|just|they've)
+            (offered|offering|offer) me
+          - (busy with|swamped|slammed|stretched thin|better-paying|better paying|pays
+            better|paying work|worth my while|not worth my)
         unless_negated: true
         # Asking Marcus about work is not having any.
         unless_asked: facts
+        without:
+          - (don't|do not|doesn't|wouldn't) (have|want|need|mind) (any|another|other|a|to|)
+          - (not|never) (busy|booked|turn|walk)
+          - (hate to|sorry to|say no to you|recommend|recommended|of yours)
+          - (that's|it's|that is|it is|this is|is|sounds like|be|means|take|takes|need|needs)
+            (a lot|lots|plenty|loads) of work
+          - (logo|files|photos|content|copy|password|login|access)
+          - out (of|on|there|to|the)
+          - go for
   negotiation:
     quantity:
       label: fee
@@ -374,6 +627,18 @@ logic:
       on_top_of: contract_fee
     player_wants: higher
     player_party: the developer
+    # Without it a small model answers "What do you need?" as the developer
+    # would: "No problem, I'll get those pages built." What each page is for
+    # gives him something to say that his opening line has not said already.
+    stance: >-
+      You are the client. You want three extra pages before the launch: a blog
+      section, a team page and one case study template. The developer is the
+      one who would build them; you never would. Asked what you need or want,
+      say what they are for: the blog brings people in from search, the team
+      page puts faces to your company, and the case study shows a result one
+      of your customers got.
+    # "I'll do the extra pages for that" is a yes, as "I'll take it" is.
+    subject: [pages, three pages, extra pages, three extra pages, new pages, additional pages, work, extra work, additional work, job, project, change order]
     plausible: [200, 8000]
     opening: 0
     ladder: [600, 1000, 1500]

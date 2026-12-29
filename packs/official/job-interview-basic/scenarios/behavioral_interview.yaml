@@ -177,6 +177,7 @@ logic:
   npc_rules:
     - "Ask one question at a time, and only the question the RULING gives you."
     - "Never promise an offer and never discuss pay. At the end you may say only whether you are recommending the candidate for the next step."
+    - "The candidate does not have the job. Asked what happens next, after today, or when they will hear: your recruiter will be in touch this week."
   moves:
     - id: gave_example
       label: Gave a real example with a result
@@ -217,6 +218,7 @@ logic:
         specific situation instead.
       advance_on: [any_reply]
       after_replies: 2
+      wants_answer: true
     - id: mistake
       label: A mistake
       instruction: >-
@@ -232,6 +234,7 @@ logic:
         their own part was.
       advance_on: [any_reply]
       after_replies: 2
+      wants_answer: true
     - id: ambiguity
       label: Working without direction
       instruction: >-
@@ -241,18 +244,20 @@ logic:
         ask about a time the candidate had to move forward when the goal or
         the requirements were unclear, and what they did first.
       advance_on: [any_reply]
+      wants_answer: true
     - id: questions
       label: Questions for Dana
       instruction: >-
-        Those were your three questions. If the candidate's line asks you
-        something, answer it concretely from what you know of the team and
-        its work. Otherwise acknowledge the answer in a clause. Then invite
+        Your three questions are done: ask no more of your own. If the
+        candidate's line asks you something, answer it first, concretely,
+        from what you know of the team, its work and what follows an
+        interview. Otherwise acknowledge the answer in a clause. Then invite
         the candidate's questions about the team or the role.
       follow_up: >-
         Answer what the candidate asked, concretely, from what you know of
-        the team and its work. If they asked nothing, say that is fine. Then
-        say you are at time, and ask whether there is anything they want to
-        add before you wrap up.
+        the team, its work and what follows an interview. If they asked
+        nothing, say that is fine. Then say you are at time, and ask whether
+        there is anything they want to add before you wrap up.
       advance_on: [any_reply]
       after_replies: 2
       ends: success

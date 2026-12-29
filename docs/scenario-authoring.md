@@ -382,6 +382,15 @@ difficulty:
 > already point at those paths. If you do rename them, update the matching
 > `ref:` in the scenario or validation reports `MISSING_FILE`.
 
+**Who knows what.** `summary`, `player_role.brief` and `goals.player_visible`
+are written to the player, and only the player reads them. The NPC is told the
+scenario's title and the player's role label, and learns the rest as it does in
+life: from what the player says. A model that was shown the brief took it for
+its own part, and answered a bare "Hi!" with the refusal the player had come to
+give. So put what the NPC has to know (the job on offer, last year's rent, that
+the two are old friends) in its persona, or in the scenario's
+[`logic`](scenario-logic.md).
+
 **State variables** track the NPC's internal state across turns:
 
 | Visibility | Who can see it | When to use |

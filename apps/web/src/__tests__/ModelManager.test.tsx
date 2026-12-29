@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { StrictMode } from 'react'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { MemoryRouter, Routes, Route, RouterProvider, createMemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Routes, Route, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom'
 import ModelManager from '../screens/ModelManager'
 import { EditionContext, type EditionState } from '../edition'
 import { GET_INCLUDED_MODEL_READY } from '../setup'
@@ -320,46 +320,51 @@ describe('ModelManager — the model came with the app', () => {
   })
 
   describe('the press that led here', () => {
+    // Where the app is, and the way to somewhere else: its history lives as long as the app does.
+    const at: { path: string; navigate: NavigateFunction } = { path: '', navigate: () => {} }
+    function Track() {
+      at.path = useLocation().pathname
+      at.navigate = useNavigate()
+      return null
+    }
     function app(edition: Partial<EditionState>) {
-      const router = createMemoryRouter(
-        [
-          { path: '/', element: <div data-testid="home-page" /> },
-          { path: '/model-manager', element: <ModelManager /> },
-          { path: '/setup/:id', element: <div data-testid="brief" /> },
-        ],
-        { initialEntries: ['/'], future: { v7_relativeSplatPath: true } },
-      )
       render(
         <EditionContext.Provider value={{ ...FULL, ...edition }}>
-          <RouterProvider router={router} future={{ v7_startTransition: true }} />
+          <MemoryRouter initialEntries={['/']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+            <Track />
+            <Routes>
+              <Route path="/" element={<div data-testid="home-page" />} />
+              <Route path="/model-manager" element={<ModelManager />} />
+              <Route path="/setup/:id" element={<div data-testid="brief" />} />
+            </Routes>
+          </MemoryRouter>
         </EditionContext.Provider>,
       )
-      return router
     }
-    const go = (router: ReturnType<typeof app>, to: string | number, options?: { state: object }) =>
-      act(async () => { await (typeof to === 'number' ? router.navigate(to) : router.navigate(to, options)) })
+    const go = (to: string, options?: { state: object }) => act(async () => { at.navigate(to, options) })
+    const back = () => act(async () => { at.navigate(-1) })
 
     it('is used once: Back through the page does not set up again', async () => {
       mockApi.getSetupInstallStatus.mockResolvedValue({ ok: true, data: { ...RUNNING_JOB, status: 'complete' } })
-      const router = app(included)
-      await go(router, '/model-manager', { state: GET_INCLUDED_MODEL_READY })
-      await waitFor(() => expect(router.state.location.pathname).toBe('/'))
+      app(included)
+      await go('/model-manager', { state: GET_INCLUDED_MODEL_READY })
+      await waitFor(() => expect(at.path).toBe('/'))
       expect(mockApi.startSetupInstall).toHaveBeenCalledTimes(1)
       // On to a conversation, back Home, and Back once more.
-      await go(router, '/setup/x')
-      await go(router, -1)
-      await go(router, -1)
-      expect(router.state.location.pathname).toBe('/model-manager')
+      await go('/setup/x')
+      await back()
+      await back()
+      expect(at.path).toBe('/model-manager')
       expect(await screen.findByRole('heading', { name: /set up your model/i })).toBeInTheDocument()
       expect(mockApi.startSetupInstall).toHaveBeenCalledTimes(1)
     })
 
     it('does not start again what the player cancelled', async () => {
-      const router = app(demo)
-      await go(router, '/model-manager', { state: GET_INCLUDED_MODEL_READY })
+      app(demo)
+      await go('/model-manager', { state: GET_INCLUDED_MODEL_READY })
       fireEvent.click(await screen.findByRole('button', { name: /cancel and go home/i }))
-      await waitFor(() => expect(router.state.location.pathname).toBe('/'))
-      await go(router, -1)
+      await waitFor(() => expect(at.path).toBe('/'))
+      await back()
       expect(await screen.findByRole('button', { name: /get it ready/i })).toBeInTheDocument()
       expect(mockApi.startSetupInstall).toHaveBeenCalledTimes(1)
     })

@@ -214,10 +214,15 @@ class SentenceGate:
 
     ``feed(text, done)`` takes the whole decoded utterance so far and returns the
     newly releasable slices, in order. Every slice is an exact substring of the
-    line, so concatenating every released slice reproduces the committed line
-    byte for byte. A slice is released only when the cumulative text up to and
-    including it passes ``checker``; the first failure sets ``blocked`` with the
-    offending validation result and nothing further is ever released.
+    line, unless ``amend`` gave other words for it; concatenating every
+    released slice gives the committed line byte for byte. A slice is released
+    only when what has been released and the slice together pass ``checker``;
+    the first failure sets ``blocked`` with the offending validation result and
+    nothing further is ever released.
+
+    ``amend(released, sentence)`` may put a sentence that failed the check
+    right: it returns the words to say instead, or "" for none. They pass the
+    same check before they are released; ``amended`` counts them.
 
     With ``previous_lines`` (the NPC's last lines, newest first), the first
     slice must also not repeat them; if it does, ``repeated`` is set and nothing
@@ -239,6 +244,8 @@ class SentenceGate:
     previous_lines: Sequence[str] = ()
     repeated: Optional[RepetitionReport] = None
     public_brief: Sequence[str] = ()
+    amend: Optional[Callable[[str, str], str]] = None
+    amended: int = 0
 
     def _check(self, text: str) -> OutputValidationResult:
         if self.checker is not None:
@@ -298,8 +305,16 @@ class SentenceGate:
         for end in ends:
             if end <= self.released_upto:
                 continue
-            candidate = text[:end]
+            slice_ = text[self.released_upto:end]
+            candidate = self.released_text + slice_
             result = self._check(candidate)
+            if not result.is_safe and self.amend is not None:
+                instead = self.amend(self.released_text, slice_)
+                if instead:
+                    again = self._check(self.released_text + instead)
+                    if again.is_safe:
+                        self.amended += 1
+                        slice_, candidate, result = instead, self.released_text + instead, again
             if not result.is_safe:
                 self.blocked = result
                 break
@@ -307,7 +322,6 @@ class SentenceGate:
             if repeat.flagged:
                 self.repeated = repeat
                 break
-            slice_ = text[self.released_upto:end]
             self.released_upto = end
             self.released.append(slice_)
             out.append(slice_)

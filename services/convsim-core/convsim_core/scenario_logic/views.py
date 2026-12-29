@@ -55,6 +55,7 @@ from .engine import (
     missing_requirements,
 )
 from .model import ANY_REPLY, OFFER, Fact, ScenarioLogic
+from .no_answer import ASKS_BACK, BREAKS_OFF, GREETS, THINKS
 
 
 def _fact_text(fact: Fact) -> str:
@@ -158,6 +159,8 @@ def position_lines(logic: ScenarioLogic, state: LogicState) -> List[str]:
     lines: List[str] = []
     neg = logic.negotiation
     if neg is not None and state.position is not None:
+        if neg.stance and state.agreed is None:
+            lines.append(neg.stance)
         standing = format_amount(state.position, neg.unit)
         on_table = "What you have offered to pay" if neg.pays else f"Your {neg.label} on the table"
         if state.agreed is not None:
@@ -532,6 +535,13 @@ def _ordinal(n: int) -> str:
     return {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth"}.get(n, f"{n}th")
 
 
+#: Why a line did not count as a reply, in the debrief's words.
+_WAITED = {
+    GREETS: "You said hello.", THINKS: "You took a moment to think.", BREAKS_OFF: "You had not finished your sentence.",
+    ASKS_BACK: "You asked something back, and the question to you still stood.",
+}
+
+
 def _stage_row(logic: ScenarioLogic, row: Dict[str, Any]) -> Dict[str, Any]:
     """One turn of a staged conversation: the stage it was played in and what moved it on."""
     stage = next((s for s in logic.stages if s.id == row.get("stage")), None)
@@ -584,6 +594,8 @@ def _stage_row(logic: ScenarioLogic, row: Dict[str, Any]) -> Dict[str, Any]:
             text = "The conversation stayed here, because you had not yet: " + "; ".join(missing) + "."
     elif row.get("again"):
         text = "You asked to hear it again. That was not counted as a reply."
+    elif row.get("waits") in _WAITED:
+        text = f"{_WAITED[row['waits']]} That was not counted as a reply."
     return {
         "turn": row.get("turn"),
         "stage": stage.label if stage is not None else row.get("stage"),

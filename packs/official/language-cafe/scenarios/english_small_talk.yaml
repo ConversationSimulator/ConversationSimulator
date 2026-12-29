@@ -174,6 +174,7 @@ logic:
     - "Alex led the chat through the same beats every time: hello, a question about you, something about Alex with a gap left for you, your plans, and goodbye."
     - "It counted as a real conversation only with two things done: a question asked of Alex, and something said about yourself on at least two of your turns."
     - "When Alex talked about themselves they asked nothing, on purpose: that gap was yours to fill with a question."
+    - "You could leave early: once Alex had told you something about themselves, your goodbye ended the chat, and it counted as it stood."
     - "Asking Alex to repeat or explain never counted against you."
     - "Comprehension and Confidence are how the chat felt. They set how simply Alex speaks. Comprehension under 20 ended the chat early; nothing else about them decided the outcome."
   npc_rules:
@@ -219,23 +220,26 @@ logic:
     - id: said_goodbye
       label: Said goodbye
       detect:
+        # A goodbye ends the chat, so only a real one counts: not "nice to
+        # meet you", "I see you are drawing" or "I have to go to work".
         phrases:
           - goodbye
+          - good bye
           - bye
-          - see you
-          - nice to meet you
-          - nice meeting you
-          - lovely to meet you
-          - good to meet you
+          - see you (around|later|soon|again|tomorrow|next time|next week|another time|then)
+          - (nice|lovely|good|great) (talking|chatting|speaking) (to|with) you
+          - (nice|lovely|good|great) meeting you
+          - it was (so|really|very|) (nice|lovely|good|great) to (meet|talk|chat|speak)
           - take care
-          - have a good
-          - have a nice
-          - have a lovely
-          - i have to go
-          - i should go
-          - i must go
-          - i need to go
-          - got to go
+          - have a (good|nice|lovely|great) (day|one|evening|weekend|morning|afternoon|rest)
+          - i (should|must|have to|need to|better|had better) (go|run|leave|get going|be going|be off)
+          - (i've|i have|i) got to (go|run|leave|get going)
+          - (i'd|i) better (go|run|leave|get going|be off)
+        without:
+          - take care of
+          - (did|do|does) you have a
+          - (go|run|leave) (to|for|with|there|home early|on|in|by|see|and see|shopping)
+          - (have to|need to|must|should|got to) (go|run|leave) (every|each|at|on|early)
   stages:
     - id: hello
       label: Saying hello
@@ -251,20 +255,21 @@ logic:
       follow_up: >-
         Pick up one thing from the player's answer and ask one follow-up
         question about it. Keep your sentences short.
-      advance_on: [any_reply]
+      advance_on: [said_goodbye, any_reply]
       after_replies: 2
+      counts_earlier: true
     - id: about_alex
       label: About Alex
       instruction: >-
         Share one small thing about yourself: you are a graphic designer,
         you live round the corner, and you come here most mornings to
         sketch. Ask no question this time: leave the player room to ask
-        one.
+        one. If they are leaving, say a short goodbye with it.
       follow_up: >-
         If the player asked something, answer it. If they did not, mention
         one more small thing about your morning. Still no question from
         you.
-      advance_on: [asked_question, any_reply]
+      advance_on: [said_goodbye, asked_question, any_reply]
       after_replies: 2
     - id: plans
       label: Plans
@@ -274,14 +279,16 @@ logic:
       follow_up: >-
         React to their plans, and recommend one thing nearby: the flower
         market on Columbia Road on a Sunday morning.
-      advance_on: [any_reply]
+      advance_on: [said_goodbye, any_reply]
       after_replies: 2
+      counts_earlier: true
     - id: goodbye
       label: Saying goodbye
       instruction: >-
         Say you had better get back to work, and that it was lovely to
         chat.
-      advance_on: [any_reply]
+      advance_on: [said_goodbye, any_reply]
+      counts_earlier: true
       ends: success
   show_stages: true
   success_requires:

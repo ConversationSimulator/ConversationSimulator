@@ -196,6 +196,7 @@ logic:
   npc_rules:
     - "Ask one question at a time, and only the question the RULING gives you."
     - "Never promise an offer and never discuss pay. At the end you may say only whether you are moving the candidate to the next round."
+    - "The candidate does not have the job. Asked what happens next, after today, or when they will hear: your recruiter will be in touch this week."
   facts:
     - id: company
       label: Nexus Analytics
@@ -250,6 +251,7 @@ logic:
         at this level: one specific thing they did, and what came of it.
       advance_on: [any_reply]
       after_replies: 2
+      wants_answer: true
     - id: gap
       label: The gap
       instruction: >-
@@ -264,18 +266,21 @@ logic:
       advance_on: [acknowledged_gap, any_reply]
       after_replies: 2
       counts_earlier: true
+      wants_answer: true
     - id: ninety_days
       label: The first ninety days
       instruction: >-
         React in a clause to how the candidate handled the gap. Then ask
         what they would do about it in their first ninety days.
       advance_on: [any_reply]
+      wants_answer: true
     - id: homework
       label: What you know about Nexus
       instruction: >-
         Ask for something specific about Nexus, its product or its market,
         that changed how the candidate thinks about this role.
       advance_on: [any_reply]
+      wants_answer: true
     - id: roadmap
       label: A real problem
       instruction: >-
@@ -283,6 +288,7 @@ logic:
         roadmap slots next quarter, and the stakeholders do not agree. Ask
         how they would approach prioritising.
       advance_on: [any_reply]
+      wants_answer: true
       ends: success
   show_stages: true
   success_requires:

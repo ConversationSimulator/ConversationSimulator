@@ -23,7 +23,9 @@ A line repeats an earlier one when it:
 
 Words are compared case- and punctuation-insensitively: text is NFKC
 normalised and case-folded, apostrophes are dropped (so "What's" and
-"What’s" are one word), and every other non-word character separates words.
+"What’s" are one word), a figure is one word however it is written (so
+"$1,595" and "$1,575" share none), and every other non-word character
+separates words.
 
 Japanese and Chinese are written without spaces, so a clause would be one
 "word" and none of the tests could fire (issue #583). Each kana and CJK
@@ -79,6 +81,8 @@ QUESTION = "question"
 SIMILAR = "similar"
 
 _APOSTROPHES = re.compile(r"['‘’ʼ`´]")
+#: The comma in "$1,595" and the point in "1.80": inside a figure, which is one word.
+_IN_A_FIGURE = re.compile(r"(?<=\d)[.,](?=\d)")
 # Hiragana, katakana (with the prolonged sound mark), CJK ideographs and their
 # extension A, and compatibility ideographs. NFKC has already turned
 # half-width katakana into full-width.
@@ -93,7 +97,7 @@ def words(text: str) -> List[str]:
     Each kana or CJK ideograph is a word of its own (issue #583).
     """
     folded = unicodedata.normalize("NFKC", text or "").casefold()
-    return _WORD.findall(_APOSTROPHES.sub("", folded))
+    return _WORD.findall(_IN_A_FIGURE.sub("", _APOSTROPHES.sub("", folded)))
 
 
 def _mostly_cjk(ws: Sequence[str]) -> bool:
@@ -332,6 +336,23 @@ def said_again(sentence: str, previous_lines: Sequence[str]) -> bool:
         if lead <= _FILLERS or lead & _ASKS_INDIRECTLY:
             return True
     return False
+
+
+def _figures_aside(text: str) -> List[str]:
+    """The words of ``text``, with every figure the same one."""
+    return ["#" if word.isdecimal() else word for word in words(text)]
+
+
+def same_but_for_figures(sentence: str, previous_lines: Sequence[str]) -> bool:
+    """Whether ``sentence`` is one of the last ``GUARD_WINDOW`` lines over again, whatever its figures.
+
+    "I can come down to $14,600 on this one", a turn after "I can come down to
+    $15,000 on this one". New figures make a line of the character's own no
+    repeat; this is for words the engine puts in its mouth.
+    """
+    said = _figures_aside(sentence)
+    before = [_figures_aside(line) for line in list(previous_lines)[:GUARD_WINDOW]]
+    return any(shared_runs(said, line, REPEAT_RUN_WORDS * length_scale(said, line)) for line in before)
 
 
 #: Where a sentence that has said something whole goes on to say more: "I meant

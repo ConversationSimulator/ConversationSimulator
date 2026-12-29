@@ -37,6 +37,7 @@ from convsim_core.scenario_logic import (
     finish_turn,
     initial_state,
     lint_lines,
+    load_state,
     parse_logic,
     position_lines,
     public_view,
@@ -371,7 +372,7 @@ def test_every_menu_has_a_question_of_its_own_for_whatever_an_order_leaves_open(
         for logic in [_info(pack_dir, scenario_id).logic] if logic.order is not None
     }
     assert asks == dict.fromkeys(
-        ["japanese_convenience_store", "spanish_coffee"], ["which", "how_many", "not_sold", "in_place", "which_off"],
+        ["japanese_convenience_store", "spanish_coffee"], ["which", "how_many", "not_sold", "not_on_menu", "in_place", "which_off"],
     )
 
 
@@ -450,10 +451,10 @@ _TEA = ("すみません、お茶をください。", "お会計をお願いし�
     ("spanish_coffee", (*_CORTADO, "¿Puedo pagar con tarjeta?", "Perfecto."), [None, 1.5, 1.5, None]),
     ("spanish_coffee", (*_CORTADO, "Vale.", "¿Cuánto era?", "Vale."), [None, 1.5, None, 1.5, None]),
     ("spanish_coffee", (*_CORTADO, "Vale.", "¿De dónde eres, Rosa?", "Qué bonito."), [None, 1.5, None, None, None]),
-    ("spanish_coffee", (*_CORTADO, "¿Qué lleva la tostada?", "Ponme una.", "Vale."), [None, 1.5, None, None, None]),
+    ("spanish_coffee", (*_CORTADO, "¿Qué lleva la tostada?", "Ponme una.", "Vale."), [None, 1.5, None, 4.0, None]),
     ("japanese_convenience_store", (*_TEA, "おにぎりもください。ありがとうございます。", "ありがとうございます。"), [None, 160, 310, None]),
     ("japanese_convenience_store", (*_TEA, "袋はいりません。", "お茶をもう一つください。", "ありがとうございます。"), [None, 160, None, 320, None]),
-    ("japanese_convenience_store", (*_TEA, "袋はいりません。", "いくらですか？", "ありがとうございます。"), [None, 160, None, None, None]),
+    ("japanese_convenience_store", (*_TEA, "袋はいりません。", "いくらですか？", "ありがとうございます。"), [None, 160, None, 160, None]),
 ])
 def test_a_visit_is_not_over_while_the_customer_is_being_served(scenario_id, lines, totals):
     played = _served(scenario_id, *lines)
@@ -827,6 +828,137 @@ def test_each_character_asks_about_a_figure_that_only_comes_up(scenario_id, line
     assert yes.offer is not None and (yes.offer.value, yes.offer.how) == (figure, "confirmed")
 
 
+def test_patricia_cannot_add_up_a_year_of_rent_to_a_sum_of_her_own():
+    """The shipped model: "A twelve-month lease at $1,575 would require a one-time payment of $19,500." It is $18,900."""
+    logic = _info(_DEALS_PACK, "apartment_lease_renewal").logic
+    state, _ = _run(logic, ["I've paid on time for three years.", "Comparable units list at 1,520 to 1,560."])
+    assert state.position == 1575
+    ruling = begin_turn(logic, state, "How much is that over the year?", 3)
+    for wrong in (
+        "A twelve-month lease at $1,575 would require a one-time payment of $19,500.",
+        "At $1,575 a month, that adds up to $20,000 a year.",
+    ):
+        problem = find_problem(logic, ruling, wrong)
+        assert problem is not None and problem.code == "figure_not_given", wrong
+    for right in (
+        "Twelve months at $1,575 comes to $18,900 over the year.",
+        "At $1,575 a month, that's $18,900 a year.",
+        "I'm at $1,575 a month. There's a $300 deposit for a pet.",
+    ):
+        assert find_problem(logic, ruling, right) is None, right
+
+
+@pytest.mark.parametrize("reply, code", [
+    # The first two are the shipped model's, true, and were taken for offers of $1,520.
+    ("The neighborhood range is $1,520 to $1,560. While $1,520 is at the lower end, I’ve reviewed ownership policy and "
+     "remain committed to a renewal at $1,595.", None),
+    ("I hear you're considering the unit upstairs at $1,520. While that's within the neighborhood range, it's still "
+     "below our current rate.", None),
+    ("$1,520 a month is at the bottom of the market range. I'm at $1,595 a month.", None),
+    ("$1,520 is within the neighborhood range, but this building is at $1,595.", None),
+    ("You're considering the unit upstairs at $1,520. That's at the bottom of the neighborhood range.", None),
+    ("$1,520 is below the market range.", "false_range"),
+    ("You're considering the unit upstairs at $1,520. That's below the neighborhood range.", "false_range"),
+    # "That" is the last figure said in the sentence before, and no other.
+    ("You found $1,520 upstairs. I'm holding my price. That's within the range.", "false_range"),
+    ("$1,520 is what I can offer you.", "wrong_offer"),
+    ("$1,520 is within what ownership lets me do.", "wrong_offer"),
+    ("The unit at $1,520 is yours.", "wrong_offer"),
+    ("I can give you this unit at $1,520.", "wrong_offer"),
+    ("A renewal at $1,520 a month.", "wrong_offer"),
+])
+def test_another_units_rent_is_placed_and_not_offered(reply, code):
+    logic = _info(_DEALS_PACK, "apartment_lease_renewal").logic
+    state, _ = _run(logic, ["The unit upstairs is listed at 1,520."])
+    assert state.position == 1595
+    problem = find_problem(logic, begin_turn(logic, state, "Is 1,520 below the market?", 2), reply)
+    assert (problem.code if problem else None) == code
+
+
+@pytest.mark.parametrize("reply, placed", [
+    # The first is the shipped model's, with the rent $64 above the range.
+    ("The market rates do show a rise, but our units are within the range of comparable properties.", False),
+    ("Our rents are in line with the market.", False),
+    ("Our units are above the range of comparable properties, and there are reasons for that.", True),
+    ("Our units are well kept, and comparable ones list for $1,520 to $1,560.", True),
+    ("Our apartments come with parking, which most comparable units don't have.", True),
+])
+def test_our_units_are_priced_as_this_one_is(reply, placed):
+    logic = _info(_DEALS_PACK, "apartment_lease_renewal").logic
+    ruling = begin_turn(logic, initial_state(logic), "Is this increase in line with the market?", 1)
+    problem = find_problem(logic, ruling, reply)
+    if placed:
+        assert problem is None
+    else:
+        assert problem.text == "the reply puts $1,624 a month within the range of $1,520 to $1,560; it is above it"
+
+
+@pytest.mark.parametrize("reply, stays", [
+    # The first is the shipped model's, on the turn the rent came down from $1,624.
+    ("I’ll need to maintain the lease at $1,595 per month as that reflects our property standards.", True),
+    ("We maintain $1,595 a month.", True),
+    ("I can lower it to $1,595 a month, and I'll maintain that rate for the year.", False),
+    ("We maintain the building to a high standard. $1,595 a month is what I can offer.", False),
+])
+def test_a_rent_that_has_just_come_down_is_not_maintained(reply, stays):
+    logic = _info(_DEALS_PACK, "apartment_lease_renewal").logic
+    ruling = begin_turn(logic, initial_state(logic), "Could you do 1,500 a month?", 1)
+    assert (ruling.kind, ruling.figure) == ("counter", 1595)
+    problem = find_problem(logic, ruling, reply)
+    assert (problem.code if problem else None) == ("says_nothing_moved" if stays else None)
+
+
+def test_a_year_at_that_rent_is_a_yes_patricia_asks_about():
+    logic = _info(_DEALS_PACK, "apartment_lease_renewal").logic
+    state, _ = _run(logic, ["I've paid on time for three years."])
+    assert state.position == 1595
+    ruling = begin_turn(logic, state, "Okay, twelve months at that rent.", 2)
+    assert (ruling.kind, ruling.why, ruling.asks_deal) == ("hold", "asked_for_deal", 1595)
+    assert ruling.fallback == "So do we have a deal at $1,595 a month?"
+    state = finish_turn(logic, state, ruling, ruling.fallback).state
+    yes = begin_turn(logic, state, "Yes.", 3)
+    assert (yes.kind, yes.figure) == ("accept", 1595)
+    # Eighteen months is something to bargain with, whatever it is said at.
+    longer = begin_turn(logic, _run(logic, ["Hello."])[0], "Okay, eighteen months at that rent.", 2)
+    assert (longer.kind, longer.earned_by) == ("counter", "longer_lease")
+
+
+@pytest.mark.parametrize("scenario_id, line, answer", [
+    (
+        "used_car_negotiation", "So is your price above or below what comparable Civics sell for?",
+        "Comparable Civics go for $13,500 to $14,200. I'm at $15,500.",
+    ),
+    (
+        "apartment_lease_renewal", "What do other tenants in this building pay?",
+        "Comparable units list for $1,520 to $1,560. I'm at $1,624 a month.",
+    ),
+])
+def test_a_question_about_the_market_has_a_true_answer_ready(scenario_id, line, answer):
+    logic = _info(_DEALS_PACK, scenario_id).logic
+    ruling = begin_turn(logic, initial_state(logic), line, 1)
+    # A question is no reason to come down.
+    assert (ruling.kind, ruling.moves, ruling.fallback) == ("hold", (), answer)
+    assert check_reply(logic, ruling, answer, complete=True) is None
+
+
+def test_the_salary_asked_for_can_be_spoken_of_for_the_rest_of_the_meeting():
+    logic = _info(_REPO_ROOT / "packs" / "official" / "difficult-conversations", "ask_for_raise").logic
+    state = initial_state(logic)
+    for turn, (you, manager) in enumerate([
+        ("This year I led the billing migration, and it cut support tickets by a third.", "What are you asking for?"),
+        ("I'd like to move my salary to 98,000.", "You're asking for $98,000. What is that based on?"),
+        ("On what the market pays for this role.", "And where does the $98,000 sit in that range?"),
+        ("Right in the middle of it.", "I can't promise $98,000 this cycle. What would you do with a smaller step?"),
+    ], 1):
+        ruling = begin_turn(logic, state, you, turn)
+        assert find_problem(logic, ruling, manager) is None, manager
+        # A sum that nobody has said is still an invented one.
+        assert find_problem(logic, ruling, "The band for this role tops out at $95,000.").code == "figure_not_given"
+        # What is remembered is remembered when the conversation is opened again.
+        state = load_state(logic, json.loads(json.dumps(finish_turn(logic, state, ruling, manager).state.to_dict())))
+    assert state.heard.count(98000) == 1
+
+
 def test_a_rent_that_only_comes_up_with_the_terms_of_the_last_offer_is_not_a_deal():
     # Patricia's last offer is a different deal: under her 12-month floor, on
     # an 18-month lease.
@@ -885,7 +1017,7 @@ def test_one_of_two_standing_offers_is_taken_by_name():
     logic = _info(_DEALS_PACK, "apartment_lease_renewal").logic
     neg, known = logic.negotiation, _shared_facts(logic)
     # Patricia's last offer, 1,540 on an 18-month lease, and 1,570 without it.
-    comes_with = _comes_with(logic)
+    comes_with = _comes_with(logic, True)
     for line in ["The 1,570 one.", "Twelve months at 1,570.", "1,570.", "1,570 on twelve months."]:
         offer = read_offer(neg, line, 1540.0, 1500.0, also=1570.0, known=known, comes_with=comes_with)
         assert offer is not None and (offer.value, offer.clear) == (1570, True), line
@@ -1027,7 +1159,7 @@ def test_a_fact_keeps_its_name():
     assert check_reply(car, ruling, "The list price is $15,500, and I can do $15,000.", complete=True) is None
     # Asked, it gives the fact no figure.
     named = [("Current rent", 1450.0)]
-    assert [(name, amount.value, value) for name, amount, value in facts_named(
+    assert [(fact.name, fact.said.value, fact.value) for fact in facts_named(
         "The current rent is $1,575.", logic.guard, named
     )] == [("current rent", 1575, 1450)]
     assert facts_named("The current rent is $1,575?", logic.guard, named) == []
@@ -1218,9 +1350,11 @@ def test_only_a_fact_a_document_holds_is_on_record():
     logic = _info(_DEALS_PACK, "used_car_negotiation").logic
     state = initial_state(logic)
     ruling = begin_turn(logic, state, "I can do 13,000.", 1)
-    for reply in ["We agreed on $13,500. I'm at $15,000.", "The agreement was $13,500, and it's $15,000."]:
+    for reply, code in [
+        ("We agreed on $13,500. I'm at $15,000.", "false_agreement"), ("The agreement was $13,500, and it's $15,000.", "wrong_offer"),
+    ]:
         problem = find_problem(logic, ruling, reply, complete=True)
-        assert problem is not None and problem.code == "wrong_offer", reply
+        assert problem is not None and problem.code == code, reply
 
 
 def test_a_count_is_not_a_sum_of_money():

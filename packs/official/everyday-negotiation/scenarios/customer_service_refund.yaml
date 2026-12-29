@@ -378,22 +378,53 @@ logic:
       label: The problem
       instruction: Greet the customer and ask how you can help.
       advance_on: [any_reply]
+      # A bare "Hi Jordan!" has not said what the call is about. Jordan does not know either.
+      withhold: [blender, warranty, receipt, refund, return, replacement, exchange, defect, policy]
+      line: What can I do for you today?
     - id: policy
       label: The store's policy
       instruction: >-
-        Give the store's answer: returns are accepted within 90 days, and this
-        purchase was four months ago, so a standard return is not possible.
-        Be courteous and do not bend. Do not bring up the manufacturer's
-        warranty yourself, and do not suggest any way round the policy.
+        Give the store's answer. Your screen shows that the blender was bought
+        four months ago; say so. Returns are accepted within 90 days, so a
+        standard return is not possible. Be courteous and do not bend. Do not
+        bring up the manufacturer's warranty yourself, and do not suggest any
+        way round the policy.
       follow_up: >-
-        Nothing the customer has said changes the return policy. Say the
-        90-day window again in different words, with sympathy. Do not bring
-        up the manufacturer's warranty yourself, and do not suggest any way
-        round the policy.
+        Nothing the customer has said changes the answer, and they have heard
+        the policy: do not recite it again. Answer what they have just said,
+        about that and nothing else, in a sentence of your own. Then say in a
+        few words, and not the ones you used before, that the blender was
+        bought too long ago to take back. That is the only reason there is. Do
+        not bring up the manufacturer's warranty yourself, and do not suggest
+        any way round the policy.
       advance_on: [cited_warranty, asked_for_manager, cited_rights]
-      withhold: [refund, replacement, store credit, exchange, money back, gift card, compensation, discount]
+      withhold:
+        - (refund|refunds|refunded|reimburse|reimbursed|reimbursement)
+        - (replacement|replacements)
+        # The same said with a verb: "we'll replace your blender", "we'll send you a new one".
+        - (replace|replaced|replacing) (it|your|the|that|this)
+        - (swap|swapped|swapping|exchanging) (it|your|the|that|this)
+        - your (blender is|blender's|blender has been) (replaced|exchanged|swapped)
+        - (a|your) (new|brand-new|brand new|fresh|working) (one|blender|unit|model)
+        - (exchange|exchanges|exchanged)
+        - store credit
+        - (credit|credited|crediting) (you|your)
+        - a (credit|voucher|swap)
+        - money back
+        - gift card
+        - compensation
+        - discount
+        - (process|accept|approve|arrange|set up) (a|the|your|this) return
+      # It was bought too long ago, and that is the only reason: nobody is to go and look for a receipt.
+      never_says:
+        - without (a|the|your|any|) (receipt|proof|order number|documentation)
+        - without (it|one|that), (we|i|we're|i'm|there's|our|the)
+        - (need|require|needed|requires) (a|the|your) (receipt|proof|order number)
+        - (with no|missing) (receipt|proof of purchase)
+        - (there's|there is) no receipt, (so|and|which)
+        - (because|since) (you don't|there's no|there isn't) ... (receipt|proof)
       line:
-        - "I'm sorry, our return window on this is 90 days, and this purchase was four months ago."
+        - "I can see the purchase here, and it was four months ago. I'm sorry, our return window is 90 days."
         - "I do understand, but the 90-day return window has passed on this one."
         - "I wish I had a different answer for you. The return policy is 90 days."
     - id: verify
@@ -408,7 +439,23 @@ logic:
         Ask again for the receipt or the order number.
       advance_on: [gave_proof]
       counts_earlier: true
-      withhold: [refund, replacement, store credit, exchange, money back, gift card, compensation, discount]
+      withhold:
+        - (refund|refunds|refunded|reimburse|reimbursed|reimbursement)
+        - (replacement|replacements)
+        # The same said with a verb: "we'll replace your blender", "we'll send you a new one".
+        - (replace|replaced|replacing) (it|your|the|that|this)
+        - (swap|swapped|swapping|exchanging) (it|your|the|that|this)
+        - your (blender is|blender's|blender has been) (replaced|exchanged|swapped)
+        - (a|your) (new|brand-new|brand new|fresh|working) (one|blender|unit|model)
+        - (exchange|exchanges|exchanged)
+        - store credit
+        - (credit|credited|crediting) (you|your)
+        - a (credit|voucher|swap)
+        - money back
+        - gift card
+        - compensation
+        - discount
+        - (process|accept|approve|arrange|set up) (a|the|your|this) return
       line:
         - "You're right, a manufacturer's defect is handled separately from a return. Do you have the receipt or the order number?"
         - "Before I go any further I need proof of purchase. Do you have the receipt, or an order number?"

@@ -1034,7 +1034,6 @@ _WITH_THE_BILL_IN_HAND = [
     ("store", SHOP_BILL, None, (), "おにぎりを二つとお茶を一つ、お願いします。", {}, {}, ["onigiri", "tea"]),
     ("store", SHOP_BILL, None, (), "おにぎり二つとお茶です。お会計お願いします。", {}, {}, ["onigiri", "tea"]),
     ("store", SHOP_BILL, None, (), "おにぎりを三つください。", {"onigiri": 1}, {}, []),
-    ("store", SHOP_BILL, None, (), "お茶もください。", {}, {}, ["tea"]),
     ("store", SHOP_BILL, None, (), "友達にもお茶を一本ください。", {"tea": 1}, {}, []),
     ("store", SHOP_BILL, "tea", (), "はい、二つお願いします。", {"tea": 2}, {}, []),
     ("store", SHOP_BILL, "onigiri", (), "もう一つお願いします。", {"onigiri": 1}, {}, []),

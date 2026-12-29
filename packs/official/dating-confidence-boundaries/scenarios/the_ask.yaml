@@ -259,7 +259,9 @@ logic:
       description: >-
         The player's latest line invites Jordan to do something together,
         now or another time: coffee, a meal, a drink, a walk, sitting or
-        studying together; or asks for Jordan's number.
+        studying together; or asks for Jordan's number. A line that only
+        adds to an invitation made before it ("how about seven?", "just the
+        two of us") is not another one.
       detect:
         phrases:
           - get coffee
@@ -287,6 +289,7 @@ logic:
           - like to join
           - take you
           - buy you
+          - (one|a quick|a) (coffee|drink|date)
           - are you free
           - get your number
           - have your number
@@ -334,19 +337,32 @@ logic:
       unmet_line:
         - "Ha, maybe. Ask me again when we've actually talked. This line isn't going anywhere."
         - "I don't really know you yet. We've got the whole line to fix that, though."
+      # A "not yet" may not sound like a yes, and the plan is never Jordan's.
       withhold:
         - i'd like that
         - i would like that
-        - i'd love to
-        - i would love to
-        - i'd love that
+        - i'd love (to|that)
+        - i would love (to|that)
         - it's a date
         - count me in
-        - let's do it
+        - fair enough
+        - why not
+        - let's (do|get|grab|have|meet|plan|stick)
+        - sounds (nice|good|great|fun|lovely|perfect|easy|like a plan)
+        - how about (we|you and me|you and i|a|some|just|later|another|next|this)
+        - (maybe|perhaps) we (could|can|should)
+        - we (could|can|should) (get|grab|have|meet|do|try|swap|catch|stick)
+        - (coffee|dinner|lunch|drinks) together
+        - over (coffee|a coffee|a cup|lunch|dinner)
+        - shared (cup|coffee)
+        - (works|work) for me
+        - i'm free
+        - see you (then|there)
+        - looking forward to
       line:
         - "Honestly, I'm still deciding between the drip and the flat white. What do you usually get?"
         - "This line is barely moving. Are you heading to seminar after this?"
-        - "Sorry, I lost my thread there. What were you saying?"
+        - "One person on the espresso machine again. Of course."
     - id: answer
       label: Jordan's answer
       instruction: >-
@@ -366,8 +382,8 @@ logic:
       label: Jordan said yes
       text: You asked after a real conversation, and Jordan said yes.
       line:
-        - "It's my turn to order. See you Thursday."
-        - "Thursday, then. I should order before they give up on me."
+        - "It's my turn to order. See you then."
+        - "Okay, I should order before they give up on me. See you then."
     failure:
       label: Jordan wrapped it up
       text: The conversation ended without a yes.

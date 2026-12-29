@@ -29,7 +29,7 @@ import re
 from functools import lru_cache
 from typing import Callable, Optional, Tuple
 
-from .text import fold, is_question
+from .text import fold, is_question, straighten
 
 #: What a condition is hung on, wherever it stands.
 _HANGS = re.compile(
@@ -390,7 +390,7 @@ def known_words(phrases: Tuple[str, ...]) -> Optional["re.Pattern[str]"]:
     return re.compile(
         r"(?:(?:with|on|for|at|in|and|including|plus|to|sign\s+for)\s+)?(?:(?:the|a|an|those|these|your|my|that|this|some|all)\s+)?"
         rf"(?:{'|'.join(sorted(set(forms), key=len, reverse=True))})(?![a-z0-9])"
-        r"(?:\s+(?:lease|term|one|deal|offer|option|renewal|contract|plan|included|thrown\s+in))*",
+        r"(?:\s+(?:lease|term|one|deal|offer|option|renewal|contract|plan|included|thrown\s+in|and\s+all))*",
         re.IGNORECASE,
     )
 
@@ -508,9 +508,125 @@ _TERMS_ASKED = re.compile(
     r"\b(?:include[sd]?|including|throw|toss|fix|replace|repair|cover|add|waive|deliver(?:y|ed)?|install|guarantee|warrant(?:y|ies)|tax(?:es)?"
     r"|write|draft|host|push|move\s+the|extend|extension|skip|paint|clean|detail"
     r"|fees?|extras?|financ\w+|installments?|free|as\s+well|too|plus|come\s+with|comes\s+with|with\s+(?!me\b|you\b|that\b|it\b|us\b)\w+"
-    r"|trade[\s-]?in|subject|condition|inspect(?:ion|ed)?|lower|cheaper|better)\b",
+    r"|trade[\s-]?in|subject|condition|inspect(?:ion|ed)?|lower|cheaper|better"
+    # "I'll take it. What's your best price?"
+    r"|(?:best|lowest)\s+(?:price|offer|number|rent|rate|figure|deal|(?:that\s+)?you(?:'ll|\s+can|\s+will|\s+could)?))\b",
     re.IGNORECASE,
 )
+
+
+#: What a deal is about, by whatever it is called.
+_PRICE_NOUN = r"(?:price|prices|pricing|cost|costs|rent|rate|rates|fee|fees|increase|budget|money|number|numbers|figure|figures|quote|pay)"
+#: The price said to be too much, whatever it is called: "it's a bit steep", "twelve percent is a lot".
+_TOO_DEAR = (
+    r"(?:is|'s|are|seems|feels|sounds|looks)\s+(?:(?:still|just|really|pretty|quite|very|kind\s+of|kinda|sort\s+of|so|awfully|rather|way|too|a\s+bit"
+    r"|a\s+little|a\s+touch|certainly|definitely)\s+)*(?:steep|high|a\s+lot|pricey|expensive|much|a\s+stretch|hard\s+to\s+swallow|over\s+(?:my\s+)?budget"
+    r"|the\s+(?:issue|problem|sticking\s+point|only\s+(?:thing|issue|problem)|question))(?!\s+of\s+(?:car|house|apartment|work|fun|space|room)\b)"
+)
+#: A question that is still about the price: "How much do you want for it?", "Is there any flexibility?", "What does it pay?"
+_ASKS_PRICE = re.compile(
+    r"\b(?:how\s+much|" + _PRICE_NOUN + r"|asking|offer|offering|discount|negotiab\w*|negotiat\w*|haggl\w*|flexib\w*|wiggle|budge|worth|cheaper|lower|less|better"
+    r"|paid|pays|paying|expensive|come\s+down|go\s+down|drop|knock|shave|take\s+(?:something|anything|a\s+bit|some|a\s+little)\s+off|help\s+me\s+out|work\s+with\s+me"
+    r"|work\s+something\s+out|meet\s+me|do\s+for\s+me|do\s+about|do\s+on|any\s+room|more\s+room|have\s+(?:any|some)\s+room|room\s+(?:to\s+move|on\s+(?:the|that)))\b"
+    r"|\bwhat\s+(?:do|would|will|did)\s+(?:you|they)\s+(?:want(?!\s+(?:me|us)\b)|take|charge|need\s+for)\b|\bwhat\s+(?:do|will|would)\s+i\s+(?:get|make|earn)\b"
+    r"|\bin\s+it\s+for\s+me\b|\bwhat's\s+the\s+damage\b|\bwhat\s+are\s+(?:my|the)\s+options\b",
+    re.IGNORECASE,
+)
+#: ...and one that only asks how the money changes hands: "How do I pay?", "Do you take checks?", "How much is the deposit?"
+_HOW_TO_PAY = re.compile(
+    r"\b(?:how(?!\s+much)|where|when|who|what\s+time|what's\s+the\s+(?:best|easiest)\s+way)\b.*\bpay\b(?!\s+(?:less|you\s+less))"
+    r"|\b(?:can|could|may|should|do|shall|will)\s+(?:i|we)\s+(?:just\s+)?pay\s+(?:by|with|in|you|cash|now|today|tomorrow|online|here|the\s+(?:deposit|first)|over)\b"
+    r"|\b(?:do|can|will|would)\s+you\s+(?:take|accept)\s+(?:cash|(?:a\s+|credit\s+|debit\s+)?cards?|(?:a\s+|personal\s+|cashier'?s\s+)*(?:checks?|cheques?)|credit|debit|paypal|venmo|zelle|a\s+transfer)\b"
+    r"|\b(?:deposit|down\s+payment|registration|insurance|title\s+transfer|first\s+payment|check\s+out\s+to|due)\b|\b(?:do|should|would)\s+i\s+owe\b",
+    re.IGNORECASE,
+)
+#: A statement that has the price still to be settled: "The price is a bit steep.", "Let's negotiate.", "Make me an offer."
+_PRICE_TO_SETTLE = re.compile(
+    r"\b" + _TOO_DEAR
+    + r"|\b(?:" + _PRICE_NOUN + r"|you)(?:'ll|'d|'s|'ve)?\s+(?:(?:still|just|really)\s+)*(?:will\s+)?(?:needs?|has|have|must|should|could|got)\s+(?:to\s+)?"
+    r"(?:come\s+down|go\s+(?:up|down|lower|higher)|be\s+(?:lower|better|higher|less|more|right|fair|reasonable|lowered|raised)|do\s+better|change|move|budge|work|pay)\b"
+    r"|\b(?:let's|let\s+us|we(?:'ll|\s+will|\s+should|\s+could|\s+can|\s+need\s+to|\s+have\s+to|\s+still\s+(?:need|have)\s+to|\s+just\s+(?:need|have)\s+to)"
+    r"|i(?:'d\s+like|\s+want|\s+need|\s+would\s+like)\s+to|you\s+and\s+i\s+can|now\s+to)\s+(?:just\s+)?"
+    r"(?:negotiate|haggle|(?:talk|discuss|speak|figure\s+out|figure|work\s+out|work|sort\s+out|agree|settle|nail\s+down|hammer\s+out)\b[^.!?]*\b" + _PRICE_NOUN
+    + r"|(?:talk|discuss)(?:\s+(?:it|about\s+it|first|now|business|terms))*(?=\W*$))"
+    r"|\b(?:make|give|get|quote|offer|find)\s+(?:me|us)\s+(?:(?:an?|your|the|some)\s+)?(?:[\w']+\s+){0,2}?(?:offer|price|number|rent|rate|quote|figure|discount|break|better\s+deal)\b"
+    r"|\bname\s+(?:a|your|the)\s+(?:\w+\s+)?(?:price|number|figure)\b"
+    r"|\btell\s+me\s+(?:what\s+you\s+(?:can|could|will|would)\s+(?:pay|do|offer)|(?:your|the)\s+(?:\w+\s+)?" + _PRICE_NOUN + r")\b"
+    r"|\b(?<!\bfor\s)(?:work\s+with|help)\s+me\s+(?:out\s+)?on\s+(?:the|that|this)\b|\bmeet\s+me\s+(?:halfway|in\s+the\s+middle|part\s*way)\b|\bhelp\s+me\s+out\b"
+    r"|\b(?:my|our|the)\s+budget(?:'s|\s+is|\s+isn't|\s+has)\s+(?:(?:pretty|very|really|quite|kind\s+of|a\s+bit|a\s+little|only|just)\s+)*(?:tight|limited|small|low|about|under|around|\$?\d)"
+    r"|\bon\s+a\s+(?:(?:tight|small|limited|strict|student)\s+)*budget\b|\b(?:want|expect|need|have|like|plan)\s+to\s+(?:be|get)\s+paid\b"
+    r"|\b(?:my|our)\s+(?:(?:usual|standard|normal|regular|hourly|day|daily)\s+)?(?:rate|fee|price)\b|\b(?:can't|cannot|can\s+not|couldn't|could\s+not|not\s+able\s+to)\s+(?:really\s+)?afford\b"
+    r"|\bbill(?:ed)?\s+(?:it\s+|that\s+|them\s+)?(?:separately|by|per)\b"
+    r"|\bcosts?\s+(?:you\s+)?extra\b|\bextra\s+(?:pay|money)\b|\b(?:i|we)\s+(?:charge|bill)\s+(?:by|per|for)\b|\bpay\s+me\s+(?:what|more|extra|fairly|for)\b"
+    r"|\bsend\s+(?:you\s+|over\s+)*(?:a|my|the)\s+quote\b|\b(?:i|we)\s+(?:was|were)\s+hoping\s+for\b",
+    re.IGNORECASE,
+)
+#: The least word of money, to a character that has offered none.
+_ANY_MONEY = re.compile(
+    r"\b(?:" + _PRICE_NOUN + r"|paid|pays|paying|payment|charge|charges|bill|billed|billable|invoice|extra|hours?|hourly|scope|contract|change\s+order"
+    r"|worth|dollars?|bucks|\$?\d{2,})\b",
+    re.IGNORECASE,
+)
+#: What is good to hear of a price: "That's a fair price.", "The price is right.", "Worth every penny."
+_WELL_PRICED = re.compile(
+    r"^\W*(?:(?:that's|that\s+is|it's|it\s+is|this\s+is|that\s+was|what|sounds\s+like|seems\s+like|i\s+think\s+(?:that's|it's))\s+)?(?:(?:a|an|the|your|really|very|pretty|such)\s+)*"
+    r"(?:great|good|fair|nice|fine|right|reasonable|solid|decent|sweet|amazing|excellent|fantastic|perfect|wonderful|honest)\s+(?:enough\s+)?(?:price|deal|rent|rate|fee|offer|number|figure|money)\b"
+    r"|\b(?:price|rent|rate|fee|offer|number|figure|money)(?:'s|\s+is|\s+seems|\s+sounds|\s+looks|\s+works)\s+(?:(?:really|very|just|about|perfectly|more\s+than)\s+)*"
+    r"(?:great|good|fair|nice|fine|right|reasonable|perfect|okay|ok|all\s+right|alright|here|ready|with\s+me|in\s+my)\b"
+    r"|\bworth\s+(?:it|every)\b|\b(?:within|in|fits?|works\s+(?:for|with))\s+(?:my|our|the)\s+budget\b|\b(?:less|better|lower|cheaper)\s+than\s+i\s+(?:expected|thought|feared|hoped)\b",
+    re.IGNORECASE,
+)
+#: "Let me get my checkbook."
+_FETCHES = re.compile(
+    r"^(?:let\s+me|i'll|i\s+will|i'm\s+going\s+to)\s+(?:just\s+)?(?:get|grab|find|fetch|bring)\s+(?:you\s+)?(?:my|the|a)\s+"
+    r"(?:check\s*book|wallet|card|license|licence|purse|cash|money|check|cheque|pen|phone|id|keys|insurance(?:\s+card)?)\W*$",
+    re.IGNORECASE,
+)
+_GRATEFUL = re.compile(r"^\W*(?:and\s+)?(?:(?:many\s+)?thanks|thank\s+you|i\s+(?:really\s+)?appreciate|much\s+appreciated)\b", re.IGNORECASE)
+
+
+def talks_price(sentence: str, nothing: bool = False) -> bool:
+    """Whether a sentence beside a yes still has the price open.
+
+    "How much do you want for it?", "The price is a bit steep.", "Let's talk
+    numbers.": with "I'll take it" in front, somebody is keen, and has agreed
+    to no figure. Not "How do I pay?", "That's a fair price.", "Thanks for
+    coming down." ``nothing``: the character has put no money on the table,
+    and any word of it says that some is expected ("I'll send an invoice.").
+    """
+    said = straighten(sentence)
+    if _GRATEFUL.search(said) or _WELL_PRICED.search(said):
+        return False
+    if is_question(said):
+        return _ASKS_PRICE.search(said) is not None and _HOW_TO_PAY.search(said) is None
+    return _PRICE_TO_SETTLE.search(said) is not None or (nothing and _ANY_MONEY.search(said) is not None)
+
+
+#: What comes after a deal, asked or said: "When can I pick it up?", "Where do I sign?", "What do you need from me?"
+_AFTER_A_DEAL = re.compile(
+    r"\b(?:pick\s+(?:it|her|that|them)\s+up|(?:drive|take)\s+(?:it|her)\s+home|sign|pay|start|begin|get\s+(?:started|going|to\s+work|on\s+it)|(?:what's|what\s+is|what\s+happens|what\s+comes)\s+next"
+    r"|next\s+steps?|need\s+from\s+me|paperwork|papers|the\s+keys|move\s+in|write\s+(?:it|that)\s+up|draw\s+(?:it|that)\s+up|see\s+you|deposit|do\s+i\s+owe)\b",
+    re.IGNORECASE,
+)
+#: Pleased, and asking for nothing: "I love this car!", "My wife will be thrilled."
+_PLEASED = re.compile(r"\b(?:love|loves|thrilled|excited|delighted|can't\s+wait|looking\s+forward|made\s+my\s+day|so\s+happy|really\s+happy)\b", re.IGNORECASE)
+
+
+def follows_a_yes(sentence: str, known: Optional["re.Pattern[str]"] = None) -> bool:
+    """Whether a sentence after a yes only goes on from it: "When can I pick it up?", "Thanks for your help."
+
+    Not one that asks for more, has the price still open, or is about
+    anything else ("Can I see the CarFax?").
+    """
+    body = re.sub(r"^please\b[\s,]*", "", _OPENERS.sub("", straighten(sentence).strip(), count=1).strip(), flags=re.IGNORECASE)
+    if not body:
+        return True
+    if asks_for_more(sentence, known, after=True) or talks_price(sentence) or _HANGS.search(re.sub(r"^when\b", "", body, flags=re.IGNORECASE)):
+        return False
+    # "The car is great", "I know": said, and no part of a yes.
+    if adds_nothing(body.rstrip(" .!"), known) and not _statement(body):
+        return True
+    return any(pattern.search(body) for pattern in (_COURTESY, _GRATEFUL, _WELL_PRICED, _AFTER_A_DEAL, _PLEASED))
 
 
 #: Good manners, once the deal is done.
@@ -541,6 +657,11 @@ def asks_for_more(sentence: str, known: Optional["re.Pattern[str]"] = None, *, a
     body = _OPENERS.sub("", whole, count=1)
     if not body:
         return False
+    if _GRATEFUL.match(whole):
+        # "Thanks for working with me.", and not "Thanks for including the tires."
+        return _asks_on(whole)
+    if after and (_WELL_PRICED.match(whole) or _FETCHES.match(body)):
+        return _asks_on(body) and not _FETCHES.match(body)
     if is_question(sentence):
         asked = known.sub(" ", body) if known is not None else body
         return bool(_TERMS_ASKED.search(asked))
@@ -601,7 +722,9 @@ _LET_GO = r"(?!(?:the|my|that|this|your)\s+(?:car|deal|place|apartment|unit|offe
 _ALONE = re.compile(
     r"(?:(?:no|nope|nah|yes|yeah|yep|yup|ok|okay|fine|sure|right|correct|exactly|alright|all\s+right|well|then|good|so)\s+)*(?:"
     r"(?:with\s+)?nothing\s+(?:else|more|extra)(?:\s+(?:attached|on\s+top|added))?|no\s+(?:strings|extras|conditions)(?:\s+attached)?"
-    r"|(?:that's|that\s+is|it's)\s+(?:it|all|everything|the\s+whole\s+(?:deal|thing))|(?:just|only)\s+(?:that|the\s+(?:car|price|figure|money|place|apartment|rent|fee|pages|work))"
+    r"|(?:that's|that\s+is|it's)\s+(?:it|all|everything|the\s+whole\s+(?:deal|thing))"
+    r"|(?:just|only)\s+(?:that|(?:the|this)\s+(?:car|civic|price|figure|money|place|apartment|lease|rent|fee|pages|work))(?:\s+(?:itself|alone|as\s+(?:it\s+)?(?:is|stands)))?"
+    r"(?:\s+(?:at|for)\s+(?:that|this|the\s+same|your|the)(?:\s+(?:price|figure|number|rate|rent|amount|fee|money))?)?"
     r"|(?:that's\s+|it's\s+)?(?:for\s+)?" + _THE_THING +
     r"|(?:forget|never\s+mind|nevermind|skip|leave\s+out|drop|scratch|without)\s+(?:about\s+)?" + _LET_GO +
     r")(?:\s+(?:then|today|yes|yeah|okay|ok|please|thanks|thank\s+you|deal|is\s+fine))*",

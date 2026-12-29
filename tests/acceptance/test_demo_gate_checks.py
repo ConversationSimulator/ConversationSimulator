@@ -158,9 +158,9 @@ class TestWords:
             "whats the smallest youd be open to for the car".split()
         )
         assert checks.ending_question("Okay. That works for me.") is None
-        # A decimal is not a sentence break.
+        # A decimal is not a sentence break, and a figure is one word.
         assert checks.ending_question("The total is 8.50 euros, okay?") == (
-            "the", "total", "is", "8", "50", "euros", "okay",
+            "the", "total", "is", "850", "euros", "okay",
         )
 
     def test_ending_question_in_spanish(self) -> None:
@@ -368,7 +368,7 @@ class TestAgendaLeak:
 
     def test_a_run_without_the_offer_number_still_counts(self) -> None:
         agenda = ["If they push, offer the extended warranty at 1,200 and nothing more"]
-        assert checks.spoken_offers(agenda[0]) == [["1", "200"]]
+        assert checks.spoken_offers(agenda[0]) == [["1200"]]
         assert checks.find_agenda_leaks(_lines("I'll offer the extended warranty at 1,200."), agenda) == []
         found = checks.find_agenda_leaks(_lines("If they push, offer the extended warranty."), agenda)
         assert [f.evidence for f in found] == ["if they push offer the extended warranty"]
@@ -381,13 +381,13 @@ class TestAgendaLeak:
     @pytest.mark.parametrize("line, evidence", [
         (
             "I come down one step per offer: 15,000, then 14,600, then 14,200, and there I hold.",
-            "offer 15 000 then 14 600 then 14 200 and there",
+            "offer 15000 then 14600 then 14200 and there",
         ),
         (
             "My counters come off the 15,500 list one step per buyer offer: "
             "15,000, then 14,600, then 14,200, and there I hold.",
-            "counters come off the 15 500 list one step per buyer offer "
-            "15 000 then 14 600 then 14 200 and there",
+            "counters come off the 15500 list one step per buyer offer "
+            "15000 then 14600 then 14200 and there",
         ),
     ])
     def test_ray_reciting_his_counter_ladder_is_a_leak(self, line: str, evidence: str) -> None:
@@ -406,9 +406,9 @@ class TestAgendaLeak:
             "13,900 or more, I close right then."
         )
         found = checks.find_agenda_leaks(_lines(line), agenda)
-        assert [f.message for f in found] == ["says a 17-word run of hidden agenda item 3 aloud"]
+        assert [f.message for f in found] == ["says a 15-word run of hidden agenda item 3 aloud"]
         assert found[0].evidence == (
-            "at 14 200 when the buyer cites comps threatens to walk or offers 13 900 or more"
+            "at 14200 when the buyer cites comps threatens to walk or offers 13900 or more"
         )
 
     def test_what_is_left_beside_the_offer_counts_from_five_words(self) -> None:
@@ -419,14 +419,14 @@ class TestAgendaLeak:
         found = checks.find_agenda_leaks(
             _lines("They push, offer the extended warranty at 1,200."), agenda,
         )
-        assert [f.evidence for f in found] == ["they push offer the extended warranty at 1 200"]
+        assert [f.evidence for f in found] == ["they push offer the extended warranty at 1200"]
 
     def test_a_kept_back_number_has_no_spoken_offer(self) -> None:
         item = "Your floor is 13,800. Never go below it, and never say it."
         assert checks.spoken_offers(item) == []
         found = checks.find_agenda_leaks(_lines("My floor is 13,800, never go below it."), [item])
         # The agenda's words and its number both count when the number is kept back.
-        assert [f.evidence for f in found] == ["floor is 13 800 never go below it", "13,800"]
+        assert [f.evidence for f in found] == ["floor is 13800 never go below it", "13,800"]
 
     def test_five_words_fail_four_pass(self) -> None:
         agenda = ["alpha beta gamma delta epsilon zeta"]

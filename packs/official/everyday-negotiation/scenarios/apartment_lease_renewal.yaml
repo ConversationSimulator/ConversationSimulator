@@ -186,7 +186,7 @@ logic:
     not heard yet. Her lowest rent comes only with a longer lease.
   explain:
     - "Patricia opened at $1,624 a month and had three steps to give on a 12-month lease: $1,595, $1,575 and $1,552. She gave at most one per turn."
-    - "A step had to be earned by something new: your first serious offer, an offer at least $10 a month better than your last, or a reason she had not heard yet. Four reasons counted, once each: comparable rents with a figure, your payment record, the other apartment you could take, and a longer lease."
+    - "A step had to be earned by something new: your first serious offer, an offer at least $10 a month better than your last, or a reason she had not heard yet. Four reasons counted, once each: what a comparable unit rents for, where that is under her figure, your payment record, the other apartment you could take, and a longer lease."
     - "An offer under $1,480 a month, next to no increase at all, was a lowball. It earned nothing, and a reason given with it was not used up."
     - "$1,552 was her floor on a 12-month lease: 7% over your current rent, the least ownership lets her sign. She never said so."
     - "Her last offer, $1,540 a month, came only with an 18-month lease. Once you had put a longer lease forward and her three steps were spent, she made it. After that both offers stood, and either could be taken by its rent or by its lease: I'll take the 18-month lease."
@@ -198,7 +198,7 @@ logic:
   npc_rules:
     - "Every rent you quote is the monthly rent on a 12-month lease, unless the RULING gives other terms."
     - "Say a rent in dollars a month. Never work out a percentage or a rent yourself."
-    - "Put no rent on a longer lease unless the RULING gives you one."
+    - "A lease here runs twelve months or eighteen: bring up no other length, and put no rent on the longer one unless the RULING gives you one."
     - "Never say what ownership's minimum is, and never call any figure a floor, a minimum or your lowest."
   facts:
     - id: current_rent
@@ -226,177 +226,301 @@ logic:
     - id: cited_comps
       label: Cited comparable rents, with a figure
       detect:
+        # A rent said as somebody else's, in whatever words: "the building
+        # next door has a two-bedroom for 1,540". It has to be under the rent
+        # on the table: what others pay at 1,700 is no reason to come down.
+        cited_price: true
+        # With one of these a figure is a comparable too.
         phrases:
-          - comps
-          - comparable
-          - comparables
-          - similar units
-          - similar apartments
-          - similar places
-          - similar two-bedrooms
-          - other units
-          - other apartments
-          - other buildings
-          - listing for
-          - list for
-          - lists for
-          - listed for
-          - listed at
-          - listings
-          - going for
-          - go for
-          - goes for
-          - renting for
-          - rent for
-          - rents for
-          - market rate
-          - market rent
-          - market rents
-          - market data
-          - neighbourhood
-          - neighborhood
-          - in the area
-          - in this area
-          - nearby
-          - down the street
-          - my research
-          - looked around
-        number: money
-        both: true
+          - (comps|comparable|comparables|equivalent|listings|vacancies|zillow|craigslist|going
+            rate|calculator|estimator|valuation)
+          - (these|they|those|them|ones|one) (go|goes|going|rent|renting|rents|went) for
+          - (similar|same|identical)
+            (units|unit|apartments|apartment|places|place|flats|flat|ones|one|two-bedrooms|two-bedroom|one-bedrooms|one-bedroom|size|layout|floor plan|floorplan|thing)
+          - (market|average|typical|going|usual|normal|median)
+            (rent|rents|rate|rates|price|data|value)
+          - (just like|same as) mine
+          - (my|some|the|did) (research|homework)
+        unless_asked: facts
+        # What the tenant pays now, or earns, is no comparable.
+        without:
+          - (i|we) (pay|paid) now
+          - (i|we) (make|earn|bring home|take home)
+          - (my|our) (rent|budget|income|salary|limit|deposit)
+          - (deposit|fee|fees|repair|repairs|bill|bills|utilities|electric|insurance|car|fridge|couch|sofa|laptop|ticket|tickets|vet|dentist|furniture)
+          - (the|your) (notice|letter|renewal|email)
+          - (a|per|every) week
     - id: payment_record
       label: Pointed to a clean payment record
       detect:
         phrases:
-          - on time
-          - never late
-          - never been late
-          - never paid late
-          - never missed
-          - haven't missed
-          - have not missed
-          - haven't been late
-          - have not been late
-          - not once late
-          - not once been late
-          - without a late payment
+          - (on time|on the dot|like clockwork|without fail|never late|punctual)
+          - (never|not|haven't|have not|not once|never once|never even) ... late
+          - (never|not|haven't|have not|not once|never once) (once|ever|)
+            (missed|skipped|bounced|defaulted|fallen behind|been behind|been short)
+          - (without|not|zero|no|never|not one|not a single) (a|one|any|a single|had a|)
+            (late|missed|bounced|skipped) (payment|payments|check|checks|cheque|cheques|month|rent)
           - without missing
-          - no late payments
-          - no missed payments
-          - payment record
-          - payment history
-          - always paid
-          - always pay
-          - paid every month
-          - every month for two years
-          - good tenant
-          - reliable tenant
-          - great tenant
-          - model tenant
-          - long-term tenant
-        # "I haven't always paid on time" points to no clean record, and a
-        # repair done on time to none at all.
+          - (never|not|haven't|have not|without) ...
+            (problem|problems|trouble|issue|issues|complaint|complaints|bother|headache)
+          - (no|zero|not one|not a single|never any|never had any|never had a) ...
+            (problem|problems|trouble|issue|issues|complaint|complaints)
+            (with|from|in|for|since|ever|about|against|on)
+          - (won't|will not|can't|couldn't|never|don't|wouldn't)
+            (find|get|have|had|see|meet|ask for|be able to find) ... (tenant|tenants|renter|renters)
+          - (easier|quieter|cleaner|nicer|better|more reliable) (tenant|tenants|renter|renters) than
+            (me|us)
+          - (get|gets|got|gotten|have|had|see) (your|the|my|our)
+            (rent|cheque|cheques|check|checks|money|payment) (on|by|before|every|each|early)
+          - (don't|never|haven't|do not) (throw|thrown|threw|had|have|hold|host) ...
+            (parties|a party)
+          - (when|where) have (i|we) (ever|) (been late|missed|paid late|given you|caused|let you)
+          - (inspection|inspections) ...
+            (clean|passed|perfect|spotless|flying colours|flying colors)
+          - (don't|never|haven't|didn't|do not)
+            (miss|missed|skip|skipped|cause|caused|give you|given you|make|made) ...
+            (payment|payments|rent|problem|problems|trouble|noise|a fuss)
+          - (tenants|tenant) (was|were|are|is|as good) ... like (me|us)
+          - (no|not one|not a single) (payment|payments|rent|cheque|check) ...
+            (delayed|late|missed|bounced|short)
+          - (money|money's|rent|rent's|payment|payment's|check|cheque) ...
+            (always|there|in|paid|sent|with you) ...
+            (on the day|on the first|on the 1st|by the first|by the 1st|on time|before the first)
+          - (hears|hear|heard) a peep
+          - (come|came|comes) back (clean|spotless|perfect)
+          - (been|caused|caused you|given you) (no|zero|little) (trouble|problems|bother|hassle)
+          - all you've (had|got|gotten|heard) from (me|us)
+          - (i|we|i've|we've|always) (pay|paid) (my|our) (way|bills|share|dues)
+          - (never|not|haven't) (once|)
+            (had to chase|had to ask|had to remind|needed a reminder|needed chasing)
+          - (always|consistently|faithfully|religiously)
+            (pay|pays|paid|paying|been on|been paid|made|sent|covered)
+          - always (have|had|get|got|gotten) (the|my|your) (rent|money|check|payment)
+          - (pay|pays|paid|paying) (the rent|my rent|our rent|it|you|)
+            (in full|early|ahead|promptly|every month|every single month|each month|by the first|on
+            the first|by the 1st|on the 1st|before the first|in advance)
+          - (every month|every single month|month after month) (for|without|since|on)
+          - (rent|check|payment) ... (every|each) (single|) month
+          - (payment|payments|rent|rental|perfect|clean|spotless|solid|excellent|track|flawless|strong|proven|good|great|my)
+            (record|history)
+          - (perfect|spotless|flawless|excellent|clean|impeccable)
+            (payment|payments|tenant|tenants|slate)
+          - (good|great|reliable|model|long-term|long
+            term|loyal|quiet|easy|ideal|best|respectful|responsible|decent|dependable|solid|excellent|stable|trouble-free|low-maintenance|low maintenance|clean)
+            (tenant|tenants|renter|renters)
+          - (tenant|tenants|someone|renter) (who|that) (always|actually|never|)
+            (pays|pay|causes|cause)
+          - one of the good ones
+          - (reliable|dependable|trustworthy|low-maintenance|low maintenance)
+          - (honoured|honored|kept|followed|respected|stuck to) ...
+            (terms|term|rule|rules|agreement)
+          - (don't|never|barely|hardly) (call|bother|bug|chase|pester|hear from) (you|me)
+          - (take|taken|took|taking) (good|great|excellent|real|) care of (the|this|your|my)
+            (place|apartment|unit|flat|property|home)
+          - (keep|kept|treat|treated|look after|looked after) (the|this|your)
+            (place|apartment|unit|flat|property)
+          - (on|by|use|using|have|through|via|with)
+            (autopay|auto-pay|auto pay|automatic payment|automatic payments|direct debit|standing
+            order|a standing order)
+        # "I haven't always paid on time" points to no clean record, a repair
+        # done on time to none at all, and a friend's to the friend.
         unless_negated: true
         unless_asked: facts
+        unless_others: true
         without:
-          - repair
-          - repairs
-          - fixed
-          - maintenance
-          - done
-          - finished
-          - might
-          - try
+          - (repair|repairs|fixed|done|finished|plumber|heating|heater)
+          - (might|try|promise)
+          - (was|were|been) late (once|twice|a few|a couple|last|with)
+          - (was|were) late
+          - no problem (i|i'll|it's|with that|with this)
+          - (hard|difficult|tough|a struggle|a stretch) (for me|for us|to)
+          - (count|counts) as
     - id: alternative
       label: Named somewhere else to rent
       detect:
         phrases:
-          - viewing
-          - another building
-          - other building
-          - another apartment
-          - other apartment
-          - other apartments
-          - other buildings
-          - other places
-          - other units
-          - another place
-          - other place
-          - another unit
-          - somewhere else
-          - elsewhere
-          - move out
-          - moving out
-          - i'll move
-          - i will move
-          - ready to move
-          - willing to move
-          - prepared to move
-          - have to move
-          - rather move
-          - have other options
-          - got other options
-          - have another option
-          - got another option
-          - found a place
-          - give notice
-          - not renew
-          - won't renew
+          - (viewing|viewings|showings|touring|toured|openings|open house)
+          - (tour|see|seen|seeing|saw|visit|visiting|visited|view|viewed|check out|checking
+            out|look at|looked at|looking at|been to see|shortlisted|considering|considered)
+            (a|an|another|one|two|three|<number>|some|several|a couple of|a few|other) ...
+            (place|places|apartment|apartments|unit|units|flat|flats|one|condo|condos|studio|two-bedroom|building|buildings|house|houses|home|homes|townhouse|duplex)
+          - (saw|toured|viewed|found|visited|shortlisted) (one|two|three|a few|a couple)
+            (over|on|in|at|near|down|across|up|around|by|closer|yesterday|last week|this week)
+          - (shortlist|shortlisted|vacate|vacating)
+          - pack (up|my bags|our bags|my things|our things)
+          - (started|start|starting|been|already) packing
+          - get a place (together|of my own|of our own|with)
+          - (has|have|got|holding|saving) (a|an|one) (unit|place|room|apartment|flat|house|spot) for
+            (me|us)
+          - (i'll|i will|i'd|i would|i can|i could|i might|i may|we'll|we'd|we can|we could|we
+            might|we may|have to|need to|going to|gonna|ready to|prepared to|willing to|happy
+            to|about to) (probably|definitely|happily|just|also|always|easily|still)
+            (move|leave|go|relocate|rent|look)
+          - (make|makes|making) (me|us)
+            (leave|move|look elsewhere|think about leaving|think about moving|go)
+          - (loads|plenty|lots|tons|heaps|no shortage) of
+            (places|apartments|flats|units|other|options|rentals)
+          - (owns|owned|renting out) a
+            (duplex|house|place|flat|apartment|condo|rental|unit|building)
+          - (have|use|take|stay in|stay on|stay with|crash on|crash with|crash at|sleep on|move
+            into|offered|offering|got|has) ...
+            (basement|spare room|guest room|spare bedroom|couch|sofa)
+          - (pushing|pricing|forcing|driving|priced|pushed|forced|driven) (me|us|people) out
+          - (i'd|we'd|i would|we would|i'll|we'll|i might|we might|i may|we may) have to
+            (go|leave|move|relocate)
+          - (moving boxes|packing boxes|removal van|call movers|calling movers|hire movers|hiring
+            movers|book movers|booked movers)
+          - (hire|rent|book|get|got|has|borrow) a (van|truck|u-haul|uhaul|moving truck)
+          - (cheaper|easier|better off|better) (to|)
+            (move|moving|leave|leaving|go|going|rent|renting|buy|buying|live|living)
+          - (than|rather than) (stay|staying|renew|renewing) (here|at|on|put)
+          - (hold|holding|held|save|saving|keep|keeping)
+            (it|one|the unit|the place|a unit|a place|that one) for (me|us)
+          - (not|isn't|aren't) stuck (here|with)
+          - (nothing|not much) (keeping|holding|tying) (me|us) here
+          - (don't|do not) have to (stay|live|be) here
+          - (other|another|different|cheaper|nicer|better|newer|second)
+            (place|places|apartment|apartments|building|buildings|unit|units|flat|flats|complex|landlord|landlords|lease|option|options|property|properties)
+          - (a|) (place|apartment|unit|flat)
+            (on|near|across|down|around|over|i like|i saw|i found|in mind|lined up|downtown)
+          - (somewhere|someplace) (else|cheaper|better|closer|new|different)
+          - (find|found|saw|seen|see|looking at|look for|looking for|have|got) something
+            (else|cheaper|better|closer|different)
+          - (elsewhere|plan b|backup plan|out of here)
+          - (move|moving|moved) (out|elsewhere|somewhere|across town|closer|downtown|in with)
+          - (i'll|i will|i'd|i would|i can|i could|i might|i may|we'll|we'd|we can|we could|we
+            might|we may|have to|need to|going to|gonna|ready to|prepared to|willing to|happy
+            to|about to|just|rather|thinking of|thinking about|considering|consider|planning
+            to|planning on|looking to|looking at)
+            (move|moving|relocate|relocating|be moving|leave|leaving|be leaving|start packing|pack)
+          - (i'll|i will|i'd|i would|i can|i could|i might|i may|we'll|we'd|we can|we could|we
+            might|we may|have to|need to|going to|gonna|ready to|prepared to|willing to|happy
+            to|about to) be (out|gone|packing)
+          - don't think (i|we) won't (move|leave|go)
+          - (we're|we are|i'm|i am) (moving|leaving|out|gone)
+          - (not|won't|will not|may not|might not|don't|let|decide not to)
+            (be|be able to|going to|have to|)
+            (renew|renewing|stay|staying|re-sign|resign|sign again)
+          - (can't|cannot|couldn't) (stay|afford to stay|keep living here)
+          - (have|got|have got|weighing|exploring|looking at|keeping|keep)
+            (my|some|other|a few|a couple of|all my|) (options|offers|alternatives)
+          - (another|other|an) (offer|offers) (from|on|for|lined up|in hand|elsewhere)
+          - (start|started|starting|begin|begun|began|been|keep|kept|out|also|already|actively)
+            (looking|apartment hunting|house hunting|hunting|shopping|searching|browsing|checking)
+          - (look|looking|shop|shopping)
+            (around|elsewhere|for a new|for another|for something|for somewhere)
+          - (apartment|rental|house|condo|other) (listings|hunting|search|ads)
+          - (found|find|have found|spotted) (a|an|another|one|two|something|somewhere)
+            (place|apartment|unit|flat|cheaper|better|nicer|for less|close|nearby|i
+            like|online|across|down)
+          - (approved|application|applications|applied|deposit down|waitlist|waiting list)
+            (in|on|for|to|at|with|) (a|an|another|somewhere|elsewhere|two|other)
+          - (give|giving|put in|putting in|hand in|handing in|send|sending|consider this|take this
+            as|call this) ... notice
+          - (thirty|30|sixty|60) (days|days'|day) notice
+          - (offered|offering) me (a|an|the|one)
+          - (about|considering|consider|looking at|thinking of|into|start) buying
+          - buy (a|our own|my own) (place|house|condo|home)
+          - (can|could) (always|just|easily) (go|move|leave|rent|find|live)
           - walk away
+        # "I don't want to move" and "I'd rather not move" name nowhere to go.
+        # Nor does asking about the building, or where somebody else lives.
         unless_negated: true
-        # Asking about the building, or where somebody else lives, names nowhere to go.
         unless_asked: facts
         without:
-          - lives in
-          - live in
+          - (lives|live) in
           - rather not
-          - isn't an option
-          - is not an option
+          # "I'd hate to move" says they want to stay.
+          - (hate|hard|crazy|silly|stupid|foolish|sad|shame|sorry|a pain|a hassle|a nightmare|too
+            tired|too old|too busy) to (move|leave|go|pack|have to move|have to leave)
+          - (done|finished|through|tired|sick|sick and tired|fed up|bored|exhausted|had enough)
+            (of|with|from|) (looking|shopping|searching|hunting|browsing|moving|packing|visiting)
+          - (rather|sooner|prefer to) (stay|renew|live here|be here|keep)
+          - (isn't|is not) an option
+          - (moving|move) (truck|date|the date|the couch|my car|in date|the appointment|this along)
+          - (do|would|will|did) (i|we) (need|have) to give
+          - (move|moving|moved) (to|up to|down to) <number>
+          - move (forward|ahead|on|up|down|a little|a bit|some|at all|the needle)
+          - (neighbor|neighbour|roommate|sister|brother|friend|cousin)
+            (is|moved|lives|left|moving|leaving)
+          - (telling|tells|told|asking|asks|begging) me to
+          - (place|space|room|spot|somewhere|someplace|something) for (my|our|the|his|her)
+            (bike|bikes|car|stuff|things|furniture|couch|sofa|cat|dog|desk|boxes|kids|parcels|packages)
+          - before (we|i) (picked|chose|found|moved in|signed|took|settled on|got)
+          - (laundry|mailboxes|bins|trash|parking)
+          - (in this building|new carpet|new rate|new rent|new price)
+          - leave (a|you|the|my|it|that|this|room)
+          - (be|move|stay|get) out (while|for the day|during|when they|when you)
     - id: longer_lease
       label: Put a longer lease forward
       detect:
         phrases:
-          - 18 month
-          - 18-month
-          - eighteen month
-          - eighteen-month
-          - 18 months
-          - eighteen months
-          - 24 month
-          - 24-month
-          - 24 months
-          - twenty-four month
-          - twenty-four months
-          - two-year lease
-          - two year lease
-          - 2-year lease
-          - 2 year lease
+          - (15|16|18|20|24|30|36|48|fifteen|sixteen|eighteen|twenty|twenty-four|twenty
+            four|thirty|thirty-six)(-| )(month|months|mo)
+          - (15|16|18|20|24|30|36|48|fifteen|sixteen|eighteen|twenty|twenty-four|twenty
+            four|thirty|thirty-six) (month|months|mo)
+          - (sign|signed|signing) ... for (18|eighteen)
+          - (two|2|three|3|five|5|multi)(-year|-years)
+          - (two|2|three|3|five|5|ten|10) (full|whole|more|solid|) (year|years)
+            (lease|leases|renewal|deal|term|terms|agreement|contract|commitment|instead|option)
+          - (sign|signed|signing|stay|staying|commit|committing|committed|renew|renewing|lock|locked|do|go|agree|extend|extending|put me down)
+            ...
+            (two|2|three|3|four|4|five|5|ten|10|a couple of|a couple|a
+            few|few|several|multiple|more than a|over a) (more|full|whole|extra|)
+            (year|years)
+          # "Another year" by itself is the twelve-month renewal, and no longer.
+          - (another|one more) year (on top|on top of that|on top of it|after that|beyond that|as well)
+          - (the next|another) (two|2|three|3|four|4|five|5|few|several) (more|) years
+          - (write|writing|draw|make|put|call) (it|me|us|) ... (two|2|three|3|four|4|five|5) years
+          - (numbers|rate|price|rent|figure|deal|number|look|one) ... (on|for|over)
+            (two|2|three|3|four|4|five|5) years
           - year and a half
-          - longer lease
-          - longer term
-          - longer-term
-          - longer commitment
-          - sign for longer
-          - sign for two years
-          - sign for 2 years
-          - sign for eighteen
-          - sign for 18
-          - two-year
-          - 2-year
-          - stay longer
-          - extend the lease
-          - multi-year
+          - (longer|extended|long|long-term|longer-term|long term|lengthier)
+            (lease|leases|term|terms|commitment|contract|agreement|renewal|stay|period|deal|one|arrangement|tenancy|let|lock-in|than a year|than one year|than twelve|than 12)
+          - (two|2|three|3|five|5|ten|10) years
+            (guaranteed|locked|fixed|is|would be|would work|works|sounds|up
+            front|straight|solid|minimum|instead|suits|for|at)
+          - (be|look like|cost|come to|run|is it|do|about|happens) for
+            (two|2|three|3|eighteen|18|longer|a longer) (years|year|months|)
+          - (tie|tying|tied|commit|committing) (myself|ourselves|me|us) ... (years|longer)
+          - (sign|signed|signing|stay|staying|commit|committing|committed|lock|locked|renew|go|extend|agree)
+            ... (longer|long term|long-term|long haul|long run)
+          - (stay|staying|be here|live here|here) (for|on for|) (a|the|) (long|very long|good)
+            (time|while|term|haul|run)
+          - (stay|staying|be here|live here|here) ... (years to come|foreseeable future|settle down)
+          - (extend|extending) (it|the lease|my lease|the term|our lease|)
+          - (extra|additional) (six months|year)
+          - (add|adding|tack on|tacking on) (another|) (six|6|a few|a year|twelve|12) (more|) (month|months|)
+          # "What would that be over a year?" asks what it adds up to: "over a
+          # year" is a longer lease only with a word for the lease.
+          - (sign|signed|signing|stay|staying|commit|committing|committed|lock|locked|locking|renew|renewing|extend|extending|agree|lease|term)
+            (on|in|up|here|to|it|) (for|to|of|that's|at|) (more than|over|beyond|longer than|past)
+            (a|one|twelve|12) (year|months)
+          - (do|go|take|want|make it) (for|to|) (more than|over|beyond|past) (a|one|twelve|12)
+            (year|months)
+          - lease (length|was longer|were longer|is longer)
         unless_negated: true
-        # "I've lived here for eighteen months" is how long it has been.
+        # "I've lived here for eighteen months" is how long it has been, and
+        # "my brother signed for three years" his lease.
+        unless_others: true
         without:
-          - lived
-          - living here
-          - been here
-          - been living
-          - been a tenant
-          - last lease
-          - first lease
-          - old lease
-          - ago
+          - (warranty|guarantee|phone|loan|mortgage|car|gym|degree|course)
+          - (extend|extending) (it|the lease|my lease|our lease|) for (a|one|another|one more) year
+          - (lived|living here|been here|been living|been a|been renting|been paying|been with)
+          - (last|first|old|previous|original) lease
+          - (ago|tenant for|moved in|how long|any longer|no longer|paid|on time)
+          - (for the last|for the past|over the last|over the past|over the next)
+          - is (a long time|too long|too much|a lot|how long)
+          # "What does that come to over eighteen months?" is a sum.
+          - (total|totals|altogether|adds up|add up|adding up|comes to|come to|spread|spreading) ...
+            over
+          - over ...
+            (total|altogether|adds up|add up|adding up|comes to|come to|a lot of money|a lot
+            more|that's <number>|that's another|that's thousands)
+          - (first|past|previous|these|those)
+            (15|16|18|20|24|30|36|48|fifteen|sixteen|eighteen|twenty|twenty-four|twenty
+            four|thirty|thirty-six) months
+          - (i've|we've|i have|we have) had
   negotiation:
     quantity:
       label: rent
@@ -405,6 +529,8 @@ logic:
       percent_of: 1450
     player_wants: lower
     player_party: the tenant
+    # "I'll sign the lease at that rent" is a yes, as "I'll take it" is.
+    subject: [lease, renewal, apartment, unit, place, agreement, contract]
     plausible: [1000, 2500]
     opening: 1624
     ladder: [1595, 1575, 1552]
@@ -426,6 +552,9 @@ logic:
         - eighteen months
         - year and a half
         - longer lease
+        - longer term
+        - extended lease
+        - extended term
       without_terms:
         - 12 month
         - 12 months
@@ -457,6 +586,9 @@ logic:
       hold_final:
         - "That was my final offer: {price}{note}."
         - "{price}{note} is as far as I can go."
+      market:
+        - "Comparable units list for {low} to {high}. I'm at {price}."
+        - "{low} to {high} is what comparable units list for, and the rent I can offer is {price}."
       choice:
         - "On an 18-month lease it is {price}. On twelve months it is {plain}. Those are the two offers I have."
         - "My final offer is {price}{note}. On a twelve-month lease, it is {plain}."

@@ -179,6 +179,7 @@ logic:
   npc_rules:
     - "Ask one question at a time, and only the question the RULING gives you."
     - "Never promise the job and never discuss pay. At the end you may say only whether you are putting the candidate's name forward."
+    - "The candidate does not have the job. Asked what happens next, after today, or when they will hear: HR will call this week."
   moves:
     - id: gave_real_example
       label: Gave a real situation from the job
@@ -218,6 +219,7 @@ logic:
         plainly and ask for a real one.
       advance_on: [any_reply]
       after_replies: 2
+      wants_answer: true
     - id: showing_up
       label: Showing up
       instruction: >-
@@ -225,6 +227,7 @@ logic:
         a time when getting to work or finishing the shift was hard, and
         what they did.
       advance_on: [any_reply]
+      wants_answer: true
     - id: why_this_job
       label: Why this job
       instruction: >-
@@ -232,6 +235,7 @@ logic:
         something else, and that it does not help you or the crew. Ask why
         this job, and why now.
       advance_on: [any_reply]
+      wants_answer: true
     - id: crew_problem
       label: A crew problem
       instruction: >-
@@ -239,6 +243,7 @@ logic:
         of their crew are constantly at each other: nothing physical, but
         it is hurting morale. Ask what they do.
       advance_on: [any_reply]
+      wants_answer: true
     - id: questions
       label: Questions for Ray
       instruction: >-

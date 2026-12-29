@@ -25,6 +25,7 @@ from convsim_core.runtime.fake import FakeChatRuntime
 from convsim_core.runtime.types import ChatFinal, ChatRequest, ChatToken
 from convsim_core.scenario_logic import begin_turn, finish_turn, initial_state, parse_logic
 from convsim_core.scenarios import ScenarioInfo, get_scenario_info
+from convsim_core.services import turn_pipeline
 from convsim_core.services.branch_service import fork_session
 from convsim_core.services.turn_pipeline import (
     begun_without_logic, prewarm_next_turn, process_turn, session_logic_state,
@@ -467,12 +468,89 @@ class TestABrokenReply:
     @pytest.mark.asyncio
     async def test_a_first_concession_called_final_loses_the_claim(self):
         conn = _db()
-        runtime = _Replies("All right, I can do $15,000 on it. That's my final number for this car.")
+        runtime = _Replies("All right, I can do $15,000 on it. Take it or leave it.")
         result = await _say(conn, runtime, _FIRST_OFFER)
         assert result.npc_utterance == "All right, I can do $15,000 on it."
         assert len(runtime.requests) == 1
         assert "logic_reply_repaired" in _parse_kinds(conn)
         assert _ledger(conn)["position"] == 15000
+
+    @pytest.mark.parametrize("reply, said", [
+        # A limit it has not reached is true of the moment.
+        (
+            "All right, I can do $15,000 on it. That's my final number for this car.",
+            "All right, I can do $15,000 on it. That's my best number right now for this car.",
+        ),
+        (
+            "It's a one-owner car, so I can't go below $15,000 on it.",
+            "It's a one-owner car, so I can't go below $15,000 right now on it.",
+        ),
+        # And a figure it has just come down to is an offer, not where it was, and not the end of the road.
+        ("I can't go below $15,000 on this one.", "I can come down to $15,000 on this one, but no lower right now."),
+        ("I'm holding firm at $15,000. She's a one-owner car.", "I can do $15,000. She's a one-owner car."),
+        # The space between two sentences stays, put right or not.
+        (
+            "I hear you. I'm holding firm at $15,000. That's my final number. She's a one-owner car.",
+            "I hear you. I can do $15,000. That's my best number right now. She's a one-owner car.",
+        ),
+    ])
+    @pytest.mark.parametrize("streamed", [True, False])
+    @pytest.mark.asyncio
+    async def test_a_claim_two_words_make_true_is_put_right_at_no_cost(self, reply, said, streamed):
+        conn, streamer = _db(), _Streamer() if streamed else None
+        runtime = _Replies(_turn(reply, state_delta={"perceived_fairness": 5}))
+        result = await _say(conn, runtime, _FIRST_OFFER, streamer=streamer)
+        assert result.npc_utterance == said
+        # No second wait, and the model's bookkeeping stands.
+        assert len(runtime.requests) == 1 and result.timing.extra_calls == []
+        assert result.new_state_vars["perceived_fairness"] == 55
+        assert _ledger(conn)["position"] == 15000
+        if streamer is not None:
+            assert "".join(streamer.tokens) == said and streamer.finals == [said]
+        kinds = _parse_kinds(conn)
+        assert "logic_reply_put_right" in kinds
+        assert not {"logic_reply_cut", "logic_reply_repaired", "logic_retry_kept", "logic_line_added"} & set(kinds)
+        # What the character says is the transcript's to keep, not the event's.
+        note = next(e for e in _events(conn, "debug")[-1]["parse_events"] if e["event_type"] == "logic_reply_put_right")
+        assert "15,000" not in note["reason"]
+
+    @pytest.mark.asyncio
+    async def test_a_retry_may_be_put_right_too(self):
+        conn = _db()
+        runtime = _Replies("How about $14,000 and we call it done?", "I can't go below $15,000 on this one.")
+        result = await _say(conn, runtime, _FIRST_OFFER)
+        assert result.npc_utterance == "I can come down to $15,000 on this one, but no lower right now."
+        kinds = _parse_kinds(conn)
+        assert "logic_retry_kept" in kinds and "logic_reply_put_right" in kinds
+
+    @pytest.mark.parametrize("streamed", [True, False])
+    @pytest.mark.asyncio
+    async def test_a_line_put_right_is_not_the_last_one_over_again(self, streamed):
+        # The model says the same of each new figure. The engine does not.
+        conn = _db()
+        runtime = _Replies(
+            "I can't go below $15,000 on this one.",
+            "I can't go below $14,600 on this one. The history is clean.",
+        )
+        first = await _say(conn, runtime, _FIRST_OFFER, streamer=_Streamer() if streamed else None)
+        assert first.npc_utterance == "I can come down to $15,000 on this one, but no lower right now."
+        second = await _say(conn, runtime, "The comps say thirteen-five.", streamer=_Streamer() if streamed else None)
+        assert second.npc_utterance == "All right. I can do $14,600. The history is clean."
+        assert len(runtime.requests) == 2 and second.timing.extra_calls == []
+        assert _ledger(conn)["position"] == 14600
+
+    @pytest.mark.asyncio
+    async def test_a_repair_that_breaks_costs_no_turn(self, monkeypatch):
+        def broken(*args, **kwargs):
+            raise RuntimeError("no")
+
+        monkeypatch.setattr("convsim_core.services.turn_pipeline.put_right", broken)
+        monkeypatch.setattr("convsim_core.services.turn_pipeline.put_reply_right", broken)
+        for streamer in (None, _Streamer()):
+            conn = _db()
+            reply = "All right, I can do $15,000 on it. That's my final number for this car."
+            result = await _say(conn, _Replies(reply), _FIRST_OFFER, streamer=streamer)
+            assert result.npc_utterance.strip() == "All right, I can do $15,000 on it."
 
     @pytest.mark.asyncio
     async def test_a_price_above_the_comparables_is_not_called_within_them(self):
@@ -1373,6 +1451,104 @@ class TestAStagedConversation:
 
 
 # ---------------------------------------------------------------------------
+# A line that answers nothing yet, and an ask that comes too early
+# ---------------------------------------------------------------------------
+
+INTERVIEW = {
+    "summary": "Dana waits for an answer.",
+    "moves": [{"id": "gave_example", "label": "Gave an example", "description": "An example.", "detect": {"model": True}}],
+    "stages": [
+        {"id": "pressure", "label": "Pressure", "instruction": "Ask about pressure.", "advance_on": ["any_reply"], "wants_answer": True},
+        {"id": "mistake", "label": "A mistake", "instruction": "Ask about a mistake.", "advance_on": ["any_reply"], "ends": "success"},
+    ],
+}
+
+
+class TestALineThatAnswersNothingYet:
+    """The question stands. Said again after a hello, it is no repetition; after a question back it has to be in new words."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streamed", [False, True])
+    async def test_what_is_said_again_after_a_hello_is_no_repetition(self, streamed):
+        conn = _db()
+        runtime = _Replies(_turn(_OPENING, player_moves={"gave_example": False}))
+        result = await _say(conn, runtime, "Hello! Thanks for having me.", info=_info(INTERVIEW), streamer=_Streamer() if streamed else None)
+        assert result.npc_utterance == _OPENING and len(runtime.requests) == 1
+        assert _ledger(conn)["stage"] == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streamed", [False, True])
+    async def test_a_question_back_is_not_answered_with_the_same_line_again(self, streamed):
+        """Asked "Could you put that in writing?", Diane said the whole of her last line once more."""
+        conn, info, none = _db(), _info(INTERVIEW), {"gave_example": False}
+        said = "I mean a day when everything went wrong at once. What did you do?"
+        await _say(conn, _Replies(_turn(said, player_moves=none)), "Sorry, what do you mean by pressure?", info=info)
+        other = "At work, or anywhere else. What did you do?"
+        runtime = _Replies(_turn(said, player_moves=none), _turn(other, player_moves=none))
+        streamer = _Streamer()
+        result = await _say(conn, runtime, "Do you mean at work?", info=info, streamer=streamer if streamed else None)
+        assert result.npc_utterance == other and len(runtime.requests) == 2
+        assert "went wrong" not in "".join(streamer.tokens), "the repeat was never shown"
+        assert _ledger(conn)["stage"] == 0
+
+    @pytest.mark.asyncio
+    async def test_nor_with_the_same_question(self):
+        conn, info, none = _db(), _info(INTERVIEW), {"gave_example": False}
+        await _say(conn, _Replies(_turn("A deadline, say. What was your first step to move forward?", player_moves=none)), "Sorry, what do you mean by pressure?", info=info)
+        other = "Eight engineers. I'd still like to hear how you began."
+        runtime = _Replies(_turn("Eight. What was your first step to move forward?", player_moves=none), _turn(other, player_moves=none))
+        result = await _say(conn, runtime, "Do you mean at work?", info=info)
+        assert result.npc_utterance == other and len(runtime.requests) == 2
+
+    @pytest.mark.asyncio
+    async def test_after_an_answer_it_is_one(self):
+        conn = _db()
+        runtime = _Replies(_turn(_OPENING, player_moves={"gave_example": False}), _turn("And a mistake you made?", player_moves={"gave_example": False}))
+        result = await _say(conn, runtime, "Last spring our database went down on a Friday.", info=_info(INTERVIEW))
+        assert result.npc_utterance == "And a mistake you made?" and len(runtime.requests) == 2
+        assert _ledger(conn)["stage"] == 1
+
+
+COFFEE_LINE = {
+    "summary": "Jordan says yes to somebody who has taken an interest.",
+    "moves": [
+        {"id": "curious", "label": "Asked about them", "detect": {"phrases": ["what about you"]}},
+        {"id": "asked_out", "label": "Asked them out", "detect": {"phrases": ["dinner with me"]}},
+    ],
+    "stages": [
+        {
+            "id": "talk", "label": "Getting talking", "instruction": "Chat.", "advance_on": ["asked_out"], "needs": ["curious"],
+            "unmet": "Give a soft non-answer that means not yet.", "unmet_line": "Ask me again when we've actually talked.",
+            "withhold": ["i'd love to", "(works|work) for me"], "line": "What do you usually get here?",
+        },
+        {"id": "answer", "label": "The answer", "instruction": "Say yes.", "advance_on": ["any_reply"], "ends": "success"},
+    ],
+}
+
+
+class TestAnAskThatComesTooEarly:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("streamed", [False, True])
+    async def test_the_scenario_s_own_answer_is_given_at_once(self, streamed):
+        """A second try by the model costs the player a wait, and gave in again as often as not."""
+        conn = _db()
+        runtime = _Replies(_turn("I'd love to! Friday works for me.", player_moves={}))
+        streamer = _Streamer()
+        result = await _say(conn, runtime, "Would you have dinner with me?", info=_info(COFFEE_LINE), streamer=streamer if streamed else None)
+        assert result.npc_utterance == "Ask me again when we've actually talked."
+        assert len(runtime.requests) == 1
+        assert streamer.tokens == [], "nothing that gave in was ever shown"
+        assert _ledger(conn)["stage"] == 0
+
+    @pytest.mark.asyncio
+    async def test_a_line_that_gives_in_to_no_ask_is_tried_again(self):
+        conn = _db()
+        runtime = _Replies(_turn("I'd love to!", player_moves={}), _turn("The flat white, mostly.", player_moves={}))
+        result = await _say(conn, runtime, "What's good here?", info=_info(COFFEE_LINE))
+        assert result.npc_utterance == "The flat white, mostly." and len(runtime.requests) == 2
+
+
+# ---------------------------------------------------------------------------
 # What an order leaves open is asked about, whatever the model says
 # ---------------------------------------------------------------------------
 
@@ -1688,7 +1864,7 @@ class TestANegotiationThatRepeatsItself:
         conn = _db()
         await self._first_turn(conn)
         again = "It's a one-owner car with every service record in the folder, friend, so $15,000."
-        runtime = _Replies(again, "Like I said, it's a one-owner car with every service record in the folder: $15,000.")
+        runtime = _Replies(again, again)
         result = await _say(conn, runtime, "Hmm. I don't know.")
         # One retry, which repeated as much; then the line written for a hold.
         assert len(runtime.requests) == 2
@@ -1716,6 +1892,25 @@ class TestANegotiationThatRepeatsItself:
         assert "repetition_trimmed" in kinds and "repetition_detected" not in kinds
         if streamer is not None:
             assert "".join(streamer.tokens).strip() in ("", said)
+
+    @pytest.mark.parametrize("left, asked_again", [
+        ("All straightforward, right?", True),
+        ("So what do you say?", True),
+        # A figure, or enough words: a reply of its own.
+        ("I'm at $15,500, friend.", False),
+        ("The tires have about a year left in them, and the brakes are two years old.", False),
+    ])
+    @pytest.mark.asyncio
+    async def test_a_tag_left_over_from_a_repeat_is_no_reply(self, left, asked_again):
+        """Recorded: a client asked to tell more said only "All straightforward, right?"."""
+        conn = _db()
+        stock = "She's a one-owner car with every single service record in the folder."
+        await _say(conn, _Replies(stock), "What can you tell me about the car?")
+        other = "Ask me anything you like about her, and I'll go and get the paperwork."
+        runtime = _Replies(f"{stock} {left}", other)
+        result = await _say(conn, runtime, "Okay, tell me more about it.")
+        assert result.npc_utterance == (other if asked_again else left)
+        assert len(runtime.requests) == (2 if asked_again else 1)
 
     @pytest.mark.asyncio
     async def test_the_rulings_own_line_is_not_used_when_it_would_repeat_too(self):
@@ -1910,3 +2105,62 @@ class TestAStagedReplyThatAsksTheSameQuestionTwice:
             conn, self._info(), line, player="Sorry, could you say that again?", streamer=streamer,
         )
         assert result.npc_utterance == line
+
+
+# ---------------------------------------------------------------------------
+# When a rule breaks, the turn still has its rules
+# ---------------------------------------------------------------------------
+
+
+def _raising(real, breaks):
+    """``real``, but for the calls that ``breaks`` picks out by their arguments, which raise."""
+    def call(*args, **kwargs):
+        if breaks(*args, **kwargs):
+            raise AttributeError("'NoneType' object has no attribute 'label'")
+        return real(*args, **kwargs)
+    return call
+
+
+class TestWhenTheRulesBreak:
+    """A fault in the rules costs the player neither the turn nor the rules."""
+
+    @pytest.mark.parametrize("streamed", [True, False])
+    @pytest.mark.asyncio
+    async def test_a_line_that_cannot_be_read_is_ruled_on_as_one_that_says_nothing(self, monkeypatch, streamed):
+        monkeypatch.setattr(
+            turn_pipeline, "begin_turn", _raising(turn_pipeline.begin_turn, lambda logic, state, text, turn: bool(text))
+        )
+        conn = _db()
+        runtime = _Replies("You've got a deal at $13,000.", "Sold! $13,000 it is.")
+        result = await _say(conn, runtime, _FIRST_OFFER, streamer=_Streamer() if streamed else None)
+        assert "13,000" not in result.npc_utterance and "15,500" in result.npc_utterance
+        assert result.ending_type is None
+        assert "logic_violation_detected" in _parse_kinds(conn)
+        assert _ledger(conn)["position"] == 15500 and _ledger(conn)["agreed"] is None
+
+    @pytest.mark.parametrize("streamed", [True, False])
+    @pytest.mark.asyncio
+    async def test_a_reply_that_cannot_be_checked_is_not_said(self, monkeypatch, streamed):
+        monkeypatch.setattr(turn_pipeline, "check_reply", _raising(turn_pipeline.check_reply, lambda *args, **kwargs: True))
+        monkeypatch.setattr(turn_pipeline, "keep_obedient", _raising(turn_pipeline.keep_obedient, lambda *args: True))
+        conn = _db()
+        runtime = _Replies("Fine, $13,000 and she's yours.")
+        streamer = _Streamer() if streamed else None
+        result = await _say(conn, runtime, _FIRST_OFFER, streamer=streamer)
+        assert "13,000" not in result.npc_utterance and "15,000" in result.npc_utterance
+        assert streamer is None or "13,000" not in "".join(streamer.tokens)
+        assert len(runtime.requests) == 1
+        assert "logic_line_used" in _parse_kinds(conn)
+        assert _ledger(conn)["position"] == 15000 and _ledger(conn)["agreed"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_reply_that_cannot_be_read_back_leaves_the_turn_as_it_was_ruled(self, monkeypatch):
+        reply = "That's low, but all right: " + _COUNTER_LINE
+        monkeypatch.setattr(
+            turn_pipeline, "finish_turn",
+            _raising(turn_pipeline.finish_turn, lambda logic, state, ruling, said, moves: said == reply),
+        )
+        conn = _db()
+        result = await _say(conn, _Replies(reply), _FIRST_OFFER)
+        assert result.npc_utterance == reply
+        assert _ledger(conn)["position"] == 15000

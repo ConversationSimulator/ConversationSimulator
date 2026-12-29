@@ -481,20 +481,24 @@
                     "type": "array",
                     "description": "Whole-word phrases, matched without regard to case or Latin accents.",
                     "minItems": 1,
-                    "maxItems": 60,
-                    "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+                    "maxItems": 100,
+                    "items": { "$ref": "#/$defs/LogicPhrase" }
                   },
                   "with": {
                     "type": "array",
                     "description": "With phrases: the same sentence must also say one of these. An invitation is a frame ('would you want to') and a plan ('coffee'); either alone is small talk.",
                     "minItems": 1,
                     "maxItems": 40,
-                    "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+                    "items": { "$ref": "#/$defs/LogicPhrase" }
                   },
                   "number": {
                     "type": "string",
                     "enum": ["money", "percent", "money_or_percent", "any"],
                     "description": "The move is made by naming a figure of this kind. money_or_percent is an ask: a sum, or a percentage however it is put."
+                  },
+                  "cited_price": {
+                    "type": "boolean",
+                    "description": "In a negotiation: the move is made by a price the line gives as somebody else's, in whatever words ('a dealer across town has one for 13,900', '14,200 is what my neighbor paid'), where it is better for the player than the NPC's own figure at that point. What others sell for at 16,500 is no reason to come down from 15,500. A figure said along with one of phrases ('comps', 'Zillow') counts too, unless it is the player's own offer. Not with number, both or with."
                   },
                   "both": {
                     "type": "boolean",
@@ -516,19 +520,30 @@
                     "type": "boolean",
                     "description": "A phrase with anything after it in the line does not count: 'Never mind.' withdraws the ask, 'never mind the title, it's the pay I care about' does not. For a phrase that ends the conversation. Not with `with`."
                   },
+                  "unless_others": {
+                    "type": "boolean",
+                    "description": "A phrase does not count where the line says it of somebody else: 'my brother signed for three years', 'the guy in front of me paid cash'. For a move that has to be the player's own act."
+                  },
                   "yes_to": {
                     "type": "array",
                     "description": "What the character asks where a yes is the move as well: 'sí, por favor' to '¿Te traigo la cuenta?' asks for the bill. Words of the question, matched as `phrases` are. Only the last question of the character's line counts, and not one that gives a choice ('something else, or the bill?').",
                     "minItems": 1,
                     "maxItems": 60,
-                    "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+                    "items": { "$ref": "#/$defs/LogicPhrase" }
+                  },
+                  "no_to": {
+                    "type": "array",
+                    "description": "What the character asks where a no is the move as well: 'no, thanks' to 'anything else?' says that it was everything. Read as `yes_to` is, and only where the line says nothing besides.",
+                    "minItems": 1,
+                    "maxItems": 60,
+                    "items": { "$ref": "#/$defs/LogicPhrase" }
                   },
                   "without": {
                     "type": "array",
                     "description": "A phrase does not count where its clause also says one of these: 'receipt' proves a purchase, 'I lost the receipt' does not.",
                     "minItems": 1,
                     "maxItems": 60,
-                    "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+                    "items": { "$ref": "#/$defs/LogicPhrase" }
                   },
                   "question": {
                     "type": "boolean",
@@ -589,6 +604,10 @@
                 "enum": ["success", "failure"],
                 "description": "On the last stage only: completing it ends the conversation this way."
               },
+              "wants_answer": {
+                "type": "boolean",
+                "description": "The NPC asks something in this stage that wants an answer: a line that only asks something back ('Do you mean at work?') is answered in a sentence, the question is put again, and it is not counted as a reply. Only with any_reply."
+              },
               "counts_earlier": {
                 "type": "boolean",
                 "description": "A move made before the stage was reached also completes it, so the stage is skipped. For a checklist item ('gave the order number'), not for a count ('held the line once more')."
@@ -610,10 +629,17 @@
               },
               "withhold": {
                 "type": "array",
-                "description": "What the NPC does not grant while the conversation is in this stage, as whole-word phrases ('refund', 'store credit'). Every reply is checked: one that says a phrase other than to refuse it, ask about it or repeat the player's request is not shown. Requires line.",
+                "description": "What the NPC does not grant while the conversation is in this stage, as whole-word phrases ('refund', 'store credit'), with choices in brackets if need be ('sounds (good|great)'). Every reply is checked: one that says a phrase other than to refuse it, ask about it or repeat the player's request is not shown. A question that puts it to the player ('would you like a refund?') grants it. Requires line.",
                 "minItems": 1,
-                "maxItems": 12,
-                "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+                "maxItems": 40,
+                "items": { "type": "string", "minLength": 1, "maxLength": 80 }
+              },
+              "never_says": {
+                "type": "array",
+                "description": "What is not so while the conversation is in this stage, as whole-word phrases ('without (a|the|your) receipt', where a receipt would change nothing). A reply that says one is not shown, whatever it says it for. Only a no, 'even', 'or' or 'you are' right before it lets it pass ('even without a receipt'). Requires line.",
+                "minItems": 1,
+                "maxItems": 40,
+                "items": { "type": "string", "minLength": 1, "maxLength": 80 }
               },
               "line": {
                 "$ref": "#/$defs/LogicLine",
@@ -689,6 +715,19 @@
               "maxLength": 40,
               "description": "How the ruling names the player to the NPC: 'the buyer', 'the tenant'."
             },
+            "stance": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400,
+              "description": "The NPC's own side of it, said to the NPC in a sentence or two and repeated with its figure every turn: 'You are the client. You want three extra pages, and the developer is the one who would build them.' For an NPC that pays for something it does not do itself. Must not name a private figure."
+            },
+            "subject": {
+              "type": "array",
+              "description": "What the deal is for, as the player may call it: [car, civic]. 'I'll take the car at that price' then closes the deal as 'I'll take it' does.",
+              "minItems": 1,
+              "maxItems": 30,
+              "items": { "type": "string", "minLength": 1, "maxLength": 40 }
+            },
             "plausible": {
               "type": "array",
               "description": "[lowest, highest]: the range in which a number is taken to be this figure. Numbers outside it (a mileage, a year) are ignored.",
@@ -749,6 +788,12 @@
                   "description": "With conditional: the words for the deal that stands without the terms ('12 month', 'twelve month', 'current lease'). The player can take that deal by them ('I'll take the twelve months'), and a reply that says them of the last offer's figure is refused.",
                   "maxItems": 40,
                   "items": { "type": "string", "minLength": 1, "maxLength": 80 }
+                },
+                "withhold": {
+                  "type": "array",
+                  "description": "What the last offer adds, in the words it goes by ('new tires', 'tires included'). A reply that gives it with any other figure is refused ('$14,600, with four new tires included'); saying no to it, or saying the player's own request back, passes. At least one must be in the note.",
+                  "maxItems": 40,
+                  "items": { "type": "string", "minLength": 1, "maxLength": 80 }
                 }
               }
             },
@@ -785,6 +830,10 @@
                 "choice": {
                   "$ref": "#/$defs/LogicLine",
                   "description": "With final.conditional: the line that states both standing offers, the final one ({price}{note}) and the figure that holds without its terms ({plain}). Must contain {plain}."
+                },
+                "market": {
+                  "$ref": "#/$defs/LogicLine",
+                  "description": "With range: the answer to a question about the market ('Is that above what others go for?'), used in place of hold when the model's own answer cannot be. Says what others go for ({low} to {high}) and the NPC's figure ({price}); {label} is the quantity. Must contain {low}, {high} and {price}, and nothing that is true on one side of the range only."
                 },
                 "nothing": {
                   "$ref": "#/$defs/LogicLine",
@@ -907,9 +956,13 @@
                   "$ref": "#/$defs/LogicLine",
                   "description": "A line in the NPC's voice that gives the bill, with {total}. Required with bill_on."
                 },
+                "price": {
+                  "$ref": "#/$defs/LogicLine",
+                  "description": "A line in the NPC's voice that says what several things come to that the player asks the price of, with {total}. Used where the model's own reply gets the sum wrong."
+                },
                 "which": {
                   "$ref": "#/$defs/LogicLine",
-                  "description": "A question in the NPC's voice for a line that leaves open which of several items is meant, with {items}. Like the four below, it is added to a reply that does not ask."
+                  "description": "A question in the NPC's voice for a line that leaves open which of several items is meant, with {items}. Like the five below, it is added to a reply that does not ask."
                 },
                 "how_many": {
                   "$ref": "#/$defs/LogicLine",
@@ -918,6 +971,10 @@
                 "not_sold": {
                   "$ref": "#/$defs/LogicLine",
                   "description": "What the NPC says of a kind that is not on the menu, with {items} for what is."
+                },
+                "not_on_menu": {
+                  "$ref": "#/$defs/LogicLine",
+                  "description": "What the NPC says of something the menu does not have at all (a beer, where there is coffee), with {items} for what was asked for."
                 },
                 "in_place": {
                   "$ref": "#/$defs/LogicLine",
@@ -962,6 +1019,12 @@
     }
   },
   "$defs": {
+    "LogicPhrase": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 800,
+      "description": "Words as a line says them. It may leave choices open in brackets, one of which has to be said: '(buy|sign) it (today|right now)'. An empty choice makes the words optional, or an ending: 'sign (it|) today', 'walk(|ing) away'. '<number>' is any number, in digits or English words: '<number> hours'. '...' is up to four words of the same clause: 'not ... for free' finds 'I'm not doing three pages for free'."
+    },
     "LogicId": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]{0,63}$"

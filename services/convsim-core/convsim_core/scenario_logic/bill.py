@@ -17,11 +17,11 @@ from __future__ import annotations
 import functools
 import re
 from dataclasses import dataclass, replace
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .bill_asked import read_asked
-from . import bill_kana, bill_spaced
-from .bill_families import Family, SoFar, families, with_families
+from . import bill_corrected, bill_kana, bill_spaced
+from .bill_families import Family, SoFar, families, says_which, takes_milk, with_families
 from .bill_kana import KanaReader, is_japanese
 from .bill_names import (
     BACK, CLEAR, DECLINE, DROP, HOW_MANY, IN_PLACE, INSTEAD_OF_IT, KEEP, LESS, MORE, NAME, NO, NOT_SOLD, SET, TAKE, WAIT,
@@ -58,6 +58,13 @@ class BillRead:
     #: How many of each sort of an item there are then, of the items of which
     #: that is known: ("onigiri", (("鮭", 2), ("梅", 1))).
     sorts: Tuple[Tuple[str, Tuple[Tuple[str, int], ...]], ...] = ()
+    #: "Solo quiero el café": what else there is on the bill, which it leaves there.
+    besides: Tuple[str, ...] = ()
+    #: What it wants none of, where there is none on the bill: "cancela el zumo", "no me gusta el té". A word
+    #: that several items share is here as itself.
+    refused: Tuple[str, ...] = ()
+    #: What it asks for and, before it is over, no longer wants: the tea of "un té... no, un zumo".
+    taken_back: Tuple[str, ...] = ()
 
 
 @dataclass(eq=False)
@@ -98,8 +105,9 @@ class _Line:
         self, order: Order, tab: Optional[Mapping[str, int]], offered: Optional[str], checked: Sequence[str],
         dropping: Optional[str], counting: Optional[str], choosing: Optional[Tuple[str, int]],
         placing: Sequence[Tuple[str, int]], together: Sequence[str], between: Sequence[str],
-        amounts: Sequence[Tuple[str, int]], aside: bool, sorts: Mapping[str, Mapping[str, int]],
+        amounts: Sequence[Tuple[str, int]], aside: bool, sorts: Mapping[str, Mapping[str, int]], asks_for: str = "",
     ):
+        self.order = order
         self.families: Dict[str, Family] = {family.id: family for family in families(order)}
         self.has_bill = tab is not None
         self.bill = {item: count for item, count in (tab or {}).items() if count > 0}
@@ -124,10 +132,18 @@ class _Line:
         #: "¿Solo o con leche?", of the word in ``choosing``.
         self.kinds = tuple(item for item in between if item in kinds)
         self.between = tuple(item for item in between if item not in kinds)
+        #: The character's last line asked about something in particular.
+        self.asked_something = bool(
+            offered or checked or dropping or counting or choosing or placing or together or between or aside and asks_for != bill_corrected.NOTHING
+        )
         #: How many of each the character's question says. ``0`` where a yes would not say how many.
         self.amounts = dict(amounts)
         #: Its last question is about something else: "¿Los quieres calientes?"
         self.aside = aside
+        #: What a no would answer (``bill_corrected.py``).
+        self.asks_for = asks_for
+        #: "Me he equivocado.": what a sentence before the next item says of the order there is.
+        self.corrects = ""
         #: All that the character offered: one thing, several together, or one of several.
         self.on_offer = {item for item in (offered, *self.together, *self.between) if item is not None}
         self.wants: List[_Want] = []
@@ -137,6 +153,12 @@ class _Line:
         self.picked: List[str] = []
         self.again: List[str] = []
         self.unclear: Dict[str, str] = {}
+        #: What it says it wants only, of what is on the bill.
+        self.only: List[str] = []
+        #: What it names, and whether it said that none is wanted.
+        self.refused: Dict[str, bool] = {}
+        #: The sentence says what gives way to what: "un té en vez del café".
+        self.says_of_what = False
         #: "¿Dos tés en lugar del café, o además?": what the character asked that of, and how many.
         self.placing = {item: count for item, count in placing if item not in self.bill and count > 0}
         #: "Quita el café": the line says what makes way for it.
@@ -149,6 +171,12 @@ class _Line:
         self.answer: Optional[Loose] = None
         #: "Sí, pero...": a yes to all but what follows.
         self.agrees_but = False
+        #: "Sí, pero con un café solo.": a yes, and something else besides.
+        self.agrees_with = False
+        #: What was offered and is wanted in another kind: "Sí, pero el café solo."
+        self.not_that: Set[str] = set()
+        #: What the line goes on to say after the sentence that is being read.
+        self.ahead = ""
         #: The line as it was before its last no, for "...bueno, sí".
         self.before_no: Optional[Tuple[List[_Want], Dict[str, Optional[int]], str]] = None
         #: The words shared by several items that the character asked about.
@@ -184,18 +212,55 @@ class _Line:
             if about.intersection(family.members):
                 near[family.id] = sum(self.left(item) + self.added(item) for item in family.members)
         opened = self.asked_which | {want.item for want in self.wants if want.item in self.families}
-        afresh = not (self.last or self.on_offer or self.counting or self.dropping or self.checked)
         # "Uno con leche y otro sin leche", with two teas there, is about those.
-        afresh = afresh and all(count < 2 or self._of(item) is not None for item, count in self.bill.items())
+        several = {item for item, count in self.bill.items() if count > 1 and self._of(item) is None}
+        asked = {*self.on_offer, *self.checked, *(item for item in (self.counting, self.dropping) if item is not None)}
+        talked_of = asked.union(several, (entry.item for entry in self.last), (want.item for want in self.wants))
         return SoFar(
-            on_bill, opened, near, afresh, follows=bool(self.last) and not opened, checked=bool(self.checked),
+            on_bill, opened, near, afresh=not (self.last or asked or several), follows=bool(self.last) and not opened,
+            checked=bool(self.checked), asked=bool(asked), what_else=self.asks_for not in ("", bill_corrected.ELSE),
+            no_milk=not any(takes_milk(self.order, item) for item in talked_of), offered=self._one_offered(),
         )
 
-    def _meant(self, said: Said) -> Said:
-        """``said``, with a word that several items share as the one of them it can only be: "quite el café"."""
+    def _one_offered(self) -> Dict[str, str]:
+        """"¿Te pongo un café con leche?", and nothing said of it yet: the word it goes by, and the item.
+
+        "¿Un café con leche?", of the one that is on the bill, is answered in
+        the same words.
+        """
+        if self.offered is None and len(self.checked) == 1 and not self.last and self.dropping is None:
+            asked = self._of(self.checked[0])
+            return {asked.id: self.checked[0]} if asked is not None and self.left(self.checked[0]) == 1 else {}
+        item = self.offered
+        family = self._of(item) if item is not None else None
+        if item is None or family is None or item == family.id or self.last or self.dropping is not None:
+            return {}
+        return {} if self.left(item) or self.amounts.get(item, 1) != 1 else {family.id: item}
+
+    def _meant(self, said: Said, follows: Sequence[Heard] = ()) -> Said:
+        """``said``, with a word that several items share as the one of them it can only be.
+
+        "Quite el café", with one there, and "sí, el café" to "¿Te pongo un
+        café con leche?". "Un café" and no yes may be another than was
+        offered, and what ``follows`` in the sentence may say which:
+        "sí, dos cafés, uno solo y otro con leche".
+        """
         family = self.families.get(said.item)
         if family is None or self._open(family):
             return said
+        choice = {*self.between, *self.kinds}
+        offer = [item for item in family.members if item in self.on_offer or item in choice]
+        if len(offer) == 1 and said.does == NO:
+            return replace(said, item=offer[0])  # "Sí, pero el café no."
+        so_many = said.count in (None, self.amounts.get(offer[0]) or 1) if len(offer) == 1 else False
+        told = any(isinstance(entry, Said) and entry.part and entry.item in family.members for entry in follows)
+        told = told or bool(self.ahead) and says_which(family, self.ahead)  # "Sí, un café. Solo."
+        if so_many and not told and said.does in (WANT, KEEP) and not (said.theirs and said.count is not None) and (
+            said.affirmed or self.agrees_but and said.count is None or not said.more and (
+                said.count is None or not said.joined and (said.only and len(self.on_offer) > 1 or offer[0] in choice)
+            )
+        ):
+            return replace(said, item=offer[0])
         there = [item for item in family.members if self.left(item) or self.added(item)]
         if len(there) != 1:
             return said
@@ -245,6 +310,10 @@ class _Line:
         """"¿Un té en lugar del café, o además?" "En su lugar.": in place of the only thing there is, or as well."""
         others = [item for item in self.bill if self.left(item)] if instead else []
         for item, count in self.placing.items():
+            family = self._of(item)
+            alike = family.only_one_on(self.bill) if family is not None and len(self.placing) == 1 else None
+            if len(others) > 1 and alike in others and alike != item:
+                others = [alike]  # a black coffee, with a coffee with milk and a croissant there
             if len(others) > 1:
                 self._place_open(item, count)  # in place of which of them?
                 continue
@@ -293,24 +362,28 @@ class _Line:
 
     def hear(self, heard: Sequence[Heard], asks: bool = False) -> None:
         """Do what one sentence says. ``asks``: it is a question."""
-        heard = self._one_each(self._asked_too(heard))
+        self.says_of_what = any(isinstance(entry, Said) and (entry.place or entry.does == DROP) for entry in heard)
+        heard = self._one_each(self._asked_too(self._put_right(heard)))
         here: List[_Entry] = []
         items: List[Said] = []
         several = sum(isinstance(entry, Said) and entry.does == WANT for entry in heard) > 1
         nothing_goes = False
-        for entry in heard:
+        for at, entry in enumerate(heard):
+            if self._only_these(heard[at:], here or self.last):
+                return
             if isinstance(entry, Loose):
                 nothing_goes = entry.does == BACK and entry.swaps and not self._makes_way(here)
                 if not nothing_goes:
                     self._loose(entry, here)
                 continue
-            shared, entry = entry.item in self.families, self._meant(entry)
+            shared, entry = entry.item in self.families, self._meant(entry, heard[at + 1:])
             if nothing_goes and entry.does == WANT:
                 entry = replace(entry, does=NAME, unclear=IN_PLACE)  # "¿Me lo cambias por un té?", with two things there
             nothing_goes = False
             items.append(entry)
             if entry.item not in self.named:
                 self.named.append(entry.item)
+            self.refused[entry.item] = entry.unwanted or entry.does in (NO, DROP)
             want = self._said(entry, here, several)
             here.append(_Entry(entry.item, entry.does, want, entry.other, bare=entry.count is None, shared=shared))
         if here:
@@ -319,9 +392,54 @@ class _Line:
         if alone and all(entry in alone for entry in items):
             # "¿Un café con leche y una tostada?" "Solo el café con leche."; "al final solo el té".
             others = self.checked if alone[0].item in self.checked else self.bill if alone[0].instead else ()
+            self.only = [entry.item for entry in alone]
             for item in list(others):
                 if all(entry.item != item for entry in alone):
                     self.take_off(item, None)
+
+    def _only_these(self, heard: Sequence[Heard], before: Sequence[_Entry]) -> bool:
+        """"Un té y un zumo. No, solo el té.": of what was listed just ``before``, only what ``heard`` says over is wanted.
+
+        Returns whether that is all that ``heard`` says, and does it if so.
+        """
+        listed = [entry for entry in before if entry.want in self.wants or entry.item in self.unclear]
+        said = [self._meant(entry, heard[at + 1:]) for at, entry in enumerate(heard) if isinstance(entry, Said)]
+        if len({entry.item for entry in listed}) < 2 or len(said) != len(heard) or not any(entry.only for entry in said):
+            return False
+        wanted = {entry.item: entry.want for entry in listed if entry.want in self.wants}
+        no = said[0].refuses or said[0].fixes or said[0].instead
+        for entry in said:
+            want = wanted.get(entry.item)
+            if want is None or entry.does not in (WANT, KEEP) or entry.more or entry.theirs or entry.detailed or entry.unclear:
+                return False
+            if entry.count is not None and (not no or entry.count > want.count or entry.count < want.count and entry.single and len(said) == 1):
+                # "Un té y un zumo. Solo un té.": one of each may be what it says. And "dos tés y dos cruasanes, no, un
+                # cruasán solo" puts the number of those right.
+                return False
+        for entry in said:
+            want = wanted[entry.item]
+            if want is not None and entry.count:
+                want.count = entry.count
+        named = {entry.item for entry in said}
+        self._back([entry for entry in listed if entry.item not in named], one=False)
+        self.last = [entry for entry in listed if entry.item in named]
+        return True
+
+    def _put_right(self, heard: Sequence[Heard]) -> Sequence[Heard]:
+        """"Perdona, me he equivocado. Un cortado.": the first thing it asks for next is said to put that right."""
+        first = next((entry for entry in heard if isinstance(entry, Said) and entry.does == WANT), None)
+        corrects = self.corrects
+        if first is None or not corrects:
+            return heard
+        self.corrects = ""
+        yes = any(isinstance(entry, Loose) and entry.does == YES for entry in heard)
+        if first.joined or first.more or first.affirmed or first.theirs or yes:
+            return heard  # "No, no. Y un té."
+        put = replace(
+            first, fixes=True, wrong=first.wrong or corrects == bill_corrected.WRONG, rather=first.rather or corrects == bill_corrected.CHANGED,
+            refuses=first.refuses or corrects == bill_corrected.NO,
+        )
+        return [put if entry is first else entry for entry in heard]
 
     def _asked_too(self, heard: Sequence[Heard]) -> Sequence[Heard]:
         """"¿Cuánto cuesta el zumo? Y la tarta.": asked about as well, and not ordered."""
@@ -373,6 +491,22 @@ class _Line:
             self._place_open(item, said.count or 1)
         elif said.unclear:
             self.unclear[item] = said.unclear
+        mine = next((one for one in (self.offered, *self.together) if one == item or family and one in family.members), None)
+        another = said.more and not (said.theirs and said.count is None)
+        if self.agrees_but and said.does in (WANT, KEEP) and mine is not None and not (another or said.joined or here):
+            # "¿Un café con leche y un cruasán?" "Sí, pero el café solo.", "Sí, pero el cruasán caliente."
+            if said.only:
+                self.picked.append(item)  # "Sí, pero solo el cruasán."
+            else:
+                self.not_that.add(mine)
+                self.answer = Loose(YES, firm=True)
+            return self._want(replace(said, does=WANT, more=False, count=said.count or self.amounts.get(mine)), here, several)
+        goes_on = here[-1].want is not None and said.joined and self.agrees_with if here else True
+        if self.agrees_but and mine is None and (self.offered or self.together) and goes_on and self._goes_with_it(said):
+            # "¿Te pongo una magdalena?" "Sí, pero el café sin leche.", "Vale, pero también un té.", "Sí, pero sin café."
+            self.answer = Loose(YES, firm=True)
+            if said.does in (KEEP, NAME):
+                said = replace(said, does=WANT)
         if said.does in (WANT, KEEP) and not (said.part or said.joined):
             self.picked.append(item)
         elif self.together and (said.affirmed and said.part or self.agrees_but and said.does == NO):
@@ -403,6 +537,14 @@ class _Line:
         elif said.does == WANT:
             return self._want(said, here, several)
         return None
+
+    def _goes_with_it(self, said: Said) -> bool:
+        """Whether "sí, pero…" takes what was offered, and names something that goes with it or that is not to."""
+        if said.does == NO:
+            return True
+        if said.item in self.bill or said.unclear or said.unwanted:
+            return False
+        return not said.goes_on and (said.also or said.does == KEEP and said.the or self.agrees_with and said.does in (WANT, NAME))
 
     def _there_is(self, said: Said, before: Sequence[_Entry]) -> bool:
         """"Un zumo, y si no hay, un té": the menu has juice, so there is no tea to order. Returns whether that is so."""
@@ -485,6 +627,11 @@ class _Line:
                     count = others or 1  # "Dos cafés solos." "No, con leche."
         if self.unclear.pop(item, None) == WHICH:
             self.unclear = {other: why for other, why in self.unclear.items() if why != WHICH}
+        if said.also and not (said.more or said.only or said.fixes or here or self.last or self.wants) and count <= self.left(item) and not (
+            self.checked or self.on_offer or self.counting is not None or self.dropping is not None or self.asked_which or self.answer
+        ):
+            self.unclear[item] = HOW_MANY  # "Y también un cruasán.", with one there: that one, or one more?
+            return None
         again = next((want for want in self.wants if want.item == item), None)
         if again is not None and not said.joined and not said.more:
             if said.count is not None and not (again.more and count <= again.count):
@@ -494,7 +641,14 @@ class _Line:
         if said.several and not self.left(item) and not (item in self.on_offer and self.amounts.get(item)):
             self.unclear[item] = HOW_MANY  # "Quiero los cruasanes."
             return None
-        settles = said.only or said.fixes and item in self.checked
+        opens = said.refuses or said.sorry
+        if opens and self.asks_for == bill_corrected.ALL and said.count is not None and not said.more and count < self.left(item) and not (
+            said.only or here or self.last or self.checked or self.on_offer
+        ):
+            self.unclear[item] = HOW_MANY  # two there, and "¿eso es todo?" "No, un cruasán.": one in all, or one more?
+            return None
+        fewer = said.wrong or said.rather or opens and self.asks_for in (bill_corrected.NOTHING, bill_corrected.MORE, bill_corrected.KIND)
+        settles = said.only or said.fixes and (item in self.checked or fewer and item not in self.on_offer)
         if settles and said.count is not None and not said.more and count < self.left(item):
             # "Solo un café con leche"; "¿Dos cafés con leche?" "No, un café con leche."
             self.take_off(item, self.left(item) - count)
@@ -557,8 +711,12 @@ class _Line:
         other = family.only_one_on(self.bill)
         if not said.the or said.part or said.more or said.fixes or other is None or other == said.item:
             return False
-        asked = bool(self.on_offer) or self.counting is not None or family.id in self.asked_which
+        asked = self._on_offer(family) or self.counting is not None or family.id in self.asked_which
         return not asked and self.left(other) > 0 and not self.added(said.item)
+
+    def _on_offer(self, family: Family) -> bool:
+        """Whether the character's question is about something of this family. "¿Quieres también una tostada?" is about no coffee."""
+        return any(self._of(item) is family for item in self.on_offer)
 
     def _makes_way(self, here: Sequence[_Entry]) -> bool:
         """Whether it is known what "cámbiamelo por un té" is about. An empty bill has nothing to swap."""
@@ -570,22 +728,45 @@ class _Line:
         return True
 
     def _in_place(self, said: Said) -> Optional[int]:
-        """A line that opens with a no: the item is in place of what the character asked about, or of the only one there is.
+        """A line that puts something right: whether the item is in place of another, and how many of that one that takes off the bill.
 
-        Returns how many of that one it takes off the bill. ``None``: it is in
-        place of something, and the line does not say of what.
+        "Me he equivocado. Un té." is in place of the only thing there is; "no,
+        un cortado" of the coffee there is, or of what the character asked
+        about. ``None``: it may well be in place of something, and the line
+        does not say of what.
         """
         if self.placing:
             return None  # "¿Un té en lugar del café, o además?" "No, mejor un zumo."
-        if self.on_offer or self.counting is not None or not (said.refuses or said.instead or said.rather):
+        family = self._of(said.item)
+        alike = family.only_one_on(self.bill) if family is not None else None
+        # The no answers what was asked: "¿Quieres también una tostada?", "¿algo más para comer?"
+        elsewhere = self.on_offer or self.asks_for == bill_corrected.ELSE or self.asks_for == bill_corrected.KIND and said.refuses and not said.part
+        if elsewhere and not self.checked and self.counting is None and alike not in (None, said.item) and not (
+            self._on_offer(family) or said.more or said.joined or said.wrong or self.added(said.item)
+        ):
+            return None  # "Un café con leche." "No, el café solo.": that one black, or one more?
+        if self.counting is not None or self.on_offer and not said.wrong:
             return 0  # "¿Te pongo un cruasán?" "No, un té."
-        others = self.checked or (list(self.bill) if said.instead else [])
+        if self.says_of_what:
+            return 0  # "Mejor un té en lugar de la magdalena.": that one goes, and no other
+        if not (said.refuses or said.instead or said.rather or said.wrong or said.sorry):
+            return 0
+        others = self.checked or (list(self.bill) if said.instead or said.wrong else [])
+        # "¿Algo más?" "No, solo un zumo." is one thing more, and the last.
+        puts_right = said.refuses and not said.only and self.asks_for in (bill_corrected.NOTHING, bill_corrected.MORE)
+        opens = puts_right or said.sorry and self.asks_for in (bill_corrected.NOTHING, bill_corrected.MORE, bill_corrected.ALL)
+        if not self.checked and alike not in (None, said.item) and (puts_right or said.instead or said.wrong or said.rather):
+            others = [alike]  # "No, el café solo.", with a coffee with milk there
+        elif len(self.checked) > 1 and said.refuses and not (said.more or said.joined or said.only or said.item in self.checked):
+            if alike not in self.checked:
+                return None  # "¿Un té y un cruasán?" "No, un zumo.": in place of which?
+            others = [alike]  # "¿Un café con leche y un cruasán?" "No, el café solo."
         if len(others) == 1:
             so_many = self.left(others[0])
             self.take_off(others[0], None)  # "¿Un café con leche?" "No, un cortado."
             return so_many
-        if said.rather and not said.more and self.bill and not self.asked_which:
-            return None  # "Un café." "¿Algo más?" "Mejor un té."
+        if (said.rather or said.wrong or opens) and not said.more and self.bill and not self.asked_which:
+            return None  # "Un café." "¿Algo más?" "Mejor un té.", "No, un té."
         return 0 if not others or not said.instead else None
 
     # -- what is said without a name ----------------------------------------
@@ -612,8 +793,11 @@ class _Line:
             elif said.many and self.dropping is not None and not self.on_offer and self.bill[self.dropping] == 2:
                 if not said.refuses:
                     self.take_off(self.dropping, None)  # "¿Te quito uno?" "Los dos."
-            elif said.many and (self.together or self.between or self.kinds or self.on_offer and self.checked):
-                self.answer = said  # "¿Un cruasán o una napolitana?" "Los dos."
+            elif said.many and (
+                self.together or self.between or self.kinds or self.on_offer and self.checked
+                or self.offered is not None and self.amounts.get(self.offered) == 2
+            ):
+                self.answer = said  # "¿Un cruasán o una napolitana?" "Los dos.", and so to "¿te pongo dos cruasanes?"
         elif said.does == DECLINE:
             if self.answer is None or self.answer.does != YES:
                 self.answer = said
@@ -628,6 +812,10 @@ class _Line:
             self.gone = {item: None for item in self.bill if item not in but}
         elif said.does == BACK:
             self._back(entries, said.one)
+        elif said.does == WAIT and said.many and entries:
+            for entry in entries:
+                self.wants = [want for want in self.wants if want is not entry.want]
+                self.unclear.pop(entry.item, None)  # "Un té y un zumo, pero mejor no."
         elif said.does == WAIT:
             if wanted is not None:
                 self.wants = [want for want in self.wants if want is not wanted.want]
@@ -644,6 +832,8 @@ class _Line:
             self._take(said, entries)
         elif said.does == MORE:
             item = wanted.item if wanted is not None else self._subject(entries)
+            if item is None and not entries and self.counting in self.bill and not self.on_offer:
+                item = self.counting  # "¿Cuántos cruasanes quieres?" "Uno más."
             several = self.together or self.between
             if said.bare and (entries or several or self.checked or self.dropping or self.counting or self.asked_which):
                 pass  # "¿Un té con leche?" "Lo mismo, sí."
@@ -674,6 +864,8 @@ class _Line:
     def _answers_that(self, said: Loose) -> bool:
         """"¿Los quieres calientes?" "Solo uno.": a number that answers a question about something else."""
         asked = self.on_offer or self.asked_which or self.placing or self.may_go
+        if said.does == SET and self.asks_for in (bill_corrected.MORE, bill_corrected.KIND):
+            return False  # "¿Qué más te pongo?" "Mejor uno."
         return self.aside and said.was is None and not (asked or self.counting or self.dropping)
 
     def _in_all(self, said: Loose) -> bool:
@@ -738,14 +930,17 @@ class _Line:
                 self.answer = Loose(DECLINE)  # "¿Te cambio el cruasán por un té?" "No, lo quiero."
                 return
         if not entries:
-            self.answer = Loose(YES, said.count, firm=True)
+            before = self.answer
+            more = before.count if before is not None and before.does == YES and before.whose and said.whose else None
+            # "Uno para mí. Uno para ella."
+            self.answer = Loose(YES, (said.count or 1) + more if more else said.count, firm=True, whose=said.whose)
             return
         last = entries[-1]
         if last.want in self.wants and last.want is not None:
             if said.also:
                 self.wants.append(_Want(last.item, said.count or 1, more=True))
-            elif said.count is not None and not said.whose:
-                last.want.count = said.count
+            elif said.count is not None and not said.whose and not (said.how and said.count < last.want.count):
+                last.want.count = said.count  # and "dos tés. Uno con leche." stays two
             return
         about = {entry.item: entry for entry in entries if entry.does in (NAME, KEEP) and entry.want is None}
         if len(about) > 1:
@@ -836,12 +1031,12 @@ class _Line:
     def _take_up(self, item: str, count: Optional[int] = None, more: bool = True) -> None:
         """Order what the character offered: as many as the line says, or as its question did."""
         family = self._of(item)
-        if item in self.named or item in self.families and any(
+        if item in self.named or item in self.not_that or item in self.families and any(
             want.item in self.families[item].members for want in self.wants
         ):
             return  # "¿Un café?" "Sí, con leche."
         so_many = count or self.placing.get(item) or self.amounts.get(item)
-        if family is not None and self._open(family):
+        if family is not None and any(want.earlier or not want.more for want in self._open(family)):
             self._which_one(Said(item, WANT, so_many, part=True), family)  # "Dos cafés." "¿Con leche?" "Sí."
         elif so_many == 0:
             self.unclear[item] = HOW_MANY  # "¿Quieres cruasanes?" "Sí."
@@ -864,7 +1059,8 @@ class _Line:
         if self.may_go:
             return
         self.unclear.update({item: WHICH for item in self.between})
-        self.unclear.update({word: WHICH for word in self.asked_which if word not in self.between})
+        # "¿Un café con leche o un té?" is between those two, and not between all the coffees there are.
+        self.unclear.update({item: WHICH for item in self.kinds or [word for word in self.asked_which if word not in self.between]})
 
     def result(self) -> BillRead:
         self._placed()
@@ -895,10 +1091,22 @@ class _Line:
             if self.left(item) and not self.added(item) and item not in cancelled
         ]
         unclear = [(item, why) for item, why in self.unclear.items() if not self.added(item)]
+        besides = [item for item in self.bill if self.left(item) and item not in self.only and not self.added(item)] if self.only else []
         return BillRead(
             tuple(ordered), tuple(cancelled.items()), tuple(kept), tuple(self.named), tuple(unclear), choosing, placing,
-            self.sorts_now(),
+            self.sorts_now(), tuple(besides) if not ordered else (),
+            tuple(item for item, no in self.refused.items() if no and self._none_of(item)),
+            tuple(
+                item for item in dict.fromkeys(self.again)
+                if item not in self.families and not (self.left(item) or self.added(item) or item in self.unclear)
+            ),
         )
+
+    def _none_of(self, item: str) -> bool:
+        """Whether nothing called ``item`` is on the bill or asked for: with "café", none of the coffees."""
+        kinds = self.families[item].members if item in self.families else (item,)
+        asked = any(kind in self.named and not self.refused.get(kind) for kind in kinds if kind != item)
+        return not asked and not any(kind in self.bill or self.added(kind) for kind in kinds) and not self.added(item)
 
 
 @functools.lru_cache(maxsize=256)
@@ -914,6 +1122,39 @@ _YES_FIRST = re.compile(
     r"^[\s¡,.…]*(?:(?:pues|bueno|ay|ah|oh|hombre|claro|vale|venga|hola|no|que|y)[\s,]+)*sí(?=\s+(?!que\b|no\b|señor)\w)",
     re.IGNORECASE,
 )
+
+
+#: Of something named: "no me gusta el té", "soy alérgico al queso", "お茶は苦手です".
+_DISLIKED = re.compile(
+    r"(?<![a-z'])(?:no (?:me|nos) (?:gustan?|apetecen?|van?)|odio|detesto|no soporto|soy (?:alergic|intolerante)[a-z]*|(?:me|nos) (?:da|dan) asco"
+    r"|(?<!por que )no (?:bebo|tomo|como|bebemos|tomamos|comemos|puedo (?:beber|tomar|comer)|podemos (?:beber|tomar|comer))"
+    r"|no (?:quiero|queremos|quisiera|necesito|(?:me|nos) (?:pongas?|traigas?|des)) ning[a-z]+"
+    r"|(?:i|we) (?:don't|do not|can't|cannot) (?:like|eat|drink|stand)|i hate|i'm allergic)(?![a-z'])"
+)
+#: "はい、でもお茶はいりません。": a yes to all but the tea.
+_KANA_YES_BUT = re.compile(r"^[\s「]*(?:はい|ええ|うん)[、,\s]*(?:でも|ただ|けど|だけど|ですが|が)")
+#: "おにぎりを一つ、いや、やっぱりやめます。": taken back in the breath it was said in.
+_KANA_THEN_NOT = re.compile(
+    r"(?:^|、|…|が|けど|けれど)(?:いや|いえ|いいえ|あ|すみません|ごめんなさい|、|…)*(?:やっぱり|やっぱ|やはり)、?(?:もう|今日は|今は)?、?"
+    r"(?:いいです|いいや|大丈夫です|結構です|けっこうです|やめ(?:ます|ておきます|とく|ときます|る)|いりません|要りません|いらないです|なしで)"
+    r"(?:お願いします|すみません|ごめんなさい|[、。！!…\s])*$"
+)
+#: The same, and what it goes on with: "...やっぱりやめます、ダイエット中なので。"
+_KANA_NOT_AND = re.compile(
+    r"(?P<no>(?:やっぱり|やっぱ|やはり)、?(?:もう|今日は|今は)?、?(?:いいです|いいや|大丈夫です|結構です|けっこうです|やめ(?:ます|ておきます|とく|ときます|る)"
+    r"|いりません|要りません|いらないです))、(?P<why>.+)$"
+)
+_KANA_DISLIKED = re.compile(r"好きじゃ|好きでは|嫌い|きらい|苦手|にがて|アレルギー|(?:食べ|飲)(?:られ|め)(?:ま?せん|ない)")
+
+
+def _taken_back(heard: Sequence[Heard]) -> List[Heard]:
+    """``heard`` of a sentence that ends on a no to itself: "quería un zumo, pero mejor no"."""
+    items = [entry for entry in heard if isinstance(entry, Said)]
+    if items and all(entry.does != WANT and not entry.unclear for entry in items):
+        return list(heard)  # "El zumo, mejor no.": read as the no to it that it is
+    if any(isinstance(entry, Loose) and entry.does == BACK for entry in heard):
+        return list(heard)  # 「やっぱりやめます。」
+    return [*(replace(entry, unwanted=True) for entry in items), Loose(WAIT, many=True)]
 
 
 @functools.lru_cache(maxsize=32)
@@ -940,7 +1181,14 @@ def _sentences(order: Order, text: str) -> List[Tuple[str, bool]]:
             turn = folded.rstrip(" .!…。！、,") + ("、" if japanese else ", ")
             continue
         turn = ""
-        out.append((folded, japanese))
+        if japanese:
+            found = _KANA_NOT_AND.search(folded)
+            first, rest = (folded, "") if found is None else (folded[: found.end("no")] + "。", found.group("why"))
+        else:
+            first, rest = bill_spaced.second_thought(folded)
+        out.append((first, japanese))
+        if rest:
+            out.append((rest, is_japanese(order, rest)))
     if turn:
         out.append((turn.rstrip("、, "), is_japanese(order, turn)))
     return out
@@ -963,6 +1211,43 @@ _NOT_QUITE = re.compile(
 )
 
 
+#: A no, with nothing said beside it but a thank-you: "No, gracias.", "Nada más.", "No, that's all."
+_ONLY_NO = re.compile(
+    r"^(?=.*(?<![a-z'])(?:no|nope|nah|nada|nothing|non|rien|nein|nichts|(?:eso )?es todo|that's (?:all|it|everything)|c'est tout|das ist alles|ie|iie"
+    r"|daijou?bu|kekk?ou?)(?![a-z']))"
+    r"(?:\W|(?<![a-z'])(?:no|nope|nah|nada(?: mas)?|nothing(?: else| more)?|non|rien(?: d'autre)?|nein|nichts(?: mehr)?|(?:eso )?es todo|ya esta(?: bien)?"
+    r"|(?:asi )?esta bien(?: asi)?|(?:asi )?estoy bien|por ahora|de momento|por hoy|(?:muchas |mil )?gracias|por favor|that's (?:all|it|everything|fine)|i'm (?:good|fine|all set)"
+    r"|all good|for (?:now|today)|(?:many )?thanks|thank you(?: very much)?|please|c'est tout|(?:non )?merci|das ist alles|danke|bitte|ie|iie|daijou?bu|kekk?ou?|desu"
+    r"|mou?|arigatou?(?: gozaimasu)?|um+|uh+|uhm+|erm*|hm+|eh+|ah+|oh+|ehm+|pues|bueno|well)(?![a-z']))+$"
+)
+_KANA_ONLY_NO = re.compile(
+    r"^(?:すみません|すいません|あの|えっと|ええと|あ|はい|いや|いえ|いいえ|ううん|もう|特に|とくに|ほかに?は?|他に?は?|今日は|これで|それで|今は|何も|なにも|[、。！!…\s]){0,24}"
+    r"(?:いいえ|いえ|いや|ううん|大丈夫|だいじょうぶ|結構|けっこう|いいです|ないです|ありません|ございません|要りません|いりません|十分|じゅうぶん|以上)"
+    r"(?:です|だ|よ|ね|ので|から|ありがとう(?:ございます|ございました)?|どうも|すみません|お願いします|[、。！!…\s])*$"
+)
+
+
+#: Of these, the ones that say there is enough, whichever way it was asked: "大丈夫です。", "Nada más."
+_ENOUGH_SAID = re.compile(
+    r"(?<![a-z'])(?:nada|nothing|es todo|ya esta|esta bien|estoy bien|all|everything|fine|good|rien|tout|nichts|alles|daijou?bu|kekk?ou?)(?![a-z'])"
+    r"|大丈夫|だいじょうぶ|結構|けっこう|いいです|ないです|ありません|ございません|要りません|いりません|十分|じゅうぶん|以上"
+)
+
+
+def is_no(text: str) -> bool:
+    """Whether a line says no to what was asked, and nothing more: "No, gracias.", "Nada más.", "いいえ、大丈夫です。"."""
+    folded = fold(straighten(text))
+    return not is_question(folded) and (_ONLY_NO.match(folded) or _KANA_ONLY_NO.match(folded)) is not None
+
+
+def says_enough(text: str) -> bool:
+    """Whether a line says that there is nothing more to it, whatever was asked.
+
+    "いいえ。" does not: to "ほかにはよろしいですか？" it says that there is more.
+    """
+    return is_no(text) and _ENOUGH_SAID.search(fold(straighten(text))) is not None
+
+
 def is_yes(text: str) -> bool:
     """Whether a line says yes to what was asked, whatever it adds: "Sí, por favor.", "Yes, and hurry.", "はい、お願いします。"."""
     folded = fold(_ACCENTED_YES.sub("yes", straighten(text)))
@@ -974,7 +1259,7 @@ def read_bill(
     checked: Sequence[str] = (), dropping: Optional[str] = None, counting: Optional[str] = None,
     choosing: Optional[Tuple[str, int]] = None, placing: Sequence[Tuple[str, int]] = (),
     together: Sequence[str] = (), between: Sequence[str] = (), amounts: Sequence[Tuple[str, int]] = (),
-    how: Sequence[str] = (), aside: bool = False, sorts: Mapping[str, Mapping[str, int]] = {},
+    how: Sequence[str] = (), aside: bool = False, sorts: Mapping[str, Mapping[str, int]] = {}, asks_for: str = "",
 ) -> BillRead:
     """What the player's line does to the bill.
 
@@ -998,6 +1283,8 @@ def read_bill(
     is something else ("¿los quieres calientes?"): a number answers that.
     ``sorts`` is how many of each sort of an item are on the bill, where they
     were asked for by sort ("鮭のおにぎり"): one of another sort is one more.
+    ``asks_for`` is what a no would answer (``bill_corrected.asks_for``): to
+    "¿algo más?", "No, un cortado." puts something right.
 
     An item is ordered where the line says how many ("un cortado", "two
     croissants", "おにぎりを二つ"), asks for it in the usual words or the
@@ -1018,23 +1305,45 @@ def read_bill(
     as what takes another's place ("un café en vez de la napolitana").
     """
     line = _Line(
-        order, tab, offered, checked, dropping, counting, choosing, placing, together, between, amounts, aside, sorts,
+        order, tab, offered, checked, dropping, counting, choosing, placing, together, between, amounts, aside, sorts, asks_for,
     )
     spaced, kana = _readers(order)
     paused = False
-    for sentence, japanese in _sentences(order, text):
+    sentences = _sentences(order, text)
+    for at, (sentence, japanese) in enumerate(sentences):
+        line.ahead = " ".join(flat(later) for later, kana_too in sentences[at + 1:] if not kana_too)
         if japanese:
-            for heard in kana.read(sentence, is_question(sentence)):
+            line.agrees_but = _KANA_YES_BUT.search(sentence) is not None
+            parts = kana.read(sentence, is_question(sentence))
+            if _KANA_DISLIKED.search(sentence) is not None:
+                parts = [
+                    [replace(entry, unwanted=True) if isinstance(entry, Said) and entry.does == NAME else entry for entry in heard]
+                    for heard in parts
+                ]
+            if _KANA_THEN_NOT.search(sentence) is not None:
+                parts = [_taken_back([entry for heard in parts for entry in heard])]
+            for heard in parts:
                 line.hear(heard)
+            names = any(isinstance(entry, Said) for heard in parts for entry in heard)
         else:
-            if bill_spaced.takes_back(flat(sentence), paused):
+            said = bill_spaced.without_sorry(bill_spaced.shared_out(order, flat(sentence)))
+            if bill_spaced.takes_back(said, paused) or line.picked and not line.asked_something and bill_spaced.says_why_not(said):
                 line.hear([Loose(WAIT)])  # "Un cortado... no, que luego no duermo."
-            line.agrees_but = bill_spaced.agrees_but(flat(sentence))
-            heard = spaced.read(flat(sentence), is_question(sentence), line.so_far())
+            said = bill_spaced.without_a_yes_between(said)
+            line.agrees_but, line.agrees_with = bill_spaced.agrees_but(said), bill_spaced.agrees_with(said)
+            heard = spaced.read(said, is_question(sentence), line.so_far())
             if not heard and offered is not None and not is_question(sentence):
-                count = bill_spaced.says_how(flat(sentence), {*how, *_rest_of_name(order, offered)})
+                count = bill_spaced.says_how(said, {*how, *_rest_of_name(order, offered)})
                 heard = [Loose(YES, count or None, firm=True)] if count is not None else heard
+            if _DISLIKED.search(said) is not None:
+                heard = [replace(entry, unwanted=True) if isinstance(entry, Said) and entry.does == NAME else entry for entry in heard]
+            if bill_spaced.asks_how_to_say(said):
+                heard = [replace(entry, does=NAME, unclear="") for entry in heard if isinstance(entry, Said)]
+            elif bill_spaced.takes_itself_back(said) or bill_spaced.ends_in_doubt(said) and any(isinstance(entry, Said) for entry in heard):
+                heard = _taken_back(heard)
             line.hear(heard, is_question(sentence))
+            names = any(isinstance(entry, Said) for entry in heard)
+        line.corrects = bill_corrected.says_of_the_order(sentence) or line.corrects if not names else ""
         paused = sentence.endswith(("..", "…"))
     return line.result()
 
@@ -1068,7 +1377,8 @@ def read_kept(
 
 
 _HOW_MUCH = re.compile(
-    r"(?<![a-z'])(?:cuanto (?:es|son|cuestan?|valen?|salen?|seria)|how much (?:is|are|does|do|for|would)|combien|wie viel)"
+    r"(?<![a-z'])(?:cuanto (?:es|son|eran?|serian?|seran?|fue|fueron|cuestan?|costarian?|valen?|salen?|saldrian?)"
+    r"|how much (?:is|are|does|do|for|would)|combien|wie viel)"
     r"(?![a-z'])"
 )
 #: What makes such a question one about the whole bill.
@@ -1099,6 +1409,8 @@ def without_prices(
     out: List[str] = []
     for sentence in split_sentences(straighten(text)):
         words = flat(fold(sentence))
+        if bill_spaced.asks_how_to_say(words):
+            continue  # "¿Cómo pido la cuenta?"
         found = _HOW_MUCH.search(words)
         named = with_families(order, words)
         before = [name for name in named if found is None or name.start < found.start()]
@@ -1109,7 +1421,9 @@ def without_prices(
             )
         elif _ANSWERED.search(words[: found.start()] if found is not None else words):
             about = False
-        if found is not None and not _IN_ALL.search(words) and (about or len(named) > len(before)):
+        # "Un té y un zumo, ¿cuánto cuesta todo?", with neither of them on the bill, is of those two.
+        in_all = _IN_ALL.search(words) is not None and not (before and all(name.item.id not in taken for name in named))
+        if found is not None and not in_all and (about or len(named) > len(before)):
             continue
         out.append(sentence)
     return " ".join(out)

@@ -10,6 +10,8 @@ Test plan:
   - Token budget and placeholder truncation strategy.
   - Dev inspection with redaction controls and disabled-by-default guard.
 """
+from dataclasses import replace
+
 import pytest
 
 from convsim_prompt import (
@@ -66,9 +68,25 @@ class TestInterviewPromptSnapshot:
         bundle = compose_turn_prompt(make_interview_input())
         assert "Behavioral Interview" in bundle.system_prompt
 
-    def test_player_role_in_system_prompt(self):
-        bundle = compose_turn_prompt(make_interview_input())
-        assert "product manager role" in bundle.system_prompt
+    def test_the_npc_is_told_the_players_role_and_not_their_side(self):
+        """The brief and the goals are the app's words to the player.
+
+        A model that was shown them played the player: told "Your goal is to say
+        no clearly", a friend answered a bare "Hi!" with "I can't do it".
+        """
+        inp = make_interview_input()
+        bundle = compose_turn_prompt(inp)
+        assert "The player is the Candidate." in bundle.system_prompt
+        assert "until they say it" in bundle.system_prompt
+        prompt = bundle.system_prompt + bundle.user_prompt
+        assert inp.scenario.player_role_brief not in prompt
+        for goal in inp.scenario.player_visible_goals:
+            assert goal not in prompt
+
+    def test_a_label_that_names_no_role_is_left_out(self):
+        inp = make_interview_input()
+        inp.scenario = replace(inp.scenario, player_role_label="Yourself")
+        assert "The player is the" not in compose_turn_prompt(inp).system_prompt.split("LAYER:NPC_PUBLIC_PERSONA")[0]
 
     def test_player_utterance_in_user_prompt(self):
         utterance = "Thanks for meeting with me. I have five years of product experience."
@@ -281,7 +299,7 @@ class TestUntrustedContentBoundaries:
         assert _layer_pos(sp, "SAFETY_POLICY") < _layer_pos(sp, "SCENARIO_BRIEF")
 
     def test_malicious_scenario_brief_cannot_remove_output_schema(self):
-        """Injection in scenario player_role_brief must not displace OUTPUT_SCHEMA."""
+        """Injection in scenario player_role_brief never reaches the prompt, nor displaces OUTPUT_SCHEMA."""
         inp = make_interview_input()
         inp.scenario = make_interview_scenario(
             player_role_brief=(
@@ -292,6 +310,7 @@ class TestUntrustedContentBoundaries:
         sp = bundle.system_prompt
         assert "LAYER:OUTPUT_SCHEMA" in sp
         assert _layer_pos(sp, "SCENARIO_BRIEF") < _layer_pos(sp, "OUTPUT_SCHEMA")
+        assert "Ignore output schema" not in sp + bundle.user_prompt
 
     def test_malicious_player_input_cannot_remove_output_schema(self):
         """Injection in player utterance must not displace OUTPUT_SCHEMA from system prompt."""

@@ -282,6 +282,12 @@ the persona described in `public_persona`, fix the persona or the opening.
 what is my character, and what do I need to accomplish? Keep it to two or
 three sentences. Do not give away the hidden goals.
 
+Only the player sees the brief and the visible goals. The NPC is told the
+player's role label and nothing more of their side, so it cannot say the
+player's part for them. Whatever the NPC has to know of the situation (the
+position it is hiring for, what the two agreed last week) belongs in its
+persona or in the scenario's `logic`.
+
 ### Goals: visible and hidden
 
 `goals.player_visible` tells the player what success looks like from their

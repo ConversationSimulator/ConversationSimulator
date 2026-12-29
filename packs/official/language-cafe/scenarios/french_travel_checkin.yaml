@@ -332,7 +332,7 @@ logic:
       label: Checked in
       text: You checked in, asked what you needed, and did it politely in French.
       line:
-        - "Très bien. Je vous souhaite un excellent séjour à l'Hôtel Lumière. Bonne journée !"
+        - "Très bien. Je vous souhaite un excellent séjour à l'Hôtel Lumière."
         - "Parfait. Bon séjour parmi nous, et à bientôt !"
     failure:
       label: Checked in, but goals missed

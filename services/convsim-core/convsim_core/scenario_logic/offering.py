@@ -27,7 +27,7 @@ FLOATED = "floated"
 # Between the words that put a figure forward and the figure.
 _UP_TO_IT = (
     r"(?:\s+(?:around|about|like|roughly|maybe|just|only|exactly|say|something|somewhere|more|closer|near|nearer|you|us|me"
-    r"|it|that|this|the|an?|your|is|of|at|for|to|on|in|cash|today|right|now|total|extra|additional|another|even|flat|a\s+total\s+of))*"
+    r"|it|that|this|the|an?|your|is|of|at|for|to|on|in|cash|today|right|now|total|extra|additional|another|even|flat))*"
     r"\s*\$?\s*$"
 )
 # What is being bargained over, by the words people have for it. Not "the
@@ -36,6 +36,11 @@ _THING = (
     r"(?:it|this|that|them|her|him|(?:the|your)\s+(?:car|vehicle|thing|place|unit|apartment|flat|lease|renewal|rent|price|fee|rate|number|figure"
     r"|total|cost|bill|payment|budget|deal|job|work|project|scope|pages|site|package|whole\s+(?:thing|job|lot))"
     r"|my\s+(?:rent|price|offer|number|figure|budget|payment|fee|rate|total|side|end))"
+)
+#: For how long: "I'd stay another year at 1,520", "I'd renew for twelve more months at 1,520".
+_SO_LONG = (
+    r"(?:for\s+)?(?:(?:an?|another|the\s+next)\s+)?(?:(?:\d{1,2}|one|two|three|six|twelve|eighteen|twenty[\s-]four)[\s-]+(?:(?:more|full|extra)\s+)?)?"
+    r"(?:years?|months?)(?:\s+(?:more|longer))?"
 )
 _BRIEFLY = r"(?:(?:just|still|maybe|probably|possibly|perhaps|even|really|definitely|only|gladly|happily|please|at\s+least|ever)\s+)*"
 
@@ -47,7 +52,7 @@ _PUT = (
     r"|(?:settle|land|agree|close|shake(?:\s+hands)?)\s+(?:at|on|for|to|with)"
     r"|stick\s+(?:at|to|with)|hold(?:\s+(?:firm|steady))?\s+at"
     r"|meet(?:\s+(?:you|me|in\s+the\s+middle|half\s*way))*\s+at|split\s+(?:it|the\s+difference)\s+at"
-    r"|(?:stay|renew|re-?sign|sign|buy|live)(?:\s+(?:here|on|today|now|right\s+now|" + _THING + r"|a\s+new\s+lease))*\s+(?:at|for)"
+    r"|(?:stay|renew|re-?sign|sign|buy|live)(?:\s+(?:here|on|today|now|right\s+now|" + _THING + r"|a\s+new\s+lease|" + _SO_LONG + r"))*\s+(?:at|for)"
     r"|(?:keep|hold|leave|set|put|price|value)\s+" + _THING + r"\s+(?:at|to|around|under|near)"
     r"|(?:bring|drop|lower|raise|bump|cut|move|get)\s+" + _THING + r"(?:\s+(?:up|down))?\s+to"
     r"|make\s+" + _THING + r"(?:\s+work\s+(?:for|at))?|make\s+(?:you\s+)?an?\s+(?:\w+\s+)?offer\s+(?:of|at)"
@@ -62,7 +67,7 @@ _PUT_PAST = (
     r"|went\s+(?:with|for|in\s+at)|started\s+(?:at|with|from)|countered(?:\s+(?:with|at))?|called\s+(?:it|that)"
     r"|(?:settled|landed|agreed|closed|shook(?:\s+hands)?)\s+(?:at|on|for|to|with)|stuck\s+(?:at|to|with)"
     r"|met(?:\s+(?:you|me|in\s+the\s+middle|half\s*way))*\s+at|split\s+(?:it|the\s+difference)\s+at"
-    r"|(?:stayed|renewed|re-?signed|signed|bought)(?:\s+(?:here|on|today|now|right\s+now|" + _THING + r"))*\s+(?:at|for)"
+    r"|(?:stayed|renewed|re-?signed|signed|bought)(?:\s+(?:here|on|today|now|right\s+now|" + _THING + r"|" + _SO_LONG + r"))*\s+(?:at|for)"
     r"|(?:kept|held|left|set|put|priced)\s+" + _THING + r"\s+(?:at|to|around|under|near)"
     r"|(?:brought|dropped|lowered|raised|bumped|cut|moved|got)\s+" + _THING + r"(?:\s+(?:up|down))?\s+to|made\s+" + _THING
     + r"|(?:did|added|built|finished|handled|took)\s+(?:" + _THING + r"|all\s+(?:of\s+)?(?:\w+\s+){0,2}?\w+|the\s+(?:\w+\s+){1,2}\w+)(?:\s+on)?\s+for"
@@ -94,7 +99,7 @@ _OFFERED_BEFORE = re.compile(
     r"\s+(?:i|we|you)\s+(?:were\s+to\s+)?" + _BRIEFLY + r"(?:" + _PUT + r"|" + _PUT_PAST + r")"
     r"|\bwhy\s+(?:don't|not)\s+(?:(?:i|we|you)\s+)?" + _BRIEFLY + _PUT
     # "Let me offer you 14,200", "let's start with 14,200".
-    + r"|\blet\s+(?:me|us)\s+" + _BRIEFLY + _PUT
+    + r"|(?<!he'd )(?<!they'd )(?<!he'll )(?<!they'll )(?<!he would )(?<!they would )(?<!place would )(?<!landlord would )\blet\s+(?:me|us)\s+" + _BRIEFLY + _PUT
     + r"|\blet'?s\s+" + _BRIEFLY + _PUT
     # "I'll shake on 14,200", "I'd be willing to go in at 14,200", "I could see paying 14,200".
     + r"|\b(?:i|we)(?:'ll|'d|\s+(?:will|would|can|could|might))\s+" + _BRIEFLY + r"(?:(?:be\s+" + _WILLING + r"|like|love|prefer|want)\s+to\s+)?" + _PUT
@@ -184,7 +189,7 @@ _ON_CONDITION_BEFORE = re.compile(
     re.IGNORECASE,
 )
 _TAGS = (
-    r"(?:\s*,?\s*(?:dollars?|bucks|cash|in\s+cash|even|flat|total|all\s+in|out\s+the\s+door|otd|today|tonight|now|right\s+now|tomorrow"
+    r"(?:\s*(?:,\s*)?(?:dollars?|bucks|cash|in\s+cash|even|flat|total|all\s+in|out\s+the\s+door|otd|today|tonight|now|right\s+now|tomorrow"
     r"|an?\s+month|per\s+month|monthly|for\s+(?:it|this|that|all\s+(?:three|of\s+it)|the\s+\w+(?:\s+\w+)?))\b)*"
 )
 # Not "for 14,200 I'd take the Accord", nor "I'd take it to a mechanic first".
@@ -205,7 +210,7 @@ _I_SAY_YES = (
     r"(?!\s+(?:elsewhere|somewhere|there|new|online|from|at\s+(?!that\b|this\b)[a-z]+)\b)"
 )
 _THEN_YES = re.compile(
-    r"^" + _TAGS + r"\s*,?\s*(?:then\s+)?(?:" + _I_SAY_YES +
+    r"^" + _TAGS + r"\s*(?:,\s*)?(?:then\s+)?(?:" + _I_SAY_YES +
     r"|(?:i|we)(?:'m|\s+am|'re|\s+are)\s+(?:(?:in|good|sold|set|on\s+board|happy|ready)\b(?!\s+to\b)"
     r"|(?:happy|ready|willing|prepared)\s+to\s+(?:" + _SIGNS + r"|(?:buy|take|do)\s+" + _IT + r"|pay|shake|commit))"
     r"|(?:we|you)(?:'ve|'d|\s+have|\s+would\s+have)?\s+(?:got\s+)?(?:yourself\s+)?a\s+deal\b|it's\s+(?:a\s+deal|done|mine)\b|deal\b|done\b"
@@ -225,7 +230,7 @@ _YES_IF_BEFORE = re.compile(
 # "if the price is 14,200, does that include tax?"
 _IF_I_BEFORE = re.compile(r"\bif\s+(?:i|we)(?:'ll|'d|\s+(?:can|could|will|would|were\s+to))?\s+" + _BRIEFLY + r"(?:" + _PUT + r"|" + _PUT_PAST + r")" + _UP_TO_IT, re.IGNORECASE)
 _THEN_WOULD_YOU = re.compile(
-    r"^" + _TAGS + r"\s*,?\s*(?:then\s+)?(?:would|will|could|can)\s+(?:you|we|that|it|they|" + _THEIR_SIDE + r")\b[^.!]*\?",
+    r"^" + _TAGS + r"\s*(?:,\s*)?(?:then\s+)?(?:would|will|could|can)\s+(?:you|we|that|it|they|" + _THEIR_SIDE + r")\b[^.!]*\?",
     re.IGNORECASE,
 )
 # "For 1,500 I can start, and the rest later."
@@ -304,7 +309,8 @@ COSTS_AFTER = re.compile(
 #: more pages is 1,500", "that'd run you 1,500", "the price is 1,500".
 ASKED_AS_COST = re.compile(
     r"(?:(?:^|[.!?,;:]\s*)(?:(?:so|and|then|well|okay|ok|honestly|look|yes|yeah|no|hey|now)[,\s]+|(?-i:[A-Z][a-z]+),\s+)*"
-    r"(?:it|that|this|(?:(?:the|those|these|all|your)\s+)?(?:(?:two|three|2|3|extra|additional|new|added|more|other)\s+){1,3}(?:pages?|work|scope|sections?|job)"
+    r"(?:it|that|this|(?:(?:the|those|these|all|your|another|an)\s+)?(?:(?:two|three|2|3|few|extra|additional|new|added|more|other)\s+){1,3}(?:pages?|work|scope|sections?|job)"
+    r"|another\s+(?:page|section)"
     r"|the\s+(?:price|cost|total|fee|rate|quote|estimate|number|charge|extras?|work|pages|additions)(?:\s+for\s+[^.?!;,]{1,40}?)?))"
     # "Costs", and not "it cost 1,500 last time".
     r"(?:'d|'ll|'s|\s+(?:would|will|is|are|comes?|works?|adds?|runs?|costs|totals?)|(?<![Tt]his)(?<=s)\s+cost)"

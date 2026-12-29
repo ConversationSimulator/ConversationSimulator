@@ -43,8 +43,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from .amounts import SCALE_HUNDREDS, SCALE_NONE, SCALE_THOUSANDS
-from .text import CJK
+from .amounts import SCALE_HUNDREDS, SCALE_NONE, SCALE_THOUSANDS, find_amounts
+from .text import CJK, phrase_pattern
 
 #: The value a ``concede_on`` list uses for "the player named a figure".
 OFFER = "offer"
@@ -141,21 +141,34 @@ class Move:
     #: mind." withdraws the ask, "never mind the title, it's the pay I care
     #: about" does not. For a phrase that ends the conversation.
     unless_followed: bool = False
+    #: A phrase does not count where the line says it of somebody else: "my
+    #: brother signed for three years" signs nothing.
+    unless_others: bool = False
     #: A phrase does not count where its clause also says one of these:
     #: "receipt" proves a purchase, "I lost the receipt" does not.
     without: Tuple[str, ...] = ()
     #: What the character asks where a plain yes is the move as well: "sí, por
     #: favor" to "¿Te traigo la cuenta?" asks for the bill.
     yes_to: Tuple[str, ...] = ()
+    #: ...and where a plain no is: "いいえ、大丈夫です。" to "ほかにございますか？"
+    #: says that it was everything.
+    no_to: Tuple[str, ...] = ()
     #: Made when an item that names it (``order.items[].counts_as``) is put
     #: on the bill.
     by_order: bool = False
     #: Made by a line that asks a question.
     question: bool = False
+    #: Made by a price the line gives as somebody else's ("a dealer across
+    #: town has one for 13,900"), where it argues for the player: better for
+    #: them than the character's own figure. In a negotiation only.
+    cited_price: bool = False
 
     @property
     def by_code(self) -> bool:
-        return bool(self.phrases or self.yes_to) or self.number is not None or self.by_order or self.question
+        return (
+            bool(self.phrases or self.yes_to or self.no_to) or self.number is not None or self.by_order or self.question
+            or self.cited_price
+        )
 
 
 @dataclass(frozen=True)
@@ -180,8 +193,11 @@ class Stage:
     #: that says one of them, other than to refuse it or ask about it, is not
     #: shown.
     withhold: Tuple[str, ...] = ()
+    #: What is not so in this stage, as phrases ("without a receipt", where a
+    #: receipt would change nothing). A reply that says one is not shown.
+    never_says: Tuple[str, ...] = ()
     #: Lines in the character's voice for this stage, used in turn when a
-    #: reply had to be thrown away. Required with ``withhold``.
+    #: reply had to be thrown away. Required with ``withhold`` and ``never_says``.
     lines: Tuple[str, ...] = ()
     #: Moves the player must have made, on any turn so far, for an
     #: ``advance_on`` move to complete the stage: asking counts only once it
@@ -200,6 +216,10 @@ class Stage:
     #: place of ``instruction``: the engine knows the question has been asked,
     #: so the model is not left to work it out.
     follow_up: str = ""
+    #: The character asks something here that wants an answer. A line that
+    #: only asks something back ("Do you mean at work?") is answered, and the
+    #: question put again: it is not counted as a reply.
+    wants_answer: bool = False
 
 
 @dataclass(frozen=True)
@@ -239,6 +259,9 @@ class FinalOffer:
     #: months", "12-month"): how the player takes that one by name, and
     #: what a reply may not say of the last offer's figure.
     without_terms: Tuple[str, ...] = ()
+    #: What the last offer adds ("new tires"), which the character gives with
+    #: no other figure.
+    withhold: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -278,6 +301,13 @@ class Negotiation:
     #: one. Inching up a dollar at a time earns nothing.
     min_raise: float = 1.0
     player_party: str = "the player"
+    #: The character's own side of it, said to the character: "You are the
+    #: client. You want three extra pages." Repeated with its position every
+    #: turn: a small model drifts into the part of the one who does the work.
+    stance: str = ""
+    #: What the deal is for, as the player may call it: with "car", "I'll take
+    #: the car at that price" takes the deal as "I'll take it" does.
+    subject: Tuple[str, ...] = ()
     #: Lines in the character's voice that obey each ruling: one or more
     #: wordings per ruling kind, used in turn so a line is not said twice
     #: running.
@@ -340,7 +370,7 @@ class OrderItem:
 
 #: What a line can leave open about an order (``bill_names.py`` has the
 #: reasons), by the name of the scenario's line that asks about it.
-ORDER_QUESTIONS = ("which", "how_many", "not_sold", "in_place", "which_off")
+ORDER_QUESTIONS = ("which", "how_many", "not_sold", "not_on_menu", "in_place", "which_off")
 
 
 @dataclass(frozen=True)
@@ -361,6 +391,9 @@ class Order:
     bill_on: Optional[str] = None
     #: Lines in the character's voice that give the bill, with ``{total}``.
     bill_lines: Tuple[str, ...] = ()
+    #: Lines in the character's voice that say what the things come to that
+    #: the player asks the price of, with ``{total}``: "Eso son {total}."
+    price_lines: Tuple[str, ...] = ()
     #: Lines in the character's voice that ask what the player's line left
     #: open, with ``{items}``: one of ``ORDER_QUESTIONS``, and its wordings.
     questions: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
@@ -583,6 +616,17 @@ def _parse_facts(raw: Any) -> Tuple[Fact, ...]:
     return tuple(facts)
 
 
+def _phrases(raw: Any, path: str) -> Tuple[str, ...]:
+    """Phrases as written, each checked to say something."""
+    phrases = tuple(p.lower() for p in _strings(raw, path))
+    for phrase in phrases:
+        try:
+            phrase_pattern(phrase)
+        except ValueError as problem:
+            raise LogicError(path, f"{phrase!r} {problem}") from None
+    return phrases
+
+
 def _parse_moves(raw: Any) -> Tuple[Move, ...]:
     if raw is None:
         return ()
@@ -595,17 +639,20 @@ def _parse_moves(raw: Any) -> Tuple[Move, ...]:
         _known(data, path, ("id", "label", "description", "detect", "visibility"))
         detect = _mapping(data.get("detect") or {}, f"{path}.detect")
         _known(detect, f"{path}.detect", (
-            "phrases", "with", "without", "yes_to", "number", "both", "model", "unless_negated", "unless_asked",
-            "unless_followed", "order", "question",
+            "phrases", "with", "without", "yes_to", "no_to", "number", "both", "model", "unless_negated", "unless_asked",
+            "unless_followed", "unless_others", "order", "question", "cited_price",
         ))
+        cited_price = detect.get("cited_price", False)
+        if not isinstance(cited_price, bool):
+            raise LogicError(f"{path}.detect.cited_price", "must be true or false")
         by_order = detect.get("order", False)
         if not isinstance(by_order, bool):
             raise LogicError(f"{path}.detect.order", "must be true or false")
         question = detect.get("question", False)
         if not isinstance(question, bool):
             raise LogicError(f"{path}.detect.question", "must be true or false")
-        phrases = tuple(p.lower() for p in _strings(detect.get("phrases"), f"{path}.detect.phrases"))
-        also = tuple(p.lower() for p in _strings(detect.get("with"), f"{path}.detect.with"))
+        phrases = _phrases(detect.get("phrases"), f"{path}.detect.phrases")
+        also = _phrases(detect.get("with"), f"{path}.detect.with")
         if also and not phrases:
             raise LogicError(
                 f"{path}.detect.with",
@@ -626,13 +673,22 @@ def _parse_moves(raw: Any) -> Tuple[Move, ...]:
         unless_followed = detect.get("unless_followed", False)
         if not isinstance(unless_followed, bool):
             raise LogicError(f"{path}.detect.unless_followed", "must be true or false")
-        without = tuple(p.lower() for p in _strings(detect.get("without"), f"{path}.detect.without"))
-        yes_to = tuple(p.lower() for p in _strings(detect.get("yes_to"), f"{path}.detect.yes_to"))
+        unless_others = detect.get("unless_others", False)
+        if not isinstance(unless_others, bool):
+            raise LogicError(f"{path}.detect.unless_others", "must be true or false")
+        without = _phrases(detect.get("without"), f"{path}.detect.without")
+        yes_to = _phrases(detect.get("yes_to"), f"{path}.detect.yes_to")
+        no_to = _phrases(detect.get("no_to"), f"{path}.detect.no_to")
+        if cited_price and (number is not None or also):
+            raise LogicError(
+                f"{path}.detect.cited_price",
+                "cannot be used with `number` or `with`: it finds the figure, and whose it is, by itself",
+            )
         for name, used in (
             ("unless_asked", bool(unless_asked)), ("unless_negated", unless_negated),
-            ("unless_followed", unless_followed), ("without", bool(without)),
+            ("unless_followed", unless_followed), ("unless_others", unless_others), ("without", bool(without)),
         ):
-            if used and not phrases:
+            if used and not phrases and not (cited_price and name in ("unless_asked", "without")):
                 raise LogicError(
                     f"{path}.detect.{name}",
                     "has no effect without phrases: it says which phrases do not count",
@@ -649,10 +705,13 @@ def _parse_moves(raw: Any) -> Tuple[Move, ...]:
             raise LogicError(
                 f"{path}.detect.both", "needs phrases and number: it asks for one of each in the same line"
             )
-        if not (phrases or yes_to) and number is None and not by_model and not by_order and not question:
+        if (
+            not (phrases or yes_to or no_to) and number is None and not by_model and not by_order and not question
+            and not cited_price
+        ):
             raise LogicError(
                 f"{path}.detect",
-                "needs phrases, yes_to, number, question, order or model: nothing would ever find this move",
+                "needs phrases, yes_to, no_to, number, cited_price, question, order or model: nothing would ever find this move",
             )
         description = _text(data.get("description"), f"{path}.description", required=False)
         if by_model and not description:
@@ -677,10 +736,13 @@ def _parse_moves(raw: Any) -> Tuple[Move, ...]:
             unless_asked=unless_asked is True,
             unless_fact_asked=unless_asked == "facts",
             unless_followed=unless_followed,
+            unless_others=unless_others,
             without=without,
             yes_to=yes_to,
+            no_to=no_to,
             by_order=by_order,
             question=question,
+            cited_price=cited_price,
         ))
     _unique((m.id for m in moves), ".moves")
     if any(m.id == OFFER for m in moves):
@@ -720,7 +782,7 @@ def _parse_stages(raw: Any, moves: Tuple[Move, ...]) -> Tuple[Stage, ...]:
         data = _mapping(item, path)
         _known(data, path, (
             "id", "label", "instruction", "follow_up", "advance_on", "after_replies", "ends",
-            "counts_earlier", "withhold", "line", "needs", "unmet", "unmet_line",
+            "counts_earlier", "withhold", "never_says", "line", "needs", "unmet", "unmet_line", "wants_answer",
         ))
         ends = data.get("ends")
         if ends is not None and ends not in ENDINGS:
@@ -741,6 +803,15 @@ def _parse_stages(raw: Any, moves: Tuple[Move, ...]) -> Tuple[Stage, ...]:
                 f"has no meaning with {ANY_REPLY} alone: that stage is completed by the line after "
                 "it is played, and there is no move to have made earlier",
             )
+        wants_answer = data.get("wants_answer", False)
+        if not isinstance(wants_answer, bool):
+            raise LogicError(f"{path}.wants_answer", "must be true or false")
+        if wants_answer and ANY_REPLY not in advance_on:
+            raise LogicError(
+                f"{path}.wants_answer",
+                f"has no effect without {ANY_REPLY} in advance_on: a stage that only a move "
+                "completes waits for that move whatever else is said",
+            )
         withhold = tuple(p.lower() for p in _strings(data.get("withhold"), f"{path}.withhold"))
         lines = _line_variants(data["line"], f"{path}.line") if data.get("line") is not None else ()
         if withhold and not lines:
@@ -748,6 +819,13 @@ def _parse_stages(raw: Any, moves: Tuple[Move, ...]) -> Tuple[Stage, ...]:
                 f"{path}.line",
                 "is required with withhold: it is what the character says when a reply that "
                 "granted too much had to be thrown away",
+            )
+        never_says = tuple(p.lower() for p in _strings(data.get("never_says"), f"{path}.never_says"))
+        if never_says and not lines:
+            raise LogicError(
+                f"{path}.line",
+                "is required with never_says: it is what the character says when a reply that "
+                "said what is not so had to be thrown away",
             )
         needs = _parse_requirements(data.get("needs"), moves, f"stages[{i}].needs")
         unmet = _text(data.get("unmet"), f"{path}.unmet", required=False)
@@ -776,28 +854,36 @@ def _parse_stages(raw: Any, moves: Tuple[Move, ...]) -> Tuple[Stage, ...]:
             ends=ends,
             counts_earlier=counts_earlier,
             withhold=withhold,
+            never_says=never_says,
             lines=lines,
             needs=needs,
             unmet=unmet,
             unmet_lines=unmet_lines,
             after_replies=after_replies,
             follow_up=_text(data.get("follow_up"), f"{path}.follow_up", required=False),
+            wants_answer=wants_answer,
         ))
     _unique((s.id for s in stages), ".stages")
     for i, stage in enumerate(stages[:-1]):
         if stage.ends is not None:
             raise LogicError(f".stages[{i}].ends", "only the last stage may end the conversation")
     for i, stage in enumerate(stages):
-        # A stage's own line is held to what the stage withholds, like any reply.
-        from .reading import says_withheld  # local: reading imports this module
+        # A stage's own line is held to what the stage withholds and never says, like any reply.
+        from .withheld import says_outright, says_withheld  # local, like the engine's other reading
 
         for key, own in (("line", stage.lines), ("unmet_line", stage.unmet_lines)):
             for j, line in enumerate(own):
-                granted = says_withheld(line, stage.withhold) if stage.withhold else None
+                granted = says_withheld(line, stage.withhold, puts=True) if stage.withhold else None
                 if granted is not None:
                     raise LogicError(
                         f".stages[{i}].{key}" + (f"[{j}]" if len(own) > 1 else ""),
                         f"grants {granted!r}, which this stage withholds",
+                    )
+                untrue = says_outright(line, stage.never_says) if stage.never_says else None
+                if untrue is not None:
+                    raise LogicError(
+                        f".stages[{i}].{key}" + (f"[{j}]" if len(own) > 1 else ""),
+                        f"says {untrue!r}, which this stage never says",
                     )
     return tuple(stages)
 
@@ -839,7 +925,7 @@ def _parse_negotiation(
     path = ".negotiation"
     data = _mapping(raw, path)
     _known(data, path, (
-        "quantity", "player_wants", "player_party", "plausible", "opening", "ladder",
+        "quantity", "player_wants", "player_party", "stance", "subject", "plausible", "opening", "ladder",
         "concede_on", "min_raise", "lowball", "final", "limit", "target", "round_to",
         "lines", "outcomes", "meters", "range",
     ))
@@ -899,7 +985,7 @@ def _parse_negotiation(
             )
         _known(
             fdata, f"{path}.final",
-            ("value", "note", "concede_on", "conditional", "terms", "without_terms"),
+            ("value", "note", "concede_on", "conditional", "terms", "without_terms", "withhold"),
         )
         value = _number(fdata.get("value"), f"{path}.final.value")
         if not better(value, previous):
@@ -934,9 +1020,14 @@ def _parse_negotiation(
                     f"{path}.final.{key}",
                     "has no effect here: only a last offer with terms (conditional) has words for them",
                 )
+        withhold = tuple(p.lower() for p in _strings(fdata.get("withhold"), f"{path}.final.withhold"))
+        if withhold and not note:
+            raise LogicError(
+                f"{path}.final.withhold", "needs a note that says it: the last offer's own line is where the player hears of it"
+            )
         final = FinalOffer(
             value=value, note=note, on=on, conditional=conditional,
-            terms=said_as["terms"], without_terms=said_as["without_terms"],
+            terms=said_as["terms"], without_terms=said_as["without_terms"], withhold=withhold,
         )
         if not conditional:
             # A last offer that comes with terms may go past the limit: the
@@ -1026,7 +1117,7 @@ def _parse_negotiation(
     lines_raw = _mapping(data.get("lines") or {}, f"{path}.lines")
     lines: Dict[str, Tuple[str, ...]] = {}
     for key, value in lines_raw.items():
-        if key not in ("hold", "counter", "final", "hold_final", "accept", "lowball", "choice", "nothing"):
+        if key not in ("hold", "counter", "final", "hold_final", "accept", "lowball", "choice", "market", "nothing"):
             raise LogicError(f"{path}.lines.{key}", "is not a line the engine uses")
         variants = _line_variants(value, f"{path}.lines.{key}")
         if key == "nothing":
@@ -1049,9 +1140,19 @@ def _parse_negotiation(
                 f"{path}.lines.choice",
                 "has no effect here: only a last offer with terms (final.conditional) leaves two offers standing",
             )
+        if key == "market" and span is None:
+            raise LogicError(f"{path}.lines.market", "has no effect here: it says what the range is, and there is none (range)")
         for i, line in enumerate(variants):
             where = f"{path}.lines.{key}" + (f"[{i}]" if len(variants) > 1 else "")
-            if key == "choice":
+            if key == "market":
+                # What others go for, and where the character stands.
+                try:
+                    line.format(low="", high="", price="", label="")
+                except (KeyError, IndexError, ValueError):
+                    raise LogicError(where, "may use only {low}, {high}, {price} and {label} in braces") from None
+                if "{low}" not in line or "{high}" not in line:
+                    raise LogicError(where, "must say {low} and {high}: it is the line that answers what others go for")
+            elif key == "choice":
                 # The line that states both standing offers.
                 try:
                     line.format(price="", plain="", label="", note="")
@@ -1106,6 +1207,12 @@ def _parse_negotiation(
         ))
     _unique((t.id for t in tiers), f"{path}.outcomes")
 
+    stance = _text(data.get("stance"), f"{path}.stance", required=False)
+    kept_back = {*ladder, limit, final.value if final is not None else None} - {opening}
+    for amount in find_amounts(stance, _scale(quantity.get("scale"), f"{path}.quantity.scale")):
+        if amount.value in kept_back:
+            raise LogicError(f"{path}.stance", f"names {amount.value:g}, which the character is not to know yet")
+
     meters_raw = _mapping(data.get("meters") or {}, f"{path}.meters")
     meters: Dict[str, str] = {}
     known_variables = set(variables) if variables is not None else None
@@ -1138,6 +1245,8 @@ def _parse_negotiation(
         round_to=round_to,
         min_raise=min_raise,
         player_party=_text(data.get("player_party", "the player"), f"{path}.player_party"),
+        stance=stance,
+        subject=_strings(data.get("subject"), f"{path}.subject"),
         lines=lines,
         tiers=tuple(tiers),
         meters=meters,
@@ -1237,16 +1346,17 @@ def _parse_order(raw: Any, moves: Tuple[Move, ...]) -> Optional[Order]:
         if move is None or not move.by_code:
             raise LogicError(".order.bill_on", "must name a move that code can find")
     lines = _mapping(data.get("lines") or {}, ".order.lines")
-    _known(lines, ".order.lines", ("bill", *ORDER_QUESTIONS))
-    bill_lines = (
-        _line_variants(lines["bill"], ".order.lines.bill") if lines.get("bill") is not None else ()
-    )
-    for j, line in enumerate(bill_lines):
-        if re.findall(r"\{(\w*)\}", line) != ["total"]:
-            raise LogicError(
-                f".order.lines.bill[{j}]",
-                "must say {total} once and no other placeholder: it is the line that gives the bill",
-            )
+    _known(lines, ".order.lines", ("bill", "price", *ORDER_QUESTIONS))
+    given: Dict[str, Tuple[str, ...]] = {}
+    for key, gives in (("bill", "the bill"), ("price", "what the player asks the price of")):
+        given[key] = _line_variants(lines[key], f".order.lines.{key}") if lines.get(key) is not None else ()
+        for j, line in enumerate(given[key]):
+            if re.findall(r"\{(\w*)\}", line) != ["total"]:
+                raise LogicError(
+                    f".order.lines.{key}[{j}]",
+                    f"must say {{total}} once and no other placeholder: it is the line that gives {gives}",
+                )
+    bill_lines = given["bill"]
     if bill_on is not None and not bill_lines:
         raise LogicError(
             ".order.lines.bill",
@@ -1273,6 +1383,7 @@ def _parse_order(raw: Any, moves: Tuple[Move, ...]) -> Optional[Order]:
         asking=tuple(p.lower() for p in _strings(data.get("asking"), ".order.asking")),
         bill_on=bill_on,
         bill_lines=bill_lines,
+        price_lines=given["price"],
         questions=tuple(questions),
     )
 
@@ -1354,6 +1465,13 @@ def parse_logic(raw: Any, variables: Optional[Iterable[str]] = None) -> Optional
     stages = _parse_stages(data.get("stages"), moves)
     facts = _parse_facts(data.get("facts"))
     negotiation = _parse_negotiation(data.get("negotiation"), moves, variables, facts)
+    if negotiation is None:
+        for i, move in enumerate(moves):
+            if move.cited_price:
+                raise LogicError(
+                    f".moves[{i}].detect.cited_price",
+                    "needs negotiation: a price argues for the player against the character's own figure",
+                )
     if negotiation is not None and data.get("meters") is not None:
         raise LogicError(".meters", "belongs in negotiation.meters here: a negotiation sets its meters from its ledger")
     numbers = _parse_numbers(data.get("numbers"))

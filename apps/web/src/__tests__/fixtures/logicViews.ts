@@ -83,7 +83,7 @@ export const carStartReport: LogicReport = {
   "summary": "The price is decided by rules, not by mood. Ray comes down one step at a time, and only for something new: a better offer, or a reason he has not heard yet.",
   "explain": [
     "Ray opened at $15,500 and had three steps to give: $15,000, $14,600 and $14,200. He gave at most one per turn.",
-    "A step had to be earned by something new: your first serious offer, an offer at least $100 better than your last, or a reason he had not heard yet. Three reasons counted, once each: comparable sales with a figure, cash today, and being ready to walk.",
+    "A step had to be earned by something new: your first serious offer, an offer at least $100 better than your last, or a reason he had not heard yet. Three reasons counted, once each: what a comparable car sells for, where that is under his price, cash today, and being ready to walk.",
     "An offer under $12,000 was a lowball. It earned nothing, and a reason given with it was not used up.",
     "His last offer, $13,900 out the door with four new tires, came only after all three steps, and only for a reason, never for another offer alone.",
     "He took any offer at or above the next figure he would have given anyway, at your number. Offering more than he needed was yours to avoid.",
@@ -242,7 +242,7 @@ export const carMidReport: LogicReport = {
   "summary": "The price is decided by rules, not by mood. Ray comes down one step at a time, and only for something new: a better offer, or a reason he has not heard yet.",
   "explain": [
     "Ray opened at $15,500 and had three steps to give: $15,000, $14,600 and $14,200. He gave at most one per turn.",
-    "A step had to be earned by something new: your first serious offer, an offer at least $100 better than your last, or a reason he had not heard yet. Three reasons counted, once each: comparable sales with a figure, cash today, and being ready to walk.",
+    "A step had to be earned by something new: your first serious offer, an offer at least $100 better than your last, or a reason he had not heard yet. Three reasons counted, once each: what a comparable car sells for, where that is under his price, cash today, and being ready to walk.",
     "An offer under $12,000 was a lowball. It earned nothing, and a reason given with it was not used up.",
     "His last offer, $13,900 out the door with four new tires, came only after all three steps, and only for a reason, never for another offer alone.",
     "He took any offer at or above the next figure he would have given anyway, at your number. Offering more than he needed was yours to avoid.",
@@ -437,7 +437,7 @@ export const carDealReport: LogicReport = {
   "summary": "The price is decided by rules, not by mood. Ray comes down one step at a time, and only for something new: a better offer, or a reason he has not heard yet.",
   "explain": [
     "Ray opened at $15,500 and had three steps to give: $15,000, $14,600 and $14,200. He gave at most one per turn.",
-    "A step had to be earned by something new: your first serious offer, an offer at least $100 better than your last, or a reason he had not heard yet. Three reasons counted, once each: comparable sales with a figure, cash today, and being ready to walk.",
+    "A step had to be earned by something new: your first serious offer, an offer at least $100 better than your last, or a reason he had not heard yet. Three reasons counted, once each: what a comparable car sells for, where that is under his price, cash today, and being ready to walk.",
     "An offer under $12,000 was a lowball. It earned nothing, and a reason given with it was not used up.",
     "His last offer, $13,900 out the door with four new tires, came only after all three steps, and only for a reason, never for another offer alone.",
     "He took any offer at or above the next figure he would have given anyway, at your number. Offering more than he needed was yours to avoid.",
@@ -868,12 +868,13 @@ export const cafeMidView: LogicView = {
 export const cafeMidReport: LogicReport = {
   "summary": "The simulator keeps your bill, not Rosa: what you order by name goes on it, and the total she gives is added up in code. The visit ends when you ask for the bill and pay, and it counts if you ordered, asked a question and said por favor or gracias on the way.",
   "explain": [
-    "Your bill was kept in code. An item went on it when you ordered it by its name on the menu: with a quantity (un cortado, dos magdalenas), with an order word (quisiera, me pone, para mí), or just the name (el cruasán, por favor). A plain sí to something Rosa offered ordered it too.",
+    "Your bill was kept in code. An item went on it when you ordered it by its name on the menu: with a quantity (un cortado, dos magdalenas), with an order word (quisiera, me pone, para mí), or just the name (el cruasán, por favor). A plain sí to something Rosa offered ordered it too, and so did pointing at it (ponme ese).",
     "Asking about an item (¿cuánto cuesta...?, ¿tienen...?) ordered nothing, and neither did turning one down or saying what you had another day.",
+    "What is not on the menu could not be ordered: ask for a beer (una cerveza) or a sandwich (un bocadillo), and Rosa has to say that there is none. She could not offer you one or make up a price for it.",
     "Taking an item back took it off the bill: cancela el cortado, mejor sin el zumo, el cruasán no, un té en vez del cortado. A no to one more (no quiero otro café) took nothing off.",
     "Naming something that was already on your bill did not order it again, so saying your order over, or going over it before paying, cost nothing. One more had to be asked for as one more (otro café con leche, un cortado más, un cortado para mi amiga) or by its new number (dos cafés con leche).",
     "Every price Rosa said was the menu's, and the total was added up by the simulator, never by Rosa.",
-    "The visit ended when you asked for the bill (¿cuánto es?, la cuenta), or said sí when Rosa asked whether to bring it, and then paid or said goodbye. If you ordered more after that, or asked her something, she gave you the new total, or an answer, first. Asking for it with nothing ordered ended nothing.",
+    "The visit ended when you asked for the bill (¿cuánto es?, la cuenta), or said sí when Rosa asked whether to bring it, and then paid or said goodbye. If you paid or said goodbye without asking (aquí tienes, hasta luego), she gave you the total first. If you ordered more after it, or asked her something, that came first too. Asking with nothing ordered ended nothing.",
     "It counted as a success if, by then, you had done three things: ordered from the menu, asked Rosa at least one question, and said por favor or gracias.",
     "Asking Rosa to repeat or slow down was never held against you.",
     "Comprehension and Confidence are how the conversation felt. They set Rosa's pace. Comprehension under 20 ended the visit early; nothing else about them decided the outcome."

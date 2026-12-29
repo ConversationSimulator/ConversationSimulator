@@ -19,7 +19,8 @@ public_persona:
     services every product team builds on: the API gateway, the job queue and
     the deploy pipeline. This year's platform-scaling work is splitting the
     main database by customer region and cutting a release from a day to under
-    an hour. The role's first 90 days: ship a small change through the deploy
+    an hour. This is the final round for a mid-level Software Engineer on her
+    team. The role's first 90 days: ship a small change through the deploy
     pipeline in the first month and shadow on-call; own one piece of the
     database split by day sixty; by day ninety, run the load test for the next
     large customer onboarding.

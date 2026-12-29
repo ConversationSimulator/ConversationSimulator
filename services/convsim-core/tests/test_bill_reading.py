@@ -364,6 +364,7 @@ CAFE = [
     ({}, None, (), "Ponme un cafelito con leche, anda.", {"cafe_con_leche": 1}),
     ({}, None, (), "Un zumito para la niña y un té para mí.", {"zumo": 1, "te": 1}),
     ({}, None, (), "Dos con leche y uno solo, porfa.", {"cafe_con_leche": 2, "cafe_solo": 1}),
+    ({}, None, (), "Un solo largo y un pincho de tortilla, jefa.", {"cafe_solo": 1, "pincho_de_tortilla": 1}),
     ({}, None, (), "Un cortado descafeinado de máquina, con la leche fría.", {"cortado": 1}),
     ({}, None, (), "Un café con leche con leche de avena y una tostada, por favor.", {"cafe_con_leche": 1, "tostada": 1}),
     ({}, None, (), "Un café con leche templado, una tostada poco hecha y un zumo sin pulpa.", {"cafe_con_leche": 1, "tostada": 1, "zumo": 1}),
@@ -832,7 +833,7 @@ CAFE = [
     ({"cafe_con_leche": 1}, None, (), "Otra ronda, por favor.", {"cafe_con_leche": 2}),
     ({"cafe_con_leche": 1, "cruasan": 1}, None, (), "Otra ronda, por favor.", {"cafe_con_leche": 2, "cruasan": 2}),
     ({"cafe_con_leche": 1, "cruasan": 1}, None, (), "Lo mismo, por favor.", {"cafe_con_leche": 2, "cruasan": 2}),
-    ({"cafe_con_leche": 1, "cruasan": 1}, None, (), "No con leche, solo.", {"cafe_con_leche": 1, "cruasan": 1}),
+    ({"cafe_con_leche": 1, "cruasan": 1}, None, (), "No con leche, solo.", {"cruasan": 1, "cafe_solo": 1}),
     ({"cafe_con_leche": 1, "cruasan": 1}, None, (), "Lo quería solo.", {"cafe_con_leche": 1, "cruasan": 1}),
     ({"cafe_con_leche": 1, "cruasan": 1}, None, (), "El café lo quería solo.", {"cruasan": 1, "cafe_solo": 1}),
     ({"cafe_con_leche": 1, "cruasan": 1}, None, (), "Otro con leche.", {"cafe_con_leche": 2, "cruasan": 1}),
@@ -944,7 +945,7 @@ CAFE = [
     ({"cafe_con_leche": 1}, None, (), "No, mejor uno solo.", {"cafe_solo": 1}),
     ({"cafe_con_leche": 1}, None, (), "Mejor uno solo.", {"cafe_solo": 1}),
     ({"cafe_con_leche": 1}, None, (), "No, uno solo.", {"cafe_con_leche": 1}),
-    ({"cafe_con_leche": 1}, None, ("cafe_con_leche",), "No, uno solo.", {"cafe_con_leche": 1}),
+    ({"cafe_con_leche": 1}, None, ("cafe_con_leche",), "No, uno solo.", {"cafe_solo": 1}),  # "¿Un café con leche?"
     ({"cafe_con_leche": 2}, None, ("cafe_con_leche",), "No, uno solo.", {"cafe_con_leche": 1}),
     ({"cafe_solo": 1}, None, (), "Quiero uno con leche.", {"cafe_solo": 1, "cafe_con_leche": 1}),
     ({"cafe_solo": 1}, None, (), "Quiero uno con leche también.", {"cafe_solo": 1, "cafe_con_leche": 1}),
@@ -1216,8 +1217,8 @@ CAFE = [
     ({"cafe_con_leche": 1}, None, (), "Uno.", {"cafe_con_leche": 1}),
     ({}, None, (), "Dos.", {}),
     ({"cafe_con_leche": 1}, None, (), "Dos.", {"cafe_con_leche": 1}),
-    ({}, None, (), "Dos solos.", {}),
-    ({"cafe_con_leche": 1}, None, (), "Dos solos.", {"cafe_con_leche": 1}),
+    ({}, None, (), "Dos solos.", {"cafe_solo": 2}),
+    ({"cafe_con_leche": 1}, None, (), "Dos solos.", {"cafe_con_leche": 1, "cafe_solo": 2}),
     ({}, None, (), "Los dos solos.", {}),
     ({"cafe_con_leche": 1}, None, (), "Los dos solos.", {"cafe_con_leche": 1}),
     ({}, None, (), "Uno de cada.", {}),
@@ -1738,12 +1739,9 @@ def test_what_a_line_at_the_store_leaves_on_the_bill(bill, offered, checked, lin
 
 # (the bill before, offered, asked about, the line)
 CAFE_LEFT = [
-    ({}, "cortado", (), "Con leche, por favor."),
-    ({}, "cortado", (), "Solo, por favor."),
     ({"cafe_con_leche": 2}, None, (), "Con un café con leche es suficiente."),
     ({"cafe_con_leche": 1}, None, ("cafe_con_leche",), "no un cortado"),
     ({"cafe_con_leche": 1, "zumo": 1}, None, ("zumo",), "Sí, por favor."),
-    ({}, None, (), "Un solo largo y un pincho de tortilla, jefa."),
     ({"zumo": 1}, None, (), "perdon he dicho zumo pero queria decir te"),
 ]
 STORE_LEFT = [
@@ -1885,7 +1883,7 @@ ASKED = [
     ("cafe", {"te": 1}, (), "Hoy tenemos churros recién hechos. ¿Te pongo unos?", None, (), None),
     ("cafe", {"cafe_con_leche": 1}, ("pincho_de_tortilla",), "También hay bocadillos de jamón. ¿Te apetece uno?", None, (), None),
     ("cafe", {"cafe_con_leche": 1, "cruasan": 1}, ("cruasan",), "Un café con leche y un cruasán, son 3,60 €. ¿Algo más?", None, (), None),
-    ("cafe", {"cafe_con_leche": 1}, ("cafe_con_leche",), "¡Marchando! ¿Algo para comer? Hoy los cruasanes están buenísimos.", None, (), None),
+    ("cafe", {"cafe_con_leche": 1}, ("cafe_con_leche",), "¡Marchando! ¿Algo para comer? Hoy los cruasanes están buenísimos.", "cruasan", (), None),
     ("cafe", {"cortado": 1, "napolitana": 1}, ("napolitana",), "Te pongo la napolitana ahora mismo. ¿Eso es todo?", None, (), None),
     ("cafe", {}, (), "¿Qué te pongo? Hoy la tortilla ha salido buenísima.", None, (), None),
     ("cafe", {"cafe_con_leche": 1, "cruasan": 1}, (), "Son 3,60 €. ¿Te lo cobro todo junto, el café con leche y el cruasán?", None, (), None),
@@ -5375,6 +5373,44 @@ def test_a_short_answer_means_what_the_question_says(menu, bill, line, reply, an
         assert [why for why, _, _ in ruling.questions][:1] == ([asks] if asks else []), answer
 
 
+# A yes to one of two things is between those two, and not between all there are of a kind. (the character's line, what
+# a yes leaves open)
+BETWEEN = [
+    ("¿Quieres un café con leche o un té?", {"cafe_con_leche", "te"}),
+    ("¿Quieres un café solo o con leche?", {"cafe_solo", "cafe_con_leche"}),
+    ("¿Un café con leche, un cortado o un té?", {"cafe_con_leche", "cortado", "te"}),
+    ("Te recomiendo un café con leche, por favor. ¿Y para comer? Un cruasán es delicioso.", {"cafe_con_leche", "cruasan"}),
+    ("Te recomiendo un café con leche. ¿Y para comer? Te recomiendo un cruasán.", {"cafe_con_leche", "cruasan"}),
+]
+
+
+@pytest.mark.parametrize("reply, between", BETWEEN)
+def test_a_yes_to_one_of_two_is_between_what_was_named(reply, between):
+    logic = _logic("cafe")
+    state = initial_state(logic)
+    state = finish_turn(logic, state, begin_turn(logic, state, "Hola, ¿qué me recomiendas?", 1), reply).state
+    for yes in ("Sí, por favor.", "Vale, eso."):
+        ruling = begin_turn(logic, state, yes, 2)
+        assert not ruling.ordered and {item for item, why in ruling.unclear if why == WHICH} == between
+        # One question, with each of them in it.
+        assert [set(items) for _, items, _ in ruling.questions] == [between]
+
+
+def test_praise_after_a_question_for_more_is_an_offer():
+    logic = _logic("cafe")
+    for reply, ordered, unclear in (
+        ("¿Y para comer? Un cruasán es delicioso.", (("cruasan", 1),), ()),
+        ("¿Algo para comer? Los cruasanes están muy ricos.", (), (("cruasan", HOW_MANY),)),
+        # Praise alone offers nothing.
+        ("Un cruasán es delicioso.", (), ()),
+        ("Te recomiendo un café con leche. ¿Algo para comer?", (), ()),
+    ):
+        state = initial_state(logic)
+        state = finish_turn(logic, state, begin_turn(logic, state, "Hola.", 1), reply).state
+        ruling = begin_turn(logic, state, "Sí, por favor.", 2)
+        assert (ruling.ordered, ruling.unclear) == (ordered, unclear), reply
+
+
 # Whether a reply asks what a line leaves open. (menu, the bill, the line, whether it does, the replies)
 WORDINGS = [
     ("cafe", {"cafe_con_leche": 1}, "Mejor un té.", True, [
@@ -5640,8 +5676,8 @@ def test_a_reply_asks_what_is_open_or_only_seems_to(menu, bill, line, asks, repl
     ruling = begin_turn(logic, state, line, 1)
     assert ruling.questions
     for reply in replies:
-        problem = check_reply(logic, ruling, reply, complete=True)
-        assert ("leaves open" not in (problem or "")) == asks, reply
+        problem = check_reply(logic, ruling, reply, complete=True) or ""
+        assert ("leaves open" not in problem and "not on the menu" not in problem) == asks, reply
 
 
 def test_a_choice_between_two_of_one_thing_makes_way_for_the_right_one():

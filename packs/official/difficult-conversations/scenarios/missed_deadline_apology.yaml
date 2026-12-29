@@ -280,10 +280,11 @@ logic:
     - id: impact
       label: What it cost
       instruction: >-
-        The pressure in the room drops a little. Say you appreciate that.
-        Then tell them what it cost: you spent yesterday afternoon
-        explaining the delay to the client and to Vikram. Ask whether they
-        see where that left you.
+        The pressure in the room drops a little. Begin with "Okay. I
+        appreciate that.", and do not say their words back to them. Then
+        tell them what it cost: "I spent yesterday afternoon explaining this
+        to the client and to Vikram." Ask whether they see where that left
+        you.
       advance_on: [any_reply]
       line:
         - "Okay. I appreciate that. I spent yesterday afternoon explaining this to the client and to Vikram. Do you see where that left me?"

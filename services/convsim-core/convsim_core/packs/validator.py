@@ -606,8 +606,9 @@ class _PackValidator:
             if problem.startswith("stages."):
                 pointer = "/logic/stages"
                 fix = (
-                    "Reword the stage's line so it states only figures the scenario's facts give "
-                    "and grants nothing the stage withholds. See docs/scenario-logic.md."
+                    "Reword the stage's line so it states only figures the scenario's facts give, "
+                    "grants nothing the stage withholds and says nothing it never says. "
+                    "See docs/scenario-logic.md."
                 )
             elif problem.startswith("numbers."):
                 pointer = "/logic/numbers/fallback"

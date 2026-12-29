@@ -2,23 +2,23 @@
   "packs": {
     "official.dating_confidence_boundaries": {
       "version": "0.2.0",
-      "fingerprint": "b774b36ae14538cc921b50f686e482eeef555cc1bdadcbfd395901ed2d99015f"
+      "fingerprint": "fde05b6839e1d20b56f56f17bed6f091ce1933571e230dfa525b739c46fb59a2"
     },
     "official.difficult_conversations": {
       "version": "0.2.0",
-      "fingerprint": "9d7532af75c4fab916d8d0e7f4478f7bcaa52aa46498ffee53a633843ebd2b7d"
+      "fingerprint": "f6cc56a86b788b49ccccac9bdb05e1cb174c5a287c63e4b44970b01549ad6d27"
     },
     "official.everyday_negotiation": {
       "version": "0.2.0",
-      "fingerprint": "dfe7c283731e1f546ccc05641d04fae26d4fbf5ba8ab189f3b9da4edc6de1504"
+      "fingerprint": "619121f2d819665ed2c50ed4e14b92a2f844f66f518a5b33857c9f014d6e45a9"
     },
     "official.job_interview_basic": {
       "version": "0.3.0",
-      "fingerprint": "6d1cdbc192bf8e4c143496ff75861435959274036f55e55a1f694ddb99c3a2d2"
+      "fingerprint": "4c3168e5940fb4f45cb8372a78f85d39b516f5251e29bc565aca30ca1ef9cb33"
     },
     "official.language_cafe": {
       "version": "0.2.0",
-      "fingerprint": "f34c7d8b27cf2ef5007353fb4352ae25571bf13127f6fba33c13274ff48927a5"
+      "fingerprint": "877bb7920bc8cdbd76515f176d20bdb06e570ac062185dd6f8efbe0d6b6fd1c7"
     },
     "sample.hello_conversation": {
       "version": "0.2.0",

@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from convsim_core.scenario_logic import begin_turn, find_problem, finish_turn, initial_state, parse_logic, repair_reply
-from convsim_core.scenario_logic.amounts import format_amount
+from convsim_core.scenario_logic.amounts import _euro_amounts, format_amount
 from convsim_core.scenario_logic.bill_prices import mispriced
 from convsim_core.scenario_logic.engine import P_BILL
 
@@ -427,6 +427,184 @@ def _after(menu, *turns):
     return logic, state, len(turns) + 1
 
 
+#: Ways to give a price to somebody who has asked for it. ``w`` and ``c`` are the price as it is spoken.
+_ANSWERS = {
+    "cafe": [
+        "Son {p}.",
+        "Cuesta {p}.",
+        "Cuestan {p}.",
+        "Vale {p}.",
+        "Es {p}.",
+        "A {p}.",
+        "{p}.",
+        "Pues {p}.",
+        "El precio es {p}.",
+        "El precio es de {p}.",
+        "Su precio es {p}.",
+        "Su precio es de {p}.",
+        "Precio: {p}.",
+        "Hoy cuesta {p}.",
+        "Aquí cuesta {p}.",
+        "Lo tengo a {p}.",
+        "Los tengo a {p}.",
+        "La tenemos a {p}.",
+        "Lo tenemos a {p}. ¿Te pongo uno?",
+        "Tiene un precio de {p}.",
+        "Está a {p}.",
+        "Está a {p} hoy.",
+        "Uno cuesta {p}.",
+        "Cada uno cuesta {p}.",
+        "Cada uno son {p}.",
+        "Son {p} cada uno.",
+        "Son {p} la unidad.",
+        "Son solo {p}.",
+        "Solo {p}.",
+        "Te sale a {p}.",
+        "Te sale por {p}.",
+        "Claro, son {p}. ¿Te pongo uno?",
+        "Sí, claro. Cuesta {p}. ¿Te apetece?",
+        "¡Claro! {p}.",
+        "¡Hola! Cuesta {p}.",
+        "Buenos días. Son {p}.",
+        "Cuesta {w}.",
+        "Son {w}.",
+        "{W}.",
+        "{W}. ¿Te apetece?",
+        "A {w}.",
+        "Vale {w}.",
+        "Vale {c}.",
+        "El precio es {w}.",
+        "Son {w} cada uno.",
+        "It's {p}.",
+        "That's {p}.",
+        "They're {p} each.",
+        "{L}: {p}.",
+        "{D} cuesta {p}.",
+        "{D} cuesta {w}.",
+        "{D} cuesta {c}.",
+        "{D}, {w}.",
+        "{D} está a {p}.",
+        "{D} son {w}.",
+        "{D} vale {p}. ¿Te pongo uno?",
+        "Te lo dejo en {p}.",
+        "Pues mira, son {p}.",
+        "Ahora mismo está a {p}.",
+        "Eso son {p}.",
+        "Eso es {p}.",
+        "Este cuesta {p}.",
+        "Son {p}, muy ricos.",
+        "Mira, cuesta {p}.",
+        "Buena elección. Cuesta {p}.",
+        "Cuesta {p}, y está recién hecho.",
+        "Está recién hecho y cuesta {p}.",
+        "Recién hecho, {p}.",
+    ],
+    "store": [
+        "{p}です。",
+        "{p}でございます。",
+        "{p}になります。",
+        "一つ{p}です。",
+        "お一つ{p}でございます。",
+        "お値段は{p}です。",
+        "税込{p}です。",
+        "税込みで{p}です。",
+        "こちらは{p}です。",
+        "それは{p}です。",
+        "{L}なら{p}です。",
+        "{L}でしたら{p}です。",
+        "{L}は{p}です。",
+        "{L}は一つ{p}です。",
+        "はい、{p}です。",
+        "はい、一つ{p}になります。",
+        "{L}は税込{p}でございます。",
+        "そちらは{p}になります。",
+        "一個{p}です。",
+        "お値段は税込みで{p}です。",
+        "こちらは一つ{p}になります。",
+        "本日は{p}です。",
+        "はい、{L}は{p}でございます。いかがですか？",
+        "ただいま{p}です。",
+        "お一つ{p}です。いかがですか？",
+        "{p}ですよ。",
+        "{p}ですね。",
+        "一つ{p}となっております。",
+        "{p}となります。",
+        "{L}のお値段は{p}です。",
+        "{L}、{p}です。",
+    ],
+}
+_ASKS = {"cafe": "¿Cuánto cuesta el {}?", "store": "すみません、{}はおいくらですか？"}
+_WORDS = {1: "uno", 2: "dos", 3: "tres"}
+_TENS = {20: "veinte", 40: "cuarenta", 50: "cincuenta", 60: "sesenta", 80: "ochenta"}
+
+
+def _spoken(price, joint):
+    whole, cents = divmod(round(price * 100), 100)
+    return _WORDS[whole] + (joint + _TENS[cents] if cents else " euros")
+
+
+@pytest.mark.parametrize("menu, way", [(menu, way) for menu, ways in _ANSWERS.items() for way in ways])
+def test_the_price_that_was_asked_for_is_the_one_that_is_given(menu, way):
+    """"¿Cuánto cuesta el té?" "Son 1,80 €.": a price from the menu, and not that of the tea."""
+    logic = _logic(menu)
+    order = logic.order
+    prices = sorted({item.price for item in order.items})
+    for item in order.items[::4]:
+        ruling = begin_turn(logic, initial_state(logic), _ASKS[menu].format(item.label), 1)
+        assert not ruling.ordered
+        for price in (item.price, *[other for other in prices if other != item.price][::3]):
+            words = {"w": _spoken(price, " "), "c": _spoken(price, " con ")} if menu == "cafe" else {}
+            reply = way.format(
+                p=format_amount(price, order.unit), L=item.label.capitalize(), D=f"El {item.label}",
+                W=words.get("w", "").capitalize(), **words,
+            )
+            problem = find_problem(logic, ruling, reply, complete=True)
+            assert (problem is None) == (price == item.price), (reply, problem and problem.text)
+
+
+@pytest.mark.parametrize("line, values", [
+    ("El cruasán cuesta uno cincuenta.", [1.5]),
+    ("El cruasán cuesta uno con setenta. ¿Te pongo uno?", [1.7]),
+    ("Dos treinta. ¿Te apetece?", [2.3]),
+    ("Son tres con sesenta, por favor.", [3.6]),
+    ("Son 3 con 60.", [3.6]),
+    ("A uno ochenta.", [1.8]),
+    ("Vale uno cuarenta y cinco.", [1.45]),
+    ("Son las dos treinta.", []),
+    ("A la una treinta.", []),
+    ("Te pongo dos, treinta segundos.", []),
+    ("Son dos cafés.", []),
+    ("Son veinte.", []),
+    ("Son dos veinte.", [2.2]),
+    ("Cuesta un euro ochenta.", [1.8]),
+    ("Son dos cruasanes, uno ochenta cada uno.", [1.8]),
+    ("Es uno de diez.", []),
+    ("Tengo diez veinte.", [10.2]),
+    ("¿Uno ochenta?", [1.8]),
+    ("Pues uno ochenta.", [1.8]),
+    ("El cruasán, uno ochenta.", [1.8]),
+    ("Son cinco cuarenta, por favor.", [5.4]),
+    ("Son 5 40.", []),
+    ("El cruasán uno ochenta y el té uno sesenta.", [1.8, 1.6]),
+    ("Uno ochenta el cruasán.", [1.8]),
+    ("Uno ochenta por cada uno.", [1.8]),
+    ("Uno cincuenta y cinco minutos.", []),
+    ("Dos, treinta y tres.", []),
+    ("Tres euros con sesenta.", [3.6]),
+    ("Un café con leche y dos con diez.", [2.1]),
+    ("Cerramos a las ocho treinta.", []),
+    ("Tengo veinte, diez y cinco.", []),
+    ("Son doce noventa en total.", [12.9]),
+    ("Son veintiuno cuarenta.", [21.4]),
+    ("Uno.", []),
+    ("Dos cuarenta... ¡gracias!", [2.4]),
+    ("Treinta y dos cincuenta.", [32.5]),
+    ("Son treinta y dos cincuenta.", [32.5]),
+])
+def test_a_price_may_be_said_without_the_euros(line, values):
+    assert [amount.value for amount in _euro_amounts(line)] == values
+
+
 # A price with nothing said of what for: the bill's total, or the price of what was asked about. (the menu, the bill, the
 # character's last line, the player's line, [(the reply, whether what it says is so)])
 BARE = [
@@ -530,6 +708,29 @@ def test_a_count_and_a_total_have_to_go_together():
     assert _wrong("cafe", "Dos cafés con leche y un cruasán, 5,40 €.", bill) is None
     assert _wrong("store", "おにぎり三つとお茶一つで、460円でございます。", {"onigiri": 2, "tea": 1}) is not None
     assert _wrong("store", "おにぎり二つとお茶一つで、460円でございます。", {"onigiri": 2, "tea": 1}) is None
+
+
+# "320円＋160円" is one price for each of the things before it, in their order.
+@pytest.mark.parametrize("menu, line, bill, right", [
+    ("store", "サンドイッチ一つとお茶一つは、320円 plus 160円でございます。合計480円です。", {"sandwich": 1, "tea": 1}, True),
+    ("store", "サンドイッチ一つとお茶一つは、160円 plus 320円でございます。", {"sandwich": 1, "tea": 1}, False),
+    ("store", "サンドイッチとお茶は320円＋160円でございます。合計480円です。", {"sandwich": 1, "tea": 1}, True),
+    ("store", "サンドイッチとお茶は320円+160円で、合計480円でございます。", {"sandwich": 1, "tea": 1}, True),
+    ("store", "サンドイッチとお茶は160円＋320円でございます。", {"sandwich": 1, "tea": 1}, False),
+    ("store", "サンドイッチとお茶は320円と160円でございます。", {}, True),
+    ("store", "サンドイッチとお茶は320円でございます。", {}, False),
+    ("store", "サンドイッチとお茶で480円でございます。", {"sandwich": 1, "tea": 1}, True),
+    ("store", "おにぎり、お茶、コーヒーは150円、160円、180円です。", {}, True),
+    ("store", "おにぎり、お茶、コーヒーは150円、160円、190円です。", {}, False),
+    ("store", "おにぎりは150円、お茶は160円です。", {}, True),
+    ("store", "おにぎりは150円＋お茶は170円です。", {}, False),
+    ("cafe", "El té y el cruasán son 1,60 € y 1,80 €.", {}, True),
+    ("cafe", "El té y el cruasán son 1,60 € + 1,80 €, 3,40 € en total.", {"te": 1, "cruasan": 1}, True),
+    ("cafe", "El té y el cruasán son 1,80 € + 1,60 €.", {"te": 1, "cruasan": 1}, False),
+    ("cafe", "Un té (1,60 €) + un cruasán (1,80 €) = 3,40 €.", {"te": 1, "cruasan": 1}, True),
+])
+def test_prices_added_up_are_one_for_each_thing(menu, line, bill, right):
+    assert (_wrong(menu, line, bill) is None) == right
 
 
 def test_letters_that_stand_for_a_price_while_a_line_is_read_are_no_price():

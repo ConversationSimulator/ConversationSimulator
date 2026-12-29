@@ -16,12 +16,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Collection, List, Mapping, Optional, Sequence, Tuple
+from typing import Collection, List, Mapping, Match, Optional, Sequence, Tuple
 
-from .bill_families import PUT_BACK, WHAT_IS_LEFT, SoFar, put_back, with_families
+from .bill_families import PUT_BACK, WHAT_IS_LEFT, SoFar, put_back, takes_milk, with_families
 from .bill_names import (
     BACK, CLEAR, DECLINE, DROP, HOW_MANY, INSTEAD_OF_IT, KEEP, LESS, MORE, MOST_OF_ONE, NAME, NO, NOT_SOLD, NUMBER,
-    PEOPLE, QUANTITIES, SET, TAKE, WAIT, WANT, WHAT, WHICH, YES, Heard, Loose, Named, Said, is_plural,
+    ONE_PERSON, PEOPLE, QUANTITIES, SET, TAKE, WAIT, WANT, WHAT, WHICH, YES, Heard, Loose, Named, Said, is_plural,
 )
 from .model import Order, OrderItem
 from .text import fold
@@ -49,13 +49,16 @@ def _starts(pattern: str) -> re.Pattern[str]:
 
 _NUM = NUMBER
 _SO_MANY = re.compile(rf"(?<![a-z0-9'])(?:un par|a couple|a pair|(?P<n>{NUMBER}))(?![a-z0-9'])")
-#: Tens and up. None of them is a quantity the bill takes.
+#: More than twenty. None of them is a quantity the bill takes. ("Uno ochenta" is a price.)
 _BIG = (
-    r"(?:treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|cientos|doscient[oa]s|mil|miles"
-    r"|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|hundreds|thousand|trente|quarante|cinquante|cent"
-    r"|dreissig|vierzig|funfzig|hundert)"
+    r"(?:veinti[a-z]+|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|[a-z]*cient[oa]s|quinient[oa]s"
+    r"|twenty (?:one|two|three|four|five|six|seven|eight|nine)|thirty|forty|fifty|sixty|seventy|eighty|ninety"
+    r"|trente|quarante|cinquante|dreissig|vierzig|funfzig"
+    rf"|(?:{_NUM} )?(?:mil|miles|millon(?:es)?(?: de)?|hundreds?|thousands?|millions?|cent|mille|hundert|tausend)"
+    r"|\d{4,}|\d{1,3}(?:[.,]\d{3})+)"
+    rf"(?: (?:y|and|et|und))?(?: {_NUM})?"
 )
-_BIG_BEFORE = _ends(rf"{_BIG}(?: (?:y|and|et|und))?(?: {_NUM})?")
+_BIG_BEFORE = _ends(_BIG)
 _NUM_BEFORE = _ends(rf"(?P<n>{_NUM})")
 _DOZEN_BEFORE = re.compile(
     r"(?<![a-z0-9'])(?:"
@@ -91,7 +94,7 @@ _THE = _ends(
 _THE_MANY = _ends(r"(?:los|las|the|mis|my|tus|your|sus|nuestr[oa]s|our|es[oa]s|est[oa]s|these|those|les|die)")
 #: A glass, a slice: the number before it counts the item.
 CONTAINER = (
-    r"(?:vasos?|vasitos?|tazas?|tacitas?|trozos?|trocitos?|pedazos?|pedacitos?|porcion(?:es)?|racion(?:es)?|rebanadas?"
+    r"(?:vasos?|vasitos?|tazas?|tacitas?|trozos?|trocitos?|pedazos?|pedacitos?|porcion(?:es)?|racion(?:es)?|rebanadas?|tapas?|tapitas?"
     r"|platos?|platitos?|copas?|jarras?|botellas?|botellin(?:es)?|unidad(?:es)?|piezas?|cups?|glass(?:es)?|pieces?"
     r"|slices?|portions?|servings?|mugs?|plates?|orders?|bottles?|tasses?|verres?|parts?|morceaux?|tranches?"
     r"|bouteilles?)"
@@ -119,8 +122,8 @@ _ASKING = "|".join((
     r"(?:pon|ponga|da|de|trae|traiga|sirve|sirva|prepara|prepare|regala|regale)(?:me|nos)|pon|ponga|trae|traiga",
     r"(?:te|le|os|les) import(?:a|aria) (?:poner|dar|traer|servir|preparar)(?:me|nos)|(?:te |le |os )?pido",
     r"(?:me|nos) (?:tomo|tomamos)|(?:yo )?gustaria|puedo tengo",
-    r"(?:voy|vamos) a|tomare|pedire|probare|tomaremos|tomaria|(?:me|nos) (?:gustaria|encantaria|apetece|apeteceria)(?: mucho)?",
-    r"prefiero|preferiria|preferimos|puedo|podemos|podria(?:mos)?|puede ser|podria ser",
+    r"(?:voy|vamos) a|(?:vengo|venimos|he venido|hemos venido) (?:a(?: por)?|por)|tomare|pedire|probare|tomaremos|tomaria|(?:me|nos) (?:gustarian?|encantarian?|apetecen?|apetecerian?)(?: mucho)?",
+    r"prefiero|preferiria|preferimos|puedo|podemos|podria(?:mos)?|puede ser|podria ser|(?:es|seria) posible",
     r"(?:me|nos) (?:llevo|llevamos|llevare|llevaria)|(?:me|nos) (?:quedo|quedare|quedamos) con",
     r"(?:anade|anada|agrega|agregue|apunta|apunte|suma)(?:me|nos)?|necesito|necesitamos|sera|seran|que sean?",
     r"(?:empiezo|empezamos|empezare) con|quiero que (?:me|nos) (?:pongas?|traigas?|des?)",
@@ -141,7 +144,7 @@ _ASKING = "|".join((
 ))
 #: Of these, the ones a question asks for an item with: "¿me pones la tarta?"
 _REQUEST = re.compile(
-    r"^(?:me|nos|puedo|podemos|podria|puedes|puede|podrias|can|could|may|might|would|will|puis|je (?:peux|pourrais)"
+    r"^(?:me|nos|puedo|podemos|podria|puedes|puede|podrias|es posible|seria posible|can|could|may|might|would|will|puis|je (?:peux|pourrais)"
     r"|pouvez|pourriez|kann|konnte|darf)(?![a-z])"
 )
 #: Asks for one for somebody else: "ponle un cortado", "¿les pones un zumo?"
@@ -204,6 +207,7 @@ _NO_WITH = (
     r"|necesitamos|deseo)"
     r"(?: (?:pedir|tomar|comer|beber|desayunar|merendar|probar|mas))?"
     r"|(?:no|ni) (?:me|nos) (?:pongas?|traigas?|des?|sirvas?|pone|pones)|no (?:pongas?|traigas?|hace falta)"
+    r"|(?:prefiero|preferimos|preferiria|prefeririamos|mejor) no (?:tomar|pedir|comer|beber|desayunar|merendar|probar|llevar(?:me)?)"
     r"|(?:no|nunca) (?:he|hemos|habia) pedido|(?:no|nunca) (?:pedi|pedimos)|no (?:era|eran|es|son)"
     r"|(?:no|ni) (?:voy|vamos) a (?:querer|tomar|pedir|comer|beber|desayunar|merendar|probar|llevar(?:me)?)"
     r"|(?:i|we) (?:don't|dont|do not)(?: really)? (?:want|need)|(?:don't|dont|do not) (?:want|need|give me|bring me)"
@@ -274,17 +278,30 @@ _ASIDE = _any(
 )
 _ASIDE_BEFORE = _ends(f"(?:{_PLEASE}|{_THANKS}|{_POLITE_IF}|{_ASIDE})")
 _YES_BEFORE = _ends(r"(?:si|eso si|claro que si|que si)")
+#: What says outright that the order was a mistake...
+SAID_WRONG = (
+    r"(?:me (?:he )?(?:equivocado|equivoque|confundido|confundi)|(?:quiero|queria|quise) decir|me (?:referia|refiero|estaba refiriendo) al?|mejor dicho|digo|lo he dicho mal|he dicho mal"
+    r"|(?:es|era|fue|ha sido) (?:un error|error mio|culpa mia)|(?:eso|esto) no (?:es|era)|no (?:es|era) eso|no (?:he dicho|dije|queria|quiero) eso"
+    r"|i(?:'ve)? (?:made|make) a mistake|my (?:mistake|bad)|i (?:mean|meant)|i misspoke|that's (?:wrong|not right|not what i (?:want|wanted|meant|said|ordered)))"
+)
+#: ...or that it is to be another.
+CHANGED_MIND = (
+    r"(?:(?:he )?cambi(?:ado|e|o) de (?:idea|opinion|parecer)|(?:lo he pensado|pensandolo) (?:bien|mejor)|i(?:'ve| have)? changed my mind|on second thoughts?)"
+)
 #: Words that put right what was just said.
 _FIX = (
-    r"(?:digo|perdon|perdona|perdone|perdoname|mejor dicho|quiero decir|o sea|o mejor|mejor|es decir|espera|espere"
+    rf"(?:{SAID_WRONG}|lo siento(?: mucho)?|que sean?|perdon|perdona|perdone|perdoname|o sea|o mejor|mejor|es decir|espera|espere"
     r"|(?:creo|pienso|supongo) que es mejor|(?:es|seria) mejor|i think it's better"
-    r"|me he equivocado|un momento|un segundo|en realidad|de hecho|deja|dejalo|i mean|sorry|actually|or rather"
+    r"|un momento|un segundo|en realidad|de hecho|deja|dejalo|sorry|actually|or rather"
     r"|rather|better"
     r"|wait|hold on|no wait|instead|je veux dire|plutot|pardon|entschuldigung|ich meine|lieber|sino)"
 )
 _FIX_BEFORE = _ends(_FIX)
-#: A change of mind about something the line does not name: "ay, no, un té".
-_AY_NO = re.compile(r"(?:^|[.!…]) (?:(?:ay|uy|huy|uf|oh|ah|espera|perdon|perdona|wait|sorry) (?:, )?)+no (?:, )?$")
+_WRONG_WORD = re.compile(SAID_WRONG)
+#: A change of mind about something the line does not name: "ay, no, un té", "ay, no, perdona, un té".
+_AY_NO = re.compile(
+    r"(?:^|[.!…]) (?:(?:ay|uy|huy|uf|oh|ah|espera|perdon|perdona|wait|sorry) (?:, )?)+no (?:, )?(?:(?:perdona|perdon|perdone|lo siento|sorry) (?:, )?)*$"
+)
 _NOT_MINE = _ends(
     r"(?:(?:esto|eso|este|esta|ese|esa) )?no es lo (?:que|mio)(?: (?:he pedido|pedi|habia pedido|queria|pedimos))?"
 )
@@ -299,6 +316,11 @@ _NEW_CLAUSE = re.compile(
 #: Something the menu has more than one of, or none, before the "and": "dos cafés y una tostada".
 _COUNTED_THING = re.compile(
     rf"(?:^|[,.!?¿¡…:]) (?:{_ASIDE} (?:, )?)?{_NUM} [a-z']+(?: (?:de|con|of|with) [a-z']+)? $"
+)
+#: The same for what there is only one of: "la cuenta y un té para llevar", "the menu and a coffee".
+_BILL_OR_MENU = re.compile(
+    rf"(?:^|[,.!?¿¡…:]) (?:{_ASIDE} (?:, )?)?(?:la|el|mi|nuestra|the|my|our|l'|die)(?: |(?<='))"
+    r"(?:cuenta|carta|nota|factura|ticket|recibo|menu|bill|check|receipt|addition|carte|rechnung|karte) $"
 )
 #: "Al final, tres": what there is to be, whatever was said before.
 _IN_THE_END = re.compile(r"(?<![a-z'])(?:al final|finalmente|in the end|finally)(?![a-z'])")
@@ -330,12 +352,33 @@ _THEY_TOO = re.compile(
 #: Where some of them go: "uno para llevar".
 _FOR_WHERE = r"(?:para (?:llevar|aqui|(?:tomar|comer)(?: aqui)?|mi|nosotros|nosotras)|to go|for (?:here|me|us)|take away)"
 
+_FOR_WHOM = rf"(?:{_SOMEONE}|{_FOR_WHERE}|para (?:el|ti|usted|vosotr[oa]s))"
+_ONE_OR_MORE = rf"(?:{_NUM}|otr[oa]|another)"
+#: "Para ella otro": the same as "otro para ella".
+_WHOM_FIRST = re.compile(
+    rf" (?P<whom>{_FOR_WHOM}) (?P<n>{_ONE_OR_MORE})(?= (?:[,.!?…]|y |and |por favor|please|gracias|thanks|tambien|too)| $)"
+)
+#: "Uno para mí", "uno y otro para llevar": what one of them gets, or two.
+_SHARE = rf"(?:{_NUM} (?:y|and) (?=otr[oa]|another))?{_ONE_OR_MORE} {_FOR_WHOM}(?![a-z0-9'])"
+_SHARES = rf"(?P<shares>{_SHARE}(?:(?: ,)?(?: (?:y|e|and))? {_SHARE})*)(?= (?:[,.!?…]|y |and |por favor|please|gracias|thanks|tambien)| $)"
+_SO_MANY_OF = rf"(?P<total>{_NUM})(?P<of>(?: (?!(?:{_NUM}|para|for|to) )[a-z']+){{0,4}})"
+#: "Dos tés para nosotros, uno..." are those two; "un té para mí, uno..." is one of several.
+_FOR_ONE = rf"(?:para (?:{ONE_PERSON}|mi|ti|usted|ella|el)|for (?:{ONE_PERSON}|me|him|her))"
+_FOR_ALL = r"(?:para (?:llevar|aqui|(?:tomar|comer)(?: aqui)?|nosotr[oa]s|ellos|ellas)|to go|for (?:here|us|them)|take away)"
+_SHARED_OUT: Tuple[re.Pattern[str], ...] = (
+    re.compile(rf" {_SO_MANY_OF}(?P<all> {_FOR_ALL})? [,:] {_SHARES}"),  # "dos cruasanes, uno para mí y otro para ella"
+    re.compile(rf" {_SO_MANY_OF}(?P<first> {_FOR_ONE})(?: ,)? {_SHARES}"),  # "un té para mí, uno para ella y otro para él"
+    re.compile(rf" {_SHARES}"),  # "uno para mí y otro para ella"
+)
+_IN_A_SHARE = re.compile(rf"(?<= )(?:(?P<n>{_NUM})|otr[oa]|another)(?= )")
+
 # What can follow the name.
 _NOT_ITS_OWN = rf"(?!(?:{_NUM}|el|la|los|las|the|mi|mis|otr[oa]s?|por|para|que) )"
 _HOW_IT_IS = re.compile(
     r"^ (?:(?:, )?(?:con|sin|with|without|avec|sans|mit|ohne) (?:(?:un poco de|poc[oa]|much[oa]|mas|extra|a bit of"
     rf"|la|el) )?{_NOT_ITS_OWN}[a-z']+(?: de [a-z']+)?"
     rf"|(?:, )?(?:no )?(?:muy|bien|poco|un poco|mas|menos|bastante|very|extra) {_NOT_ITS_OWN}[a-z']+"
+    r"|(?:, )?(?:de (?:la casa|siempre|hoy|aqui|la abuela|desayuno|postre|merienda|almuerzo)|del dia|para (?:el )?(?:desayun[oa]r?|merendar|almorzar|cenar))"
     r"|(?:, )?(?:calientes?|fri[oa]s?|templad[oa]s?|natural(?:es)?|fresc[oa]s?|descafeinad[oa]s?|dobles?|cort[oa]s?"
     r"|larg[oa]s?|tostad[oa]s?|enter[oa]s?|pequen[oa]s?|grandes?|median[oa]s?|normal(?:es)?|verdes?|negr[oa]s?"
     r"|hot|cold|iced|large|small|big|medium|decaf|warm|fresh|to go|para llevar|para tomar aqui|para aqui|aqui))"
@@ -347,11 +390,13 @@ _SOMEONE_AFTER = _starts(rf"(?:, )?(?:(?:tambien|too|also) (?:, )?)?{_SOMEONE}")
 _ALSO_AFTER = _starts(r"(?:, )?(?:tambien|too|also|as well|aussi|auch)")
 #: "Mejor un té", "prefiero un té", "un té, mejor": in place of something, most likely.
 _RATHER = re.compile(
-    r"(?<![a-z'])(?:mejor|prefier[eo]|preferimos|preferiria|prefeririamos|prefer|rather|instead|actually|en realidad"
+    r"(?<![a-z'])(?:que sean?|mejor|prefier[eo]|preferimos|preferiria|prefeririamos|prefer|rather|instead|actually|en realidad"
     r"|(?:he )?cambi(?:ado|e) de (?:idea|opinion)|pensandolo (?:bien|mejor)|en su lugar|on second thoughts?"
     r"|i(?:'ve| have)? changed my mind|bueno (?:, )?no ,)(?![a-z'])"
 )
 _RATHER_AFTER = _starts(rf"(?:, )?(?:mejor|instead|rather|en su lugar)(?= (?:[,.!…]|{_PLEASE}|{_THANKS})| $)")
+#: "Un cruasán solo.": one, and no more. A tea "solo" has no milk in it.
+_ONLY_AFTER = _starts(rf"(?:, )?(?:solo|solamente|only)(?= (?:[,.!…]|{_PLEASE}|{_THANKS})| $)")
 _COUNT_AFTER = _starts(rf"(?:, )?(?P<n>{_NUM})(?= (?:[,.!]|{_PLEASE}|{_THANKS})| $)")
 #: "Quítalo", "scratch that": a cancel whose object is a pronoun.
 _CANCEL_STEM = r"(?:cancel|anul|quit|borr|retir|elimin)"
@@ -401,8 +446,13 @@ _IS_AFTER = _starts(
     r"|is|are|was|were|isn't|has|have|costs?|looks?|sounds?|comes?|tastes?)"
     r"|vale(?: solo)? \d[\d.,]*€?|(?:a |por )?\d+[.,]?\d* ?(?:€|euros?|centimos|eur)|(?:a |por )?\d+[.,]\d+)"
 )
+#: How it is somewhere else, or as a habit: "un café en Londres cuesta cinco libras", "dos cafés al día es mucho".
+_ELSEWHERE_AFTER = _starts(
+    r"(?:en (?!vaso|taza|copa|barra|mesa|terraza)[a-z]+(?: [a-z]+){0,2}|al (?:dia|mes)|a la semana|por (?:dia|semana|la manana|la tarde)|in [a-z]+(?: [a-z]+)?|a day|per day)"
+    r" (?:no )?(?:es|son|era|eran|seria|cuestan?|costaba|valen?(?! [,.!])|salen?|estan?(?! bien)|saben?|tienen?|me gustan?|is|are|was|costs?|tastes?)"
+)
 _ASKED_AFTER = _starts(
-    r"(?:(?:, )?(?:¿ )?(?:cuanto (?:cuestan?|valen?|salen?)|a cuanto (?:esta|estan)|que (?:es|son|lleva|llevan|tiene"
+    r"(?:(?:, )?(?:¿ )?(?:y )?(?:eso|esto|es[ea]|est[ea]) que (?:es|son|lleva|llevan|tiene|tienen)|(?:, )?(?:¿ )?(?:cuanto (?:cuestan?|costarian?|valen?|valdrian?|salen?|saldrian?)|a cuanto (?:esta|estan)|que (?:es|son|lleva|llevan|tiene"
     r"|precio)|how much (?:is|are|does|do)|what's|what is)|cuanto|cual|como es|donde|how much)"
 )
 _ORDERED_BEFORE = _starts(r"que (?:ya )?(?:te |le |os )?(?:pedi|he pedido|pedimos|hemos pedido|tengo|tenia)")
@@ -427,15 +477,30 @@ _THEY_ARE = _starts(
 )
 #: What a whole list costs: "un zumo y una tostada cuánto cuestan".
 _THEY_COST = _starts(
-    r"(?:, )?(?:¿ )?(?:cuanto (?:cuestan|valen|salen)|a cuanto (?:estan|salen)|how much (?:are|do))|cuanto (?:es|son|seria|serian)"
+    r"(?:, )?(?:¿ )?(?:cuanto (?:cuestan|costarian|valen|valdrian|salen|saldrian)|a cuanto (?:estan|salen)|how much (?:are|do))|cuanto (?:es|son|seria|serian)"
+)
+#: The same with a verb for one: "un café y un cruasán, ¿cuánto cuesta?", and not "¿cuánto cuesta el cruasán?".
+_IT_COSTS = _starts(
+    r"(?:, )?(?:¿ )?(?:cuanto (?:cuesta|vale|sale|costaria|valdria|saldria)|a cuanto (?:esta|sale)|que precio (?:tienen?|son)|how much (?:is|does|would))"
+    r"(?! (?:el|la|los|las|un|una|the|an?) )"
 )
 _COSTS_AFTER = _starts(
-    r"(?:(?:, )?(?:¿ )?(?:y )?(?:cuanto (?:cuestan?|valen?|salen?)|a cuanto (?:esta|estan)|que precio|how much (?:is|are|does|do)))"
+    r"(?:(?:, )?(?:¿ )?(?:y )?(?:cuanto (?:cuestan?|costarian?|valen?|valdrian?|salen?|saldrian?)|a cuanto (?:esta|estan)|que precio|how much (?:is|are|does|do|would)))"
 )
 #: "I'd love the cake, but I'm stuffed."
 _BUT_NOT = re.compile(
     r"^ (?:[a-z' ]+ )?(?:, )?(?:pero|but|mais|aber) (?:[a-z]+ )?(?:no (?:puedo|podemos|debo|deberia|tengo)|estoy|soy|es (?:muy"
     r"|demasiado)|i'm|i (?:can't|shouldn't|am|really)|it's too)(?![a-z'])"
+)
+#: The same of one that is asked for by number: "quiero una tarta, pero estoy a dieta". "...pero no tengo efectivo" still orders it.
+_BUT_NEVER = re.compile(
+    r"^ (?:[a-z' ]+ )?(?:, )?(?:pero|but|mais|aber) (?:(?:hoy|ahora|creo que|la verdad|es que|today|now) )*(?:"
+    r"no (?:puedo|podemos|debo|deberia)(?! (?:pagar|esperar|quedarme|hablar|decir))|(?:ya )?no tengo (?:dinero|hambre|sed)|estoy (?:a dieta|llen[oa])"
+    r"|soy (?:alergic|celiac|diabetic|intolerante|vegan)[a-z]*|(?:es|son|esta|estan|(?:me )?parecen?) (?:muy|demasiado|un poco|bastante) (?:car[oa]s?|grandes?|dulces?|pesad[oa]s?)"
+    r"|(?:veo que )?(?:ya )?no (?:quedan?|hay|tienen?|teneis|venden)|(?:ya )?no (?:me|nos) da tiempo|engordan?"
+    r"|tengo que (?:cuidarme|adelgazar)|me sientan? mal"
+    r"|i'm (?:on a diet|full|stuffed|allergic|diabetic|not hungry)|i (?:can't|cannot|shouldn't|have no money|don't have (?:any |the )?money)(?! (?:pay|wait|stay|speak|say))"
+    r"|(?:it's|that's|they're) too (?:expensive|big|sweet|much)|(?:i see )?there (?:are|is) (?:none|no more))(?![a-z'])"
 )
 #: "En vez de dos cruasanes, uno."
 _INSTEAD_SO_MANY = re.compile(
@@ -447,7 +512,7 @@ _SET_AFTER = re.compile(
 )
 #: The same before another item: "tres cortados, no, dos, y un zumo".
 _RECOUNTED_AFTER = re.compile(
-    rf"^ (?:, |… )?(?:(?:{_FIX}|no) (?:, )?)+(?:que sean? )?(?P<n>{_NUM})(?= (?:, )?(?:y|e|and|et|und) )"
+    rf"^ (?:, |… )?(?:(?:{_FIX}|no) (?:, )?){{1,10}}(?:que sean? )?(?P<n>{_NUM})(?= (?:, )?(?:y|e|and|et|und) )"
 )
 
 # What a sentence, or the rest of one, says without naming an item.
@@ -493,12 +558,13 @@ _BE = (
     r"(?:que sean?|son|eran?|serian|es|(?:yo )?(?:solo )?(?:pedi|pedimos|he pedido|hemos pedido|dije|he dicho|queria)"
     r"|make (?:it|that|them)|it's|it was|i (?:only )?(?:ordered|said|asked for))"
 )
-#: "Me lo llevo", "ponmela", "¿me la puedes poner?"
+#: "Me lo llevo", "ponmela", "¿me la puedes poner?", and the same of several: "me los llevo".
 _THAT_ONE = (
-    r"(?:me l[oa] (?:llevo|pones?|das?|traes?|quedo|tomo|como|pido|(?:puedes?|podrias?) (?:poner|dar|traer|servir))"
-    r"|(?:pon|ponga|da|de|trae|traiga|sirve|sirva)(?:me|nos)l[oa]|l[oa] (?:quiero|tomo|quisiera|querria|pido|pruebo"
+    r"(?:me l[oa]s? (?:llevo|pones?|das?|traes?|quedo|tomo|como|pido|(?:puedes?|podrias?) (?:poner|dar|traer|servir))"
+    r"|(?:pon|ponga|da|de|trae|traiga|sirve|sirva)(?:me|nos)l[oa]s?|l[oa]s? (?:quiero|tomo|quisiera|querria|pido|pruebo"
     r"|probare|tomare|(?:voy|vamos) a (?:probar|tomar|pedir))|(?:quiero|quisiera|voy a|me gustaria|puedo)"
-    r" (?:probar|tomar|pedir)l[oa]|i'll (?:take|have|try) (?:it|that)|i'd like (?:it|that)|can i (?:have|get|try) (?:it|that))"
+    r" (?:probar|tomar|pedir)l[oa]s?|i'll (?:take|have|try) (?:it|that|them|those)|i'd like (?:it|that|them|those)"
+    r"|can i (?:have|get|try) (?:it|that|them|those))"
 )
 _SAME = r"(?:lo mismo|igual|(?:the )?same)"
 #: What a thing is had with, and no counter sells by itself.
@@ -540,6 +606,14 @@ _LOOSE: Tuple[Tuple[str, re.Pattern[str]], ...] = tuple(
         (TAKE, rf"(?P<asks>{_THAT_ONE}){_CLOSED_ASKED}"),
     )
 )
+#: "Un par, por favor.", "media docena": words that are as good as a number where no name follows them.
+_LIKE_A_NUMBER = (
+    (re.compile(r" (?:media docena|half a dozen|une demi douzaine|ein halbes dutzend)(?= )"), " 6"),
+    (re.compile(r" (?:(?:una|a|one|une|ein) )?(?:docena|dozen|douzaine|dutzend)(?= )"), " 12"),
+    (re.compile(r" (?:un par|a couple|a pair)(?= )"), " 2"),
+)
+#: "Cien, por favor.": the character has to ask.
+_BIG_ONLY = re.compile(rf"^ (?:{_ASK_FOR} )?{_BIG}(?! gracias){_OF_THOSE}{_CLOSED_ASKED}")
 #: "Cancélalo todo", "quita todo": wherever a sentence says it.
 _CLEARS = re.compile(
     rf"(?<![a-z'])(?:(?:{_CANCEL_VERB}|{_CANCEL_IT}) todo(?! (?:menos|excepto|salvo|lo|el (?!pedido)|la|los|las) )"
@@ -557,7 +631,7 @@ _WAITS = re.compile(
     r"(?: (?:[,.!…]|mejor no|mejor nada|nada|no))* $"
 )
 _WHAT_IS_IT = re.compile(
-    r"^ (?:[¿…,] |(?:y|pero|eh|perdon|perdona|and|sorry) )*(?:que (?:es|son|significa|lleva|quiere decir)"
+    r"^ (?:[¿…,] |(?:y|pero|eh|perdon|perdona|and|sorry) )*(?:(?:(?:eso|esto) )?que (?:es|son|significa|lleva|quiere decir)"
     r"(?: (?:eso|esto))?|what's (?:that|it|this)|what is (?:that|it|this))(?: exactamente| exactly)? \? $"
 )
 #: A cancel that does not open what it is said in.
@@ -565,11 +639,13 @@ _LESS_LATER = re.compile(rf"^.* [,.;:…—](?= (?:(?:me|nos) )?{_CANCEL_VERB} (
 _ONE_THING = re.compile(rf"(?:{_CANCEL_STEM}(?:a|e|ar)(?:me|nos)?l[oa]|(?:it|the last one)|olvidal[oa]|never ?mind)$")
 #: "¿En lugar del café, o además?" "En su lugar." "Los dos."
 _IN_ITS_PLACE = re.compile(
-    rf"^ (?:(?:si|yes|no|pues|mejor|{_PLEASE}|,) )*(?:en su lugar|en (?:vez|lugar)(?: de (?:eso|ese|esa))?|en cambio|instead"
-    rf"(?: of (?:it|that))?|in (?:its|their) place|(?:me )?cambi(?:a|e|as|ar)(?:me|nos)?l[oa]|l[oa] cambias|(?:swap|change) (?:it|them)){_CLOSED}"
+    rf"^ (?:(?:si|yes|no(?= ,)|pues|mejor|{_PLEASE}|,) )*(?:en su lugar"
+    r"|en (?:vez|lugar)(?: del otro| de (?:eso|ese|esa|(?:el|la|lo) otr[oa]|algo(?: que (?:ya )?(?:he|habia) pedido)?))?|en cambio"
+    rf"|instead(?: of (?:it|that|the other(?: one)?))?|in (?:its|their) place|(?:me )?cambi(?:a|e|as|ar)(?:me|nos)?l[oa]|l[oa] cambias|(?:swap|change) (?:it|them)){_CLOSED}"
 )
+#: (A no in front of it has a comma: "no, los dos" is not "no quiero los dos".)
 _AS_WELL = re.compile(
-    rf"^ (?:(?:si|yes|no|pues|quiero|queremos|me (?:llevo|quedo(?: con)?|pones?|das?)|(?:pon|ponga|da|de|trae|traiga)(?:me|nos)"
+    rf"^ (?:(?:si|yes|no(?= ,)|pues|vale|claro|venga|bueno|perfecto|genial|exacto|eso es|asi es|ok|okay|entonces|quiero|queremos|me (?:llevo|quedo(?: con)?|pones?|das?)|(?:pon|ponga|da|de|trae|traiga)(?:me|nos)"
     rf"|i'll (?:take|have)|{_PLEASE}|,) )*(?:ademas|tambien|aparte|as well|too|also|in addition"
     rf"|(?P<both>l[oa]s dos(?: cosas)?|amb[oa]s(?: cosas)?|un[oa] de cada(?: un[oa]| cosa)?|both(?: of them)?|one (?:of )?each"
     rf")){_CLOSED}"
@@ -584,15 +660,26 @@ _SAID_YES = re.compile(
     r"(?<![a-z'])(?:si|yes|yeah|yep|sure|claro|por supuesto|vale|venga|ok|okay|okey|de acuerdo|bueno|oui|ja)(?![a-z'])"
 )
 _SAID_ONLY = re.compile(r"(?<![a-z'])(?:solo|solamente|unicamente|only|just|nada mas|no mas)(?![a-z'])")
+#: "Para mí solo el té": the rest is for somebody else.
+_FOR_ONE_OF_US = re.compile(rf"(?<![a-z'])(?:{_FOR_WHOM}|yo|a mi|{PEOPLE}|for (?:me|him|her|them))(?![a-z'])")
 #: Said of some of them, and not of how many there are to be: "solo uno para llevar".
 _SOME_OF_THEM = re.compile(rf"(?<![a-z'])(?:{_SOMEONE}|{_FOR_WHERE})(?![a-z'])")
 #: "Sí, pero el zumo no.", "vale, sin el zumo"
 _YES_BUT = re.compile(
     r"^ (?:(?:pues|bueno|ay|ah|,) )*(?:si|yes|vale|claro|ok|okay)(?: ,)? (?:pero|but|sin|menos|excepto|salvo|without|except)(?= )"
 )
+#: "Sí, pero con un café solo", "vale, pero también un té": more, and the yes holds.
+_YES_BUT_WITH = re.compile(
+    r"^ (?:(?:pues|bueno|ay|ah|,) )*(?:si|yes|vale|claro|ok|okay)(?: ,)? (?:pero|but) (?:(?:quiero|ponme|dame|i want|i'd like) )?"
+    r"(?:con|with|tambien|also|ademas|primero|first|antes|luego|despues)(?= )"
+)
+#: "El café, sí, pero solo."
+_YES_BETWEEN = re.compile(r"(?<=[a-z0-9]) ,? ?(?:si|yes)(?: ,)? (?=(?:pero|but) )")
 #: "Sí, y otro para ella."
 _YES_AND = re.compile(r" (?:si|yes|vale|claro|venga|ok)(?: ,)? (?:y|and)$")
 
+#: What was just named, pointed at: "ponme esa", "me quedo con ese".
+_POINTS = r"(?:es[aeo]s?(?: mism[oa]s?)?|(?:that|this) one|that|those)"
 #: A yes: to "¿te pongo un cruasán?", or after a no ("el zumo no... bueno, sí").
 _FIRM_YES = (
     r"(?:si que l[oa] quiero|claro que si|si insist(?:es|e)|si quiero|si|claro|por supuesto|desde luego|como no|dale|yes"
@@ -601,8 +688,8 @@ _FIRM_YES = (
     rf"|gerne|{_PLEASE}|l[oa] quiero|me apetece|me encantaria|me gustaria|me has convencido|no puedo decir que no"
     r"|i'd love (?:one|that|it|some|to)|go ahead|why not|(?:that |it )?sounds (?:good|great|lovely|perfect|delicious|nice)"
     r"|suena (?:muy )?bien|buena idea|me parece (?:muy )?bien|adelante"
-    r"|(?:me pones?|ponme|dame|deme|quiero|quisiera|traeme|tomare|i'll (?:have|take)) (?:un[oa]|one|it|l[oa])|ponl[oa]"
-    r"|ponmel[oa])"
+    rf"|(?:me pones?|ponme|dame|deme|quiero|quisiera|traeme|tomare|i'll (?:have|take)) (?:un[oa]|one|it|l[oa]|{_POINTS})|ponl[oa]"
+    rf"|ponmel[oa]|me (?:quedo|llevo) (?:con )?{_POINTS}|es[ae]s?(?: mism[oa]s?)?|es[ao]s? mism[oa]s?|(?:that|this) one)"
 )
 _WEAK_YES = r"(?:vale|ok|okay|okey|bueno|perfecto|genial|estupendo|venga|de acuerdo|eso|esta bien|great|perfect|alright)"
 _YES_WORD = _word_of(
@@ -671,9 +758,14 @@ _NOTHING_AFTER_ALL = re.compile(
 )
 #: How a yes goes on: "vale, pero con aceite".
 _AND_HOW = re.compile(
-    r"^(?: ,)?(?: (?:pero|y|but|and))?(?: ,)? (?:con|sin|with|without|que (?:sea|este)|bien|muy|poco|sobre todo)"
+    r"^(?: ,)?(?: (?:pero|y|but|and))?(?: ,)? (?:con|sin|with|without|que (?:no )?(?:sea|este)|bien|muy|poco|sobre todo"
+    r"|calient(?:es?|it[oa]s?)|templad[oa]s?|tibi[oa]s?|fri[oa]s?|fresquit[oa]s?|grandes?|pequen[oa]s?|median[oa]s?|dobles?|en (?:vaso|taza|copa|plato)"
+    r"|rapid(?:o|ito)|hot|warm|cold|large|small|big|medium|quick(?:ly)?)"
     r"(?! (?:tarjeta|efectivo|card|cash)) "
 )
+
+#: "...pero que no esté muy caliente": how it is not to be, and no no.
+_NOT_SO = re.compile(r" que no (?:sea|este)(?= )")
 
 #: Taken out of a sentence to see whether it says anything besides its items.
 _SAYS_NOTHING = tuple(
@@ -714,6 +806,21 @@ def flat(folded: str) -> str:
     return " " + " ".join(text.split()) + " "
 
 
+#: Asks for the words, and not for the thing: "¿cómo pido un café con leche?", 'how do you say "a tea" in Spanish?'
+_HOW_TO_SAY = re.compile(
+    r"(?<![a-z'])(?:como (?:(?:se|te|le|lo|la|os) )?(?:(?:puedo|podria|puede|debo|deberia|tengo que|tendria que|hay que|hago para) )?(?:(?:se|te|le|lo) )?"
+    r"(?:pedir(?:te|le|se)?|pido|pide|piden|pedimos|decir(?:te|le|se)?|digo|dice|dicen|dirias?|llaman?|pronunciar?|pronuncio|escribe|escribo|escribir)"
+    r"|how (?:do|can|would|should|could) (?:i|you|we|one) (?:say|ask for|order|pronounce|spell|write|request)|(?:what's|what is) the (?:spanish )?(?:word|name) for"
+    r"|(?:(?:es|seria|esta) (?:correcto|bien|mejor|mal)|puedo|se puede|podria|deberia|(?:correct|okay|ok|right|fine|better) to|can i|should i) (?:decir|say)"
+    r"|que (?:significa|quiere decir)|what does)(?= )(?! (?:[,.…?!]|eso|esto|it|that)(?= ))"
+)
+
+
+def asks_how_to_say(text: str) -> bool:
+    """Whether the sentence ``text`` (``flat``) asks how something is said: what it names is no order, whatever the words."""
+    return _HOW_TO_SAY.search(text) is not None
+
+
 def only_turns(text: str) -> bool:
     """Whether the sentence ``text`` (``flat``) says nothing but that the next one puts something right."""
     at, turns = 0, False
@@ -724,6 +831,17 @@ def only_turns(text: str) -> bool:
         at, turns = found.end(), turns or found.group("turn") is not None
 
 
+#: Not decided after all, and nothing more to the sentence: "...no sé, déjame pensar", "...espera, que miro la carta". Not "...espera, dos".
+_IN_DOUBT = (
+    r"(?:(?:mm+|hm+|um+|uh+|ay|uy|eh|ah|a ver|pues|bueno|no|well|,|…) )*(?:no (?:lo )?se|no estoy (?:muy |del todo )?segur[oa]|no me decido|espera(?:me)?"
+    r"|i don't know|i'm not (?:so )?sure|not (?:so )?sure|wait|hold on)(?: (?:[,.!…]|dejame|dejeme|deja|que|lo|me|pensar(?:l[oa]|melo)?|pienso|ver|veo|mirar"
+    r"|miro|leo|la carta|el menu|la verdad|un (?:momento|momentito|segundo|poco)|por favor|perdon|aun|todavia|no se|no|let me|think|see|look|at the menu"
+    r"|i need|a (?:moment|minute|second)|yet|please|sorry))* $"
+)
+_DOUBTS_IT = re.compile(rf"^ {_IN_DOUBT}")
+_ENDS_IN_DOUBT = re.compile(rf" (?:,|…) {_IN_DOUBT}")
+
+
 def takes_back(text: str, paused: bool) -> bool:
     """Whether the sentence ``text`` (``flat``) opens with a no to the one before it.
 
@@ -731,7 +849,74 @@ def takes_back(text: str, paused: bool) -> bool:
     plain "no" may as well answer the character.
     """
     found = _NO_TO_THAT.match(text)
-    return paused and _NOTHING_AFTER_ALL.match(text) is not None or found is not None and (paused or bool(found.group("ay")))
+    if paused and (_NOTHING_AFTER_ALL.match(text) is not None or _DOUBTS_IT.match(text) is not None):
+        return True
+    return found is not None and (paused or bool(found.group("ay")))
+
+
+#: "...pero mejor no.", "...no, mejor no.", "...but better not.", to the end of the sentence.
+_THEN_NOT = re.compile(
+    r"(?: (?:pero|but|mais|aber) (?:(?:hoy|ahora|creo que|la verdad|es que|al final|ya|today|now|maybe|actually|i think|i'd|i had) (?:, )?)*"
+    r"(?:(?:mejor )?no(?: (?:l[oa]s? )?quiero)?|mejor (?:nada|l[oa]s? dejo|dejal[oa])|(?:better )?not|never ?mind|dejal[oa]|no importa|olvidal[oa]"
+    r"|forget it|non|nein|lieber nicht)"
+    r"| (?:mejor no|better not|never ?mind|(?:al final|on second thoughts?) (?:, )?(?:no|not))"
+    r"| (?:bueno|no|well) (?:, )?(?:dejal[oa]|olvidal[oa]|forget it))"
+    r"(?: (?:[,.!…]|gracias|muchas gracias|thanks|thank you|hoy|today|por (?:ahora|hoy)|de momento|for now|nada|no|perdon|lo siento|sorry"
+    r"|(?:mejor|quiza|quizas|tal vez|maybe) (?=manana|otro|luego|mas|despues|another|later|tomorrow)"
+    r"|manana|otro dia|otra vez|luego|mas tarde|despues|another (?:day|time)|later|tomorrow))* $"
+)
+
+
+#: What makes somebody think better of it, and no other order.
+_SPEAKS_AGAINST = (
+    r"(?:(?:que|porque|pues|es que|ya que|because|since|cause) )?(?:estoy (?:a dieta|llen[oa]|content[oa] asi)|engordan?|ya (?:he|hemos) (?:comido|desayunado|cenado|merendado"
+    r"|bebido|tomado)|luego no (?:duermo|ceno|como)|(?:ya )?no (?:tengo|tenemos) (?:tanta |mucha |mucho )?(?:hambre|sed|dinero|tiempo)|tengo (?:prisa|que (?:cuidarme|irme))"
+    r"|no (?:debo|deberia|puedo)|(?:me|nos) (?:sienta|cae|sientan|caen) (?:muy )?mal|es (?:muy )?tarde|es (?:muy |demasiado )?car[oa]|es (?:mucho|demasiado)"
+    r"|i'm (?:on a diet|full|late|in a (?:hurry|rush))|i (?:shouldn't|can't|already ate|just ate)|i've (?:just )?(?:eaten|had enough)|it's (?:late|too (?:much|expensive|late))"
+    r"|i (?:don't have|have no) (?:time|money))"
+)
+#: "...pero mejor no, que estoy a dieta.": the no, and then a sentence of its own, which may order something else.
+_NOT_AND = re.compile(
+    r"(?P<no>(?<![a-z'])(?:(?:mejor no|better not|never ?mind|mejor (?:nada|l[oa]s? dejo|dejal[oa])|al final,? no)(?![a-z'])"
+    r"(?:,? (?:gracias|muchas gracias|thanks|thank you|perdon|lo siento|sorry)(?![a-z']))*(?:,(?! (?:(?:solo|mejor|just) )?(?:un[oa]?|dos|tres|one|two)[ .!]*$)"
+    r"|(?= (?:que|porque|pues|es que|because|since) ))"
+    rf"|(?:pero|but) (?:no|not)(?:,? (?:gracias|thanks|thank you))*(?:,(?= {_SPEAKS_AGAINST}(?![a-z']))|(?= (?:que|es que) {_SPEAKS_AGAINST}(?![a-z'])))))(?P<why> .*)$"
+)
+#: "Un cruasán. No, que estoy a dieta.": after a full stop, as a transcript has it, only a no that says why is one to the order.
+_NO_THAT = re.compile(rf"^ (?:(?:ay|uy|ah|oh|bueno|pues|well|,) )*(?:no|nope)(?: ,)? {_SPEAKS_AGAINST}(?![a-z'])")
+
+
+def second_thought(folded: str) -> Tuple[str, str]:
+    """The sentence ``folded`` up to the no that takes it back, and what it goes on with: a reason, or another order."""
+    found = _NOT_AND.search(folded)
+    return (folded, "") if found is None else (folded[: found.end("no")].rstrip(", ") + ".", found.group("why").strip())
+
+
+def says_why_not(text: str) -> bool:
+    """Whether the sentence ``text`` (``flat``) opens with a no and says why: "No, que estoy a dieta", said of an order."""
+    return _NO_THAT.match(text) is not None
+
+
+def takes_itself_back(text: str) -> bool:
+    """Whether the sentence ``text`` (``flat``) ends on a no to what it says: "quería un zumo, pero mejor no"."""
+    return _THEN_NOT.search(text) is not None
+
+
+def ends_in_doubt(text: str) -> bool:
+    """Whether the sentence ``text`` (``flat``) ends undecided: "una tarta, no sé, déjame pensar"."""
+    return _ENDS_IN_DOUBT.search(text) is not None
+
+
+#: "Dos, no, perdón, tres.": a no, and what stands between it and the number that is right.
+_NO_SORRY = re.compile(
+    rf"(?<= no)(?: ,)?(?: (?:perdon|perdona|perdone|digo|espera|espere|no|un (?:momento|segundo)|quiero decir|mejor dicho|lo siento|sorry|wait|hold on|i mean)(?: ,)?)+"
+    rf"(?= {_NUM} (?:[,.!…]|por favor|porfa|gracias|please|thanks))"
+)
+
+
+def without_sorry(text: str) -> str:
+    """``text`` (``flat``) with "no, perdón, tres" as "no, tres"."""
+    return _NO_SORRY.sub(" ,", text)
 
 
 def _number(word: str) -> int:
@@ -739,6 +924,32 @@ def _number(word: str) -> int:
     if word.isdigit():
         return int(word) if 0 < int(word) <= MOST_OF_ONE else 0
     return QUANTITIES[word]
+
+
+def shared_out(order: Order, text: str) -> str:
+    """``text`` (``flat``) with "uno para mí y otro para ella" as the "2" that it comes to.
+
+    After a number it says whose those are, and is left out: "dos, uno para
+    mí y otro para ella" is two. One share by itself is left as it is.
+    """
+    def added(found: Match[str]) -> str:
+        groups = found.groupdict()
+        shares = list(_IN_A_SHARE.finditer(f" {groups['shares']} "))
+        count = sum(_number(each.group("n")) if each.group("n") else 1 for each in shares)
+        if groups.get("total") is None:
+            named = len(shares) < 2 or with_families(order, text[: found.start()] + " ")
+            return found.group(0) if named else f" {count}"
+        total = _number(groups["total"])
+        if groups.get("first") is not None:
+            # Of two people, and not "un té para mí, uno para llevar".
+            two = re.search(_FOR_ONE, groups["shares"]) and re.search(_SOMEONE, groups["first"] + groups["shares"])
+            return f" {total + count}{groups['of']}" if total and (two or len(shares) > 1) else found.group(0)
+        return f" {groups['total']}{groups['of']}{groups['all'] or ''}" if count <= total else found.group(0)
+
+    text = _WHOM_FIRST.sub(r" \g<n> \g<whom>", text)
+    for pattern in _SHARED_OUT:
+        text = pattern.sub(added, text)
+    return text
 
 
 def _own_clause(left: str) -> str:
@@ -808,6 +1019,9 @@ class _Lead:
     yes: bool = False
     #: In place of something the line does not name: "ay, no, un té".
     instead: bool = False
+    #: "Quería decir un té", and "lo siento, un té".
+    wrong: bool = False
+    sorry: bool = False
     #: "Cóbrame un té": asks for it, if it is not on the bill.
     charges: bool = False
     #: "Me encantaría": what comes after it may still turn it down.
@@ -847,6 +1061,7 @@ class _After:
     recount: Optional[int] = None
     #: "Un cruasán, no dos."
     only: bool = False
+    single: bool = False
     #: "Para cada uno", and "para todos".
     each: bool = False
     shared: bool = False
@@ -1027,7 +1242,7 @@ class SpacedReader:
             # belongs to what was said before.
             if first and out.joint in ("and", "or", "with") and not crossed:
                 out.kind = _ASKED if self._asks_in(_own_clause(left)) else _UNKNOWN
-                if out.kind == _UNKNOWN and out.joint == "and" and _COUNTED_THING.search(left):
+                if out.kind == _UNKNOWN and out.joint == "and" and (_COUNTED_THING.search(left) or _BILL_OR_MENU.search(left)):
                     out.kind = _OPEN
             elif crossed or out.joint:
                 out.kind = _OPEN if first else _LISTED
@@ -1177,6 +1392,8 @@ class SpacedReader:
             before, word = left[:found.start()], found.group(0).strip()
             rather = word in ("mejor", "better", "lieber", "plutot", "rather", "instead")
             out.fixes, out.prefers = True, out.prefers or rather
+            out.wrong = out.wrong or _WRONG_WORD.fullmatch(word) is not None
+            out.sorry = out.sorry or word in ("perdon", "lo siento", "lo siento mucho", "sorry", "pardon", "entschuldigung", "o sea", "es decir")
             # "O mejor un té": it is put in the place of the one before, not beside it.
             either = re.search(r"(?<![a-z'])(?:o|u|or|ou|oder) (?:, )?$", before)
             return before[:either.start()] if either is not None else before, not rather
@@ -1194,8 +1411,9 @@ class SpacedReader:
             return left[:found.start()], re.match(_THANKS, found.group(0)) is not None
         found = _ANSWERS_NO.search(left)
         if found is not None:
-            # Past a comma, a no answers or takes back what came before.
-            out.fixes = out.refuses = True
+            # Past a comma, a no answers or takes back what came before. "No, no... bueno, sí, un té" is a yes.
+            if not out.affirmed:
+                out.fixes = out.refuses = True
             return left[:found.start()], True
         found = _AND_BEFORE.search(left)
         if found is not None:
@@ -1247,6 +1465,10 @@ class SpacedReader:
             if found is not None:
                 left = left[found.end():]
                 continue
+            found = _ONLY_AFTER.search(left)
+            if found is not None and counted and not takes_milk(self.order, name.item.id):
+                out.only, out.single, left = True, True, left[found.end():]
+                continue
             found = _HOW_IT_IS.search(left)
             if found is not None and _LESS_AFTER.search(left) is None:
                 out.described, left = True, left[found.end():]
@@ -1294,6 +1516,7 @@ class SpacedReader:
             return out
         for pattern, kind in (
             (_YES_AFTER, YES), (_ORDERED_BEFORE, KEEP), (_ASKED_AFTER, WHAT), (_TASTE_AFTER, NAME), (_IS_AFTER, NAME),
+            (_ELSEWHERE_AFTER, NAME),
             *((pattern, WHAT) for pattern in self.asks_about),
         ):
             found = pattern.search(left)
@@ -1323,13 +1546,19 @@ _LIKING_BEFORE = _ends(_LIKING)
 _MISSING_BEFORE = _ends(_MISSING)
 _NO_WITH_BEFORE = _ends(_NO_WITH)
 _NO_BEFORE = _ends(_NO_WORD)
-_ONLY_BEFORE = _ends(r"(?:solo|solamente|unicamente|tan solo|only|just|seulement|nur)")
+_ONLY_BEFORE = _ends(
+    r"(?:solo|solamente|unicamente|tan solo|only|just|seulement|nur|(?:no (?:quiero|queremos|necesito) )?nada mas que)"
+)
 _ANSWERS_NO = _ends(r"(?:no|not|nope|nah|non|nein)")
 _THAT_BEFORE = _ends(_CANCEL_THAT)
 #: Said of nearly anything: "un zumo con hielo", "una tarta con leche" are the item all the same.
 _WITH_ANYTHING = frozenset({
     "la", "el", "los", "las", "mi", "the", "hielo", "azucar", "leche", "limon", "ice", "sugar", "milk", "lemon",
+    "miel", "sacarina", "canela", "agua", "honey", "cuidado", "mucho", "mucha", "poco", "poca", "bastante", "mas", "more",
     "cuenta", "lista", "pedido", "orden", "bill", "list", "order",
+    # Where it is from, or what it is for: "la tarta de la casa", "una tostada de desayuno".
+    "casa", "siempre", "hoy", "dia", "aqui", "verdad", "algo", "que", "cual", "tu", "su", "nuestro", "nuestra", "vuestro", "vuestra",
+    "postre", "desayuno", "almuerzo", "merienda", "cena", "house", "today", "breakfast", "lunch", "dessert",
 })
 
 
@@ -1354,7 +1583,11 @@ def another_kind(name: Named, text: str) -> bool:
 
 
 def _another_kind(item: OrderItem, name: str, text: str) -> bool:
-    """Whether what follows makes ``name`` something the menu does not have.
+    return what_kind(item, name, text) is not None
+
+
+def what_kind(item: OrderItem, name: str, text: str) -> Optional[str]:
+    """What follows ``name`` and makes it something the menu does not have, or None.
 
     "Zumo" alone is the menu's "zumo de naranja"; "zumo de manzana" is not.
     """
@@ -1364,11 +1597,9 @@ def _another_kind(item: OrderItem, name: str, text: str) -> bool:
     longer = [words for words in longer if len(words) > 1 and words[0] in ("de", "con", "of", "with", "al", "a")]
     found = re.match(r"^ (de|con|of|with|al|a) (?:(?:la|el|los|las) )?([a-z']+) ", text)
     if not longer or found is None or found.group(1) not in {words[0] for words in longer}:
-        return False
+        return None
     word = found.group(2)
-    return not (
-        word in _WITH_ANYTHING or word in QUANTITIES or any(word in words for words in longer)
-    )
+    return None if word in _WITH_ANYTHING or word in QUANTITIES or any(word in words for words in longer) else word
 
 
 # ---------------------------------------------------------------------------
@@ -1423,8 +1654,12 @@ class _Sentence:
         if spared:
             out.append(Loose(CLEAR, but=spared))
         for index, entry in enumerate(self.said):
-            if not spared:
-                out.extend(loose(self.between[index], within=True))
+            ahead = loose(self.between[index], within=True) if not spared else []
+            if not index and self.kinds[0] == _UNKNOWN and entry.does == NAME and entry.joined and entry.count and not (
+                entry.other or entry.unclear or self.asked[0] or self.afters[0].kind
+            ) and any(isinstance(said, Loose) and said.does == TAKE and said.count for said in ahead):
+                entry.does = WANT  # "¿Te pongo un cruasán?" "Uno y un té."
+            out.extend(ahead)
             if self.leads[index].kind == _FOR_THAT and not index:
                 out.append(Loose(BACK, one=True, swaps=True))
             out.append(entry)
@@ -1494,12 +1729,18 @@ class _Sentence:
         out = Said(
             name.item.id, NAME, count, more=more, joined=listed,
             only=lead.only or after.only or ends and count is not None,
+            single=after.single and not lead.only,
             fixes=(lead.fixes or lead.instead) and not listed or rather, refuses=lead.refuses, affirmed=lead.affirmed,
             # "No, con leche": the other coffee makes way for it.
             instead=(lead.instead or ends or lead.prefers and lead.only or lead.part and lead.fixes) and not listed,
             theirs=lead.theirs or after.theirs, part=lead.part, rest=lead.rest, rather=rather,
             the=lead.definite and count is None, several=count is None and is_plural(name.name, name.item),
+            detailed=not after.ends or after.described or _FOR_ONE_OF_US.search(f"{lead.said}{self.gaps[index]}") is not None,
+            goes_on=not after.ends,
             listed=kind == _OPEN and count is None and listed and not (self.polite or lead.affirmed or lead.yes),
+            also=not index and lead.joint != "with" and listed,
+            wrong=lead.wrong and not index and not listed,
+            sorry=lead.sorry and not index and not listed and (kind == _OPEN and not self.polite or "lo siento" in lead.said),
         )
         taste = kind == _LIKED or index > 0 and self.afters[index - 1].taste
         how_many = lead.some or count == 0 or out.several and not lead.definite
@@ -1565,8 +1806,9 @@ class _Sentence:
                 out.does = WANT if sure else KEEP
         if out.does == WANT:
             out.if_none = self._if_none(index)
-        if out.does == WANT and _BUT_NOT.match(self.gaps[index]) and (count is None or lead.wishes):
-            out.does = NAME  # "I'd love the cake, but I'm stuffed"
+        but_not = _BUT_NOT.match(self.gaps[index]) is not None and (count is None or lead.wishes)
+        if out.does == WANT and (but_not or _BUT_NEVER.match(self.gaps[index]) is not None):
+            out.does, out.unwanted = NAME, True  # "I'd love the cake, but I'm stuffed"
         if out.does == WANT and _ANOTHER_TIME_AFTER.search(re.split(r"[,;:….!?¿—]", self.gaps[index])[0] + " "):
             out.does = NAME
         return out
@@ -1635,8 +1877,10 @@ class _Sentence:
                 or lead.kind == _REFERRED and lead.refers in ("por", "for") and entry.count
             ):
                 before.does, entry.does, entry.more = DROP, WANT, True
-            asked = self.afters[index].kind == WHAT and _THEY_COST.search(self.gaps[index]) and self._headed_by(index) == _OPEN
-            if lead.kind == _LISTED and lead.joint == "and" and (_THEY_ARE.search(self.gaps[index]) or asked):
+            alike = (lead.count is not None) == (leads[index - 1].count is not None)
+            costs = _THEY_COST.search(self.gaps[index]) or alike and _IT_COSTS.search(self.gaps[index])
+            asked = self.afters[index].kind == WHAT and costs and self._headed_by(index) == _OPEN
+            if lead.kind == _LISTED and lead.joint in ("and", "with") and (_THEY_ARE.search(self.gaps[index]) or asked):
                 # "Un cortado y un café con leche no son lo mismo", "un zumo y una tostada cuánto cuestan"
                 for at in range(index, -1, -1):
                     said[at].does, said[at].unclear = NAME, ""
@@ -1703,6 +1947,8 @@ def loose(text: str, within: bool = False) -> List[Heard]:
     """
     if not text.strip(" ,.!…"):
         return []
+    for pattern, number in _LIKE_A_NUMBER:
+        text = pattern.sub(number, text)
     for pattern, rest in ((_CLEARS_REST, True), (_CLEARS, False)):
         found = pattern.search(text)
         if found is not None:
@@ -1730,6 +1976,8 @@ def loose(text: str, within: bool = False) -> List[Heard]:
     no = _SAID_NO.search(opening) is not None
     yes = not no and _SAID_YES.search(opening) is not None
     only = _SAID_ONLY.search(opening + rest) is not None
+    if _BIG_ONLY.match(rest) is not None:
+        return [Loose(TAKE, 0)] if not refusing and not within else []
     for does, pattern in _LOOSE:
         found = pattern.match(rest)
         if found is None:
@@ -1800,6 +2048,16 @@ def agrees_but(text: str) -> bool:
     return _YES_BUT.search(text) is not None
 
 
+def agrees_with(text: str) -> bool:
+    """Whether the sentence ``text`` (``flat``) is a yes, with something else besides: "sí, pero con un café solo"."""
+    return _YES_BUT_WITH.search(text) is not None
+
+
+def without_a_yes_between(text: str) -> str:
+    """``text`` (``flat``) with "el café, sí, pero solo" as "el café, pero solo"."""
+    return _YES_BETWEEN.sub(" , ", text)
+
+
 def _place_or_both(text: str) -> List[Heard]:
     """"En su lugar" or "los dos", where ``text`` says no more than that."""
     for pattern, swaps in ((_IN_ITS_PLACE, True), (_AS_WELL, False)):
@@ -1820,7 +2078,7 @@ def _answer(text: str) -> List[Heard]:
         return [Loose(DECLINE)]
     if len(said.split()) > 16 or _NOT_NOW.search(said):
         return []
-    at, firm, weak, count = 0, False, False, None
+    at, firm, weak, count, how = 0, False, False, None, False
     while said[at:].strip():
         goes_on = _YES_GOES_ON.match(said, at) if firm or weak else None
         if goes_on is not None and (firm or goes_on.group("and") and _ACCEPTS_FIRST.search(said[:at])):
@@ -1828,7 +2086,8 @@ def _answer(text: str) -> List[Heard]:
             continue
         found = _YES_WORD.match(said, at) if not _ENOUGH.match(said[at + 1:]) else None
         if found is None:
-            if (firm or weak or count) and _AND_HOW.match(said[at:]) and not _ENOUGH.search(said[at:]):
+            if (firm or weak or count) and _AND_HOW.match(said[at:]) and not _ENOUGH.search(_NOT_SO.sub(" ", said[at:])):
+                how = True
                 break
             return []
         at = found.end()
@@ -1836,7 +2095,7 @@ def _answer(text: str) -> List[Heard]:
         if found.group("n"):
             count = 0 if found.group("or") else _number(found.group("n"))  # "sí, uno o dos"
     if count is not None:
-        return [Loose(TAKE, count)]
+        return [Loose(TAKE, count, how=how)]
     if not firm and not weak:
         return []
     return [Loose(YES, firm=firm, after_all=_YES_AFTER_ALL.search(text) is not None)]

@@ -200,7 +200,7 @@ logic:
     - "Diane never named a figure of her own. Every number she said was one you had said first."
     - "Impression and Rapport are how the meeting felt to Diane. They set her tone. An Impression under 15 ended the meeting early; nothing else about them decided the outcome."
   npc_rules:
-    - "You name no figure of your own: no counter-offer, no percentage, no budget number. The only figures you may say are ones the employee has said."
+    - "You name no figure of your own: no counter-offer, no percentage, no budget number. The only figures you may say are ones the employee has said. Asked for the budget or a range, say that the number has to come from them."
     - "You never promise an outcome, and you do not say what you will do with the request until the RULING closes the meeting. Asked before then, say you will tell them before you finish."
     - "Ask one question per reply, and only the question the RULING gives you."
   moves:
@@ -313,6 +313,7 @@ logic:
         what they are doing now that was not.
       advance_on: [any_reply]
       after_replies: 2
+      wants_answer: true
       line:
         - "Walk me through where you're coming from."
         - "Give me one specific. What was in the role when you started, and what are you doing now that wasn't?"
@@ -327,6 +328,7 @@ logic:
       advance_on: [named_number, any_reply]
       after_replies: 2
       counts_earlier: true
+      wants_answer: true
       line:
         - "What number are you thinking about? Give me a range."
         - "I can't take a feeling upward. What's the number?"
@@ -343,6 +345,7 @@ logic:
       advance_on: [gave_basis, any_reply]
       after_replies: 2
       counts_earlier: true
+      wants_answer: true
       line:
         - "Where does that number come from? What is it based on?"
         - "I need something behind the number. What is it based on?"
@@ -358,15 +361,15 @@ logic:
     - id: next_steps
       label: What happens next
       instruction: >-
-        React honestly to how the employee answered your pushback: warmer if
-        the answer was about the business, cooler if it was about personal
-        need. Then ask whether there is anything else you should have before
-        you decide what to do with this.
+        React in a sentence to how the employee answered your pushback: warmly
+        if the answer was about the business, coolly if it was about personal
+        need. Do not ask which it was. Then ask: "Is there anything else I
+        should have before I decide what to do with this?"
       follow_up: >-
         React in a clause to what the employee added, and say you have what
         you need. Then ask one last question, and not whether there is
-        anything else: if you take this to your own manager, what is the one
-        thing they want you to say?
+        anything else: "If I take this to my own manager, what's the one thing
+        you want me to say?"
       advance_on: [any_reply]
       after_replies: 2
       ends: success
@@ -394,6 +397,8 @@ logic:
         - "I appreciate you bringing this to me. I don't have something I can act on yet, so I'll flag it for the next review cycle."
         - "Thanks for raising it. As it stands I can't take this upward. Let's pick it up at the next review cycle."
   numbers:
+    # A salary said without its dollar sign: "a hundred and five thousand?"
+    check: [20000, 999999]
     strict_money: true
     percent: true
     fallback:

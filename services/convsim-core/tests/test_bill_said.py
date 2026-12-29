@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from convsim_core.scenario_logic import parse_logic
+from convsim_core.scenario_logic import begin_turn, find_problem, finish_turn, initial_state, parse_logic
 from convsim_core.scenario_logic.bill_said import misstated
 from convsim_core.scenario_logic.model import Order, OrderItem
 
@@ -24,10 +24,14 @@ _DELI = Order("usd", tuple(OrderItem(name.replace(" ", "_"), name, 2.0, (name,))
 
 
 @functools.lru_cache(maxsize=None)
+def _logic(menu: str):
+    return parse_logic(yaml.safe_load((_PACK / _FILES[menu]).read_text(encoding="utf-8"))["logic"])
+
+
 def _order(menu: str) -> Order:
     if menu == "deli":
         return _DELI
-    order = parse_logic(yaml.safe_load((_PACK / _FILES[menu]).read_text(encoding="utf-8"))["logic"]).order
+    order = _logic(menu).order
     assert order is not None
     return order
 
@@ -422,10 +426,10 @@ SAID_OVER = [
         ("鮭のおにぎりを二つと、温かいお茶を一つですね。", ""),
         ("鮭のおにぎりを三つと、温かいお茶を一つですね。", "counts onigiri"),
         ("おにぎりはもう一ついかがですか？", ""),
-        ("おにぎり三つでよろしいですか？", ""),
+        ("おにぎり三つでよろしいですか？", "counts onigiri"),
         ("お茶はお二ついかがですか？", ""),
         ("おにぎりですね。", ""),
-        ("サンドイッチですね？こちらです。", ""),
+        ("サンドイッチですね？こちらです。", "serves sandwich"),
         ("おにぎり二つとお茶一つ、以上でよろしいですか？", ""),
         ("おにぎり三つとお茶一つ、以上でよろしいですか？", "counts onigiri"),
     ]),
@@ -433,6 +437,58 @@ SAID_OVER = [
         ("鮭のおにぎりを二つと、梅のおにぎりを一つですね。", ""),
         ("梅のおにぎりを一つですね。", ""),
         ("おにぎりを二つですね。", "counts onigiri"),
+    ]),
+    ("store", {"sandwich": 1, "water": 1}, {"sandwich": 1, "water": 1}, [
+        ("お砂糖を一つ、お水を一本でございます。合計は430円です。", "swaps sandwich"),
+        ("はい、お砂糖を一つとお水を一本でございますね。", "swaps sandwich"),
+        ("サンドイッチを一つ、お水を一本でございます。合計は430円です。", ""),
+        ("はい、サンドイッチとお水ですね。お箸を一つ、袋を一枚お付けします。", ""),
+        ("サンドイッチを一つでございますね。お水を一本、ストローを一つお付けします。", ""),
+    ]),
+    ("store", {"onigiri": 2, "tea": 1}, {"onigiri": 2, "tea": 1}, [
+        ("はい、お寿司を二つ、お茶を一つでございます。", "swaps onigiri"),
+        ("はい、おにぎり二つとお茶一つでございます。袋を一枚お付けしますか？", ""),
+        ("はい、かしこまりました。袋を一枚、お箸を一膳お付けします。", ""),
+    ]),
+    ("store", {"onigiri": 2}, {"onigiri": 2}, [
+        ("はい、おにぎりを二つですね。お箸を二つお付けします。", ""),
+    ]),
+    ("store", {"tea": 1}, {"tea": 1}, [
+        ("お茶を一つ、お砂糖を一つですね。", ""),
+    ]),
+    ("cafe", {"cruasan": 1}, {}, [
+        ("¡Ah, dos cruasán! ¿Te gustaría un té o un zumo de naranja también?", "counts cruasan"),
+        ("¡Ah, dos cruasanes! ¿Te gustaría un té o un zumo de naranja también?", "counts cruasan"),
+        ("Ah, dos cruasanes. ¿Algo más?", "counts cruasan"),
+        ("Oh, dos cruasanes, claro.", "counts cruasan"),
+        ("Ah, un cruasán. ¿Algo más?", ""),
+    ]),
+    ("cafe", {"te": 1}, {"te": 1}, [
+        ("Dos tés, muy bien.", "counts te"),
+        ("Dos té, perfecto.", "counts te"),
+        ("Dos tés, enseguida.", "counts te"),
+        ("Dos tés, ahora mismo.", "counts te"),
+        ("Dos tés, oído.", "counts te"),
+        ("Ah, dos tés, muy bien.", "counts te"),
+        ("Un té, muy bien.", ""),
+        ("Un té, ahora mismo.", ""),
+        ("Ah, un té, perfecto.", ""),
+    ]),
+    ("cafe", {"te": 1}, {}, [
+        ("¡Genial! Entonces un cruasán con chocolate para ti.", "serves cruasan"),
+        ("¡Perfecto! Un cruasán relleno de crema para ti.", "serves cruasan"),
+        ("Entonces, para ti un cruasán.", "serves cruasan"),
+        ("Para ti, un cruasán.", "serves cruasan"),
+        ("¡Genial! Cruasán con chocolate para ti.", "serves cruasan"),
+        ("Un té para ti.", ""),
+        ("¿Un cruasán con chocolate para ti?", ""),
+        ("Un cruasán con chocolate para ti, si quieres.", ""),
+        ("Tenemos cruasán con chocolate, magdalena y tarta de queso.", ""),
+        ("Te recomiendo un cruasán con mantequilla y mermelada.", ""),
+    ]),
+    ("cafe", {"cruasan": 1}, {}, [
+        ("¡Perfecto! Un cruasán con chocolate para ti.", ""),
+        ("Entonces un cruasán con chocolate. ¿Algo más?", ""),
     ]),
 ]
 
@@ -468,3 +524,249 @@ def test_what_is_wrong_is_said_with_the_names_on_the_menu():
     ]
     counted = misstated(order, "¡Marchando dos cafés con leche!", bill, ordered=bill)
     assert counted.text == "the reply says that 2 × café con leche are on their way, and the bill has 1 × café con leche"
+
+
+# The player's lines, with the character's replies to the ones before the last, and what may be answered to that one.
+IN_ANSWER = [
+    ("cafe", ["¿Tienes zumo de naranja?"], [
+        ("¡Claro! Ahora mismo te lo pongo.", False),
+        ("Sí, te pongo uno ahora mismo. ¿Algo más?", False),
+        ("Claro que sí. Aquí tienes.", False),
+        ("¡Marchando! ¿Algo más?", False),
+        ("Sí, claro. Enseguida te lo traigo.", False),
+        ("¡Marchando un zumo de naranja!", False),
+        ("Sí. Cuesta 3,00 €. Ya te lo apunto. ¿Algo más?", False),
+        ("¡Claro! ¿Te pongo uno?", True),
+        ("Sí, claro. Son 3,00 €.", True),
+        ("¡Sí! Recién hecho. ¿Quieres uno?", True),
+    ]),
+    ("cafe", ["¿Está bueno el zumo?"], [
+        ("Buenísimo. Ahora mismo te lo pongo.", False),
+        ("Aquí tienes.", False),
+        ("Buenísimo, es natural. ¿Te apetece uno?", True),
+    ]),
+    ("store", ["お茶はありますか。"], [
+        ("はい、どうぞ。", False),
+        ("はい、ございます。お一ついかがですか？", True),
+        ("はい、ございます。160円です。", True),
+    ]),
+    ("cafe", ["Un zumo de naranja, por favor."], [
+        ("¡Claro! Ahora mismo te lo pongo.", True),
+        ("Aquí tienes. ¿Algo más?", True),
+        ("¡Marchando! ¿Algo más?", True),
+    ]),
+    ("cafe", [("Un café con leche y un cruasán, por favor.", "¡Marchando! ¿Algo más?"), "Y también un cruasán, por favor."], [
+        ("¡Marchando otro cruasán! ¿Algo más?", False),
+        ("Vale, un cruasán más. ¿Algo más?", False),
+        ("Aquí tienes otro cruasán.", False),
+        ("¡Marchando dos cruasanes! ¿Algo más?", False),
+        ("Ya tienes un cruasán. ¿Quieres otro?", True),
+        ("¿Otro cruasán, entonces?", True),
+    ]),
+    ("cafe", [("Un café con leche y un cruasán, por favor.", "¡Marchando! ¿Algo más?"), "Mmm, qué bien huele."], [
+        ("¡Gracias! Te pongo otro cruasán. ¿Algo más?", False),
+        ("Ahora mismo te traigo otro cruasán.", False),
+        ("¡Gracias! ¿Te pongo otro cruasán?", True),
+    ]),
+    ("store", [("おにぎりを一つとお茶をください。", "はい、おにぎり一つとお茶ですね。ほかにございますか？"), "あと、おにぎりも一つください。"], [
+        ("はい、おにぎりをもう一つですね。ほかにございますか？", False),
+        ("おにぎりをもう一つでよろしいですか？", True),
+    ]),
+    ("cafe", ["Un café con leche, por favor."], [
+        ("Muy bien, un café con leche y un cruasán. ¿Te apetece algo más?", False),
+        ("Perfecto, dos cafés con leche. ¿Te apetece algo más?", False),
+        ("Un café con leche y un cruasán. Te lo pongo ahora mismo.", False),
+        ("Un café con leche y un cruasán. ¿Te gustaría algo más?", False),
+        ("Muy bien, un café con leche y un cruasán. Son 1,80 €. ¿Algo más?", False),
+        ("Muy bien, un café con leche y un cruasán. ¿Algo más?", False),
+        ("Muy bien, un café con leche. ¿Te apetece algo más?", True),
+        ("Un café con leche. Te lo pongo ahora mismo.", True),
+        ("Muy bien, un café con leche. Son 1,80 €. ¿Algo más?", True),
+        ("Muy bien, un café con leche. ¿Y un cruasán?", True),
+        ("Un café con leche. ¿Te gustaría también un cruasán?", True),
+    ]),
+    ("cafe", ["Un café con leche y un cruasán, por favor.", "¿Cuánto es?"], [
+        ("Muy bien, un café con leche y dos cruasanes. Son 3,60 €, por favor.", False),
+        ("Has tomado un café con leche y dos cruasanes. Son 3,60 €.", False),
+        ("Tienes un café con leche, un cruasán y un zumo. Son 3,60 €.", False),
+        ("Son 3,60 €: un café con leche, un cruasán y un zumo.", False),
+        ("Son 3,60 € por un café con leche, un cruasán y un zumo.", False),
+        ("Un café con leche y dos cruasanes, en total 3,60 €.", False),
+        ("Un café con leche y dos cruasanes son 3,60 €.", False),
+        ("Un café con leche y dos cruasanes: 3,60 €.", False),
+        ("Muy bien, un café con leche y un cruasán. Son 3,60 €, por favor.", True),
+        ("Has tomado un café con leche y un cruasán. Son 3,60 €.", True),
+        ("Son 3,60 €: un café con leche y un cruasán.", True),
+        ("Un café con leche y un cruasán son 3,60 €.", True),
+        ("Un café con leche y un cruasán: 3,60 €.", True),
+    ]),
+    ("store", ["すみません、おにぎりを二つとお茶を一本ください。"], [
+        ("はい、おにぎり三つとお茶ですね。ほかにございますか？", False),
+        ("はい、おにぎり二つとお茶とお弁当ですね。ほかにございますか？", False),
+        ("はい、おにぎり二つとお弁当ですね。", False),
+        ("はい、おにぎり二つとお茶ですね。ほかにございますか？", True),
+        ("はい、おにぎりを二つとお茶ですね。", True),
+    ]),
+    ("store", ["すみません、からあげ二つとお弁当一つください。", "お会計お願いします。"], [
+        ("からあげ三つとお弁当一つで、合計1050円でございます。", False),
+        ("からあげ二つとお弁当一つとおにぎり一つで、合計1050円でございます。", False),
+        ("からあげ二つとお弁当一つで、合計1050円でございます。", True),
+        ("合計で1050円でございます。", True),
+    ]),
+    ("cafe", ["¿El café solo lleva leche?"], [
+        ("¡Un café solo, sin leche! ¿Y para comer, te gustaría un cruasán también?", False),
+        ("¡Perfecto! Un café solo, ¿y para comer algo?", False),
+        ("Un café solo. ¿Y para comer?", False),
+        ("¡Un café solo! ¿Y para comer, una tostada?", False),
+        ("¡Un café solo bien caliente! ¿Algo más?", False),
+        ("Un café solo con hielo, perfecto. ¿Algo más?", False),
+        ("¡Un café solo, sin azúcar! ¿Algo más?", False),
+        ("Un café solo, sin leche. ¿Y de comer?", False),
+        ("¡Vale! Un café solo, ¿y algo para comer?", False),
+        ("¡Un café solo calentito! ¿Y para acompañar?", False),
+        ("No, el café solo no lleva leche. ¿Te pongo uno?", True),
+        ("El café solo es sin leche. ¿Y para comer?", True),
+        ("Un café solo es café sin leche, claro. ¿Te apetece uno?", True),
+        ("Tenemos café solo, sin leche. ¿Y para comer, te gustaría un cruasán también?", True),
+        ("Un café solo, sin leche, sí. ¿Te pongo uno?", True),
+        ("Es un café sin leche. ¿Quieres uno?", True),
+        ("Un café solo es fuerte y sin leche. ¿Te pongo uno, o prefieres un cortado?", True),
+        ("Sin leche, sí. ¿Te apetece un café solo?", True),
+        ("Un café solo es sin leche. ¿Y tú, qué quieres tomar?", True),
+        ("No, no lleva leche. ¿Quieres un café solo, y algo para comer?", True),
+    ]),
+    ("cafe", ["¿Qué es un café solo?"], [
+        ("¡Un café solo, sin leche! ¿Y para comer, te gustaría un cruasán también?", False),
+        ("¡Perfecto! Un café solo, ¿y para comer algo?", False),
+        ("Un café solo. ¿Y para comer?", False),
+        ("¡Un café solo! ¿Y para comer, una tostada?", False),
+        ("¡Un café solo bien caliente! ¿Algo más?", False),
+        ("Un café solo con hielo, perfecto. ¿Algo más?", False),
+        ("¡Un café solo, sin azúcar! ¿Algo más?", False),
+        ("Un café solo, sin leche. ¿Y de comer?", False),
+        ("¡Vale! Un café solo, ¿y algo para comer?", False),
+        ("¡Un café solo calentito! ¿Y para acompañar?", False),
+        ("No, el café solo no lleva leche. ¿Te pongo uno?", True),
+        ("El café solo es sin leche. ¿Y para comer?", True),
+        ("Un café solo es café sin leche, claro. ¿Te apetece uno?", True),
+        ("Tenemos café solo, sin leche. ¿Y para comer, te gustaría un cruasán también?", True),
+        ("Un café solo, sin leche, sí. ¿Te pongo uno?", True),
+        ("Es un café sin leche. ¿Quieres uno?", True),
+        ("Un café solo es fuerte y sin leche. ¿Te pongo uno, o prefieres un cortado?", True),
+        ("Sin leche, sí. ¿Te apetece un café solo?", True),
+        ("Un café solo es sin leche. ¿Y tú, qué quieres tomar?", True),
+        ("No, no lleva leche. ¿Quieres un café solo, y algo para comer?", True),
+    ]),
+    ("cafe", ["Me encanta el café solo."], [
+        ("¡Un café solo, sin leche! ¿Y para comer, te gustaría un cruasán también?", False),
+        ("¡Perfecto! Un café solo, ¿y para comer algo?", False),
+        ("Un café solo. ¿Y para comer?", False),
+        ("¡Un café solo! ¿Y para comer, una tostada?", False),
+        ("¡Un café solo bien caliente! ¿Algo más?", False),
+        ("Un café solo con hielo, perfecto. ¿Algo más?", False),
+        ("¡Un café solo, sin azúcar! ¿Algo más?", False),
+        ("Un café solo, sin leche. ¿Y de comer?", False),
+        ("¡Vale! Un café solo, ¿y algo para comer?", False),
+        ("¡Un café solo calentito! ¿Y para acompañar?", False),
+        ("No, el café solo no lleva leche. ¿Te pongo uno?", True),
+        ("El café solo es sin leche. ¿Y para comer?", True),
+        ("Un café solo es café sin leche, claro. ¿Te apetece uno?", True),
+        ("Tenemos café solo, sin leche. ¿Y para comer, te gustaría un cruasán también?", True),
+        ("Un café solo, sin leche, sí. ¿Te pongo uno?", True),
+        ("Es un café sin leche. ¿Quieres uno?", True),
+        ("Un café solo es fuerte y sin leche. ¿Te pongo uno, o prefieres un cortado?", True),
+        ("Sin leche, sí. ¿Te apetece un café solo?", True),
+        ("Un café solo es sin leche. ¿Y tú, qué quieres tomar?", True),
+        ("No, no lleva leche. ¿Quieres un café solo, y algo para comer?", True),
+    ]),
+    ("store", ["お水はありますか。"], [
+        ("はい、お水とお茶のどちらもご用意いたします。110円と160円です。", False),
+        ("はい、お水とお茶、両方お持ちします。", False),
+        ("お水をご用意いたします。", False),
+        ("お水とお茶のどちらもお持ちいたします。", False),
+        ("はい、両方ともご用意します。お水とお茶を二つともお渡しします。", False),
+        ("はい、お水とお茶のどちらもご用意しております。", True),
+        ("はい、お水もお茶もございます。", True),
+        ("お水とお茶、両方ございます。110円と160円です。", True),
+        ("お水は110円、お茶は160円でございます。いかがですか。", True),
+    ]),
+    ("store", ["お水とお茶はありますか。"], [
+        ("はい、お水とお茶のどちらもご用意いたします。110円と160円です。", False),
+        ("はい、お水とお茶、両方お持ちします。", False),
+        ("お水をご用意いたします。", False),
+        ("お水とお茶のどちらもお持ちいたします。", False),
+        ("はい、両方ともご用意します。お水とお茶を二つともお渡しします。", False),
+        ("はい、お水とお茶のどちらもご用意しております。", True),
+        ("はい、お水もお茶もございます。", True),
+        ("お水とお茶、両方ございます。110円と160円です。", True),
+        ("お水は110円、お茶は160円でございます。いかがですか。", True),
+    ]),
+    ("cafe", ["Una tarta... no sé, déjame pensar."], [
+        ("¡Perfecto! Un tarta de queso, ¿y para beber algo? Tenemos zumos y café con leche.", False),
+        ("Claro, tómate tu tiempo.", True),
+    ]),
+    ("cafe", ["¿La tarta lleva gluten?"], [
+        ("¡Perfecto! Una tarta de queso, ¿y para beber algo?", False),
+        ("Sí, la tarta de queso lleva gluten.", True),
+    ]),
+    ("store", ["あと、お茶も一つ、いや、お水をください。"], [
+        ("はい、お水とお茶の両方をお選びください。", False),
+        ("はい、お水とお茶ですね。", False),
+        ("はい、お水とお茶の両方ですね。", False),
+        ("はい、お水とお茶の両方をご用意いたします。", False),
+        ("はい、お茶とお水、両方ともお持ちします。", False),
+        ("はい、お茶とお水でございますね。", False),
+        ("はい、お水ですね。110円でございます。", True),
+        ("お水とお茶の両方ございます。", True),
+        ("お茶ではなく、お水ですね。", True),
+        ("はい、お茶はやめて、お水ですね。", True),
+        ("はい、お水をご用意いたします。", True),
+    ]),
+    ("store", ["お茶をください。あ、やっぱりお水をください。"], [
+        ("はい、お茶とお水ですね。", False),
+        ("はい、お茶とお水の両方をご用意いたします。", False),
+        ("はい、お水ですね。", True),
+        ("かしこまりました。お水でございますね。", True),
+    ]),
+    ("store", ["お茶とお水をください。"], [
+        ("はい、お水とお茶の両方をご用意いたします。", True),
+        ("はい、お水とお茶の両方ですね。", True),
+        ("はい、お水とお茶ですね。270円でございます。", True),
+    ]),
+    ("store", ["お茶とお水、どちらが冷たいですか。"], [
+        ("はい、お茶とお水の両方をご用意いたします。", False),
+        ("お茶もお水も冷たいです。", True),
+        ("お茶とお水、どちらも冷たいです。", True),
+    ]),
+    ("cafe", ["Un té, no, mejor un zumo."], [
+        ("¡Marchando un té y un zumo!", False),
+        ("¡Un té y un zumo! ¿Algo más?", False),
+        ("¡Perfecto! Un té y un zumo.", False),
+        ("Vale, un té y un zumo de naranja.", False),
+        ("¡Marchando un zumo!", True),
+        ("¡Un zumo! ¿Algo más?", True),
+        ("Nada de té, entonces. ¡Un zumo!", True),
+        ("Vale, un zumo en lugar del té.", True),
+    ]),
+    ("cafe", ["Un té... no, un zumo."], [
+        ("¡Un té y un zumo! ¿Algo más?", False),
+        ("¡Marchando el té y el zumo!", False),
+        ("¡Un zumo! ¿Algo más?", True),
+    ]),
+]
+
+
+@pytest.mark.parametrize("menu, turns, reply, fine", [
+    (menu, turns, reply, fine) for menu, turns, rows in IN_ANSWER for reply, fine in rows
+])
+def test_a_reply_says_no_more_than_was_ordered(menu, turns, reply, fine):
+    """"¿Tienes zumo?" "¡Claro! Ahora mismo te lo pongo.": it names nothing, and says of nothing that it is coming."""
+    logic = _logic(menu)
+    state = initial_state(logic)
+    for number, turn in enumerate(turns, 1):
+        line, answer = turn if isinstance(turn, tuple) else (turn, None)
+        ruling = begin_turn(logic, state, line, number)
+        if number < len(turns):
+            state = finish_turn(logic, state, ruling, answer or ruling.fallback).state
+    problem = find_problem(logic, ruling, reply, complete=True)
+    assert (problem is None) == fine, problem and problem.text

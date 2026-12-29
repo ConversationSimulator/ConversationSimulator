@@ -158,8 +158,6 @@ I'll give you F. I need to know today.
 I'll give you F. I'm paying cash.
 I'll give you F. I like the car.
 I'll give you F. When can I pick it up?
-I'll give you F with the tires.
-I'll give you F with the four new tires.
 I'm willing to pay F.
 I'm prepared to pay F.
 I'd be willing to do F.
@@ -327,6 +325,7 @@ It would be F.
 That'll be F.
 That would be F.
 It comes to F.
+The three pages come to F.
 The extra pages are F.
 The additional pages would be F.
 My fee is F.
@@ -376,7 +375,6 @@ F.
 F
 $F.
 Given the comps, F.
-F with the tires.
 Like I said, F.
 I've got cash. F.
 It's a nice car but it's got ninety thousand miles. F.

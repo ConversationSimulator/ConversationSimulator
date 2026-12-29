@@ -733,6 +733,21 @@ def test_words_for_a_last_offers_terms_that_its_note_does_not_use_are_refused(tm
     assert "final.terms (two year, 24 month): none of these words is in the note" in issues[0].message
 
 
+def test_what_a_last_offer_adds_is_told_in_its_note(tmp_path):
+    """``final.withhold`` lists what only the last offer gives, and the note is where the player hears of it."""
+    pack_dir = _negotiation_pack(
+        tmp_path / "other_words", "used_car_negotiation", lambda neg: neg["final"].update(withhold=["floor mats", "roof rack"])
+    )
+    issues = _logic_issues(validate_pack_dir(pack_dir), "LOGIC_LINE_BREAKS_RULING")
+    assert len(issues) == 1 and issues[0].pointer == "/logic/negotiation/final"
+    assert "final.withhold (floor mats, roof rack): none of these is in the note" in issues[0].message
+
+    pack_dir = _negotiation_pack(tmp_path / "no_note", "used_car_negotiation", lambda neg: neg["final"].pop("note"))
+    issues = _logic_issues(validate_pack_dir(pack_dir), "LOGIC_NOT_ENFORCEABLE")
+    assert len(issues) == 1 and issues[0].pointer == "/logic/negotiation/final/withhold"
+    assert "needs a note that says it" in issues[0].message
+
+
 def test_a_closing_line_that_leaves_a_last_offers_terms_out_is_refused(tmp_path):
     pack_dir = _negotiation_pack(
         tmp_path, "apartment_lease_renewal",

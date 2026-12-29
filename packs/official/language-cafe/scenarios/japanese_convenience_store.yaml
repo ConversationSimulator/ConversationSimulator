@@ -176,10 +176,11 @@ logic:
     a thank-you at the end.
   explain:
     - "An item went on your bill only when you asked for it by name: おにぎりをください. Asking where something is, or what it costs, bought nothing."
+    - "What the shop does not have could not be bought: ask for a beer (ビール) or cup noodles (カップラーメン), and Kenji has to say that there is none. He could not offer it or make up a price for it."
     - "Taking an item back took it off the bill: おにぎりはやめます, お茶はいりません, 肉まんをキャンセルしてください."
     - "Naming something that was already on your bill bought nothing more, so repeating your order, or going over it before paying, cost nothing. One more had to be asked for as one more (おにぎりをもう一つください) or by its new number (おにぎりを三つください). Two kinds of one item were two items (鮭のおにぎりと梅のおにぎり)."
     - "The total was added up by the simulator from the shelf prices, and Kenji could not say any other price."
-    - "Kenji gave the total when you said that was everything or asked to pay (以上です, お会計お願いします), or said はい when he asked whether that was all."
+    - "Kenji gave the total when you said that was everything or asked to pay (以上です, お会計お願いします), said はい when he asked whether that was all, or turned to leave without it (失礼します)."
     - "The visit ended when you then thanked him, or had nothing more to say. If you ordered one more thing after the total, or asked him something, he gave you the new total, or an answer, first."
     - "The visit counted as a success only with three things done: すみません said, at least one item asked for by name, and a thank-you (ありがとうございます)."
     - "Asking Kenji to repeat or slow down never counted against you."
@@ -187,6 +188,7 @@ logic:
   npc_rules:
     - "Speak polite Japanese. A price or a total is always written in figures with 円."
     - "You never ring up an item the customer did not ask for by name, and never say a price that is not on the price list."
+    - "The price list is all the shop has. When the customer asks for anything else to eat, drink or take home, say politely that you do not have it. A bag, chopsticks and heating up food cost nothing."
   moves:
     - id: got_attention
       label: Said すみません
@@ -238,16 +240,31 @@ logic:
           - これで全部
           - これでお願い
           - これで以上
+          - これで大丈夫
+          - これで結構
+          - これでけっこう
+          - これでいいです
+          - これだけ
           - それで全部
+          - それで大丈夫
           - それだけです
           - 全部でいくら
           - 全部でおいくら
           - 合計いくら
           - 合計でいくら
+          - 合計を
+          - 合計は
           - いくらになります
           - レジお願い
+          - レジをお願い
           - 支払いお願い
+          - 支払いをお願い
           - 支払いは
+          - 払います
+          - 払いたい
+          - カードで
+          - 現金で
+          - クレジットで
           - okaikei
           - kaikei
           - ijou desu
@@ -256,9 +273,21 @@ logic:
           - ijo de
           - kore de zenbu
           - kore de onegai
+          - kore de daijoubu
+          - kore de ii desu
+          - kore dake
           - sore de zenbu
+          - sore dake desu
           - zenbu de ikura
           - ikura ni narimasu
+          - (kaado|genkin) de
+        # "カードで払えますか。", "これで大丈夫ですか。" ask whether it can be done.
+        without:
+          - 払えますか
+          - 使えますか
+          - 大丈夫ですか
+          - いいですか
+          - できますか
         # A yes to "以上でよろしいですか？" says so too.
         yes_to:
           - 会計
@@ -268,6 +297,12 @@ logic:
           - ほかによろしい
           - 他にはよろしい
           - 他によろしい
+        # ...and so does a no to "ほかにございますか？", or "大丈夫です" to either.
+        no_to:
+          - ほかに
+          - 他に
+          - 以上で
+          - これで全部
     - id: thanked
       label: Said thank you
       detect:
@@ -365,6 +400,11 @@ logic:
       bill:
         - "お会計は{total}でございます。"
         - "合計で{total}でございます。"
+      # What Kenji says when several things are asked the price of: the
+      # simulator adds them up, and nothing is ordered by asking.
+      price:
+        - "そちらですと、{total}でございます。"
+        - "{total}でございます。"
       # What Kenji asks about something that is not on the bill yet. When the
       # reply already asks it, the simulator adds nothing.
       which:
@@ -376,6 +416,11 @@ logic:
       not_sold:
         - "申し訳ございません、そちらは置いておりません。{items}はいかがですか。"
         - "あいにく、そちらはございません。{items}はいかがですか。"
+      # What Kenji says of something this shop does not have at all: a beer,
+      # cup noodles. It cannot be bought, offered or priced.
+      not_on_menu:
+        - "申し訳ございません、{items}は置いておりません。ほかにございますか。"
+        - "あいにく、{items}はございません。ほかに何かお探しですか。"
       in_place:
         - "{items}は、先ほどのご注文の代わりですか、それとも追加ですか。"
         - "{items}は代わりにいたしますか、それとも両方になさいますか。"

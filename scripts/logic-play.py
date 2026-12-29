@@ -32,7 +32,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 try:
     import yaml
@@ -89,20 +89,41 @@ def _load(path: Path) -> Tuple[ScenarioLogic, dict, str]:
     return logic, doc, npc_name
 
 
+def _some(phrases: Sequence[str], count: int) -> str:
+    """The first few of ``phrases``, a long one cut short: one that stands for many runs to a line of choices."""
+    shown = ", ".join(f'"{p if len(p) <= 60 else p[:57] + "..."}"' for p in phrases[:count])
+    return shown + (f" and {len(phrases) - count} more" if len(phrases) > count else "")
+
+
 def _how_found(move: Any) -> str:
     parts: List[str] = []
+    if move.cited_price:
+        parts.append("code: gives a price as somebody else's, better for the player than the character's own")
     if move.phrases:
-        shown = ", ".join(f'"{p}"' for p in move.phrases[:6])
-        more = f" and {len(move.phrases) - 6} more" if len(move.phrases) > 6 else ""
         guards = " (not after a 'not')" if move.unless_negated else ""
+        if move.unless_asked:
+            guards += " (not in a question)"
+        if move.unless_fact_asked:
+            guards += " (not in a question about the facts)"
         if move.unless_followed:
             guards += " (only as the last words of the line)"
+        if move.unless_others:
+            guards += " (not of somebody else)"
         if move.without:
-            rest = f" and {len(move.without) - 4} more" if len(move.without) > 4 else ""
-            guards += f" (not with: {', '.join(move.without[:4])}{rest})"
-        parts.append(f"code: says {shown}{more}{guards}")
-    if move.number:
+            guards += f" (not with: {_some(move.without, 4)})"
+        also = f" along with {_some(move.also, 4)}" if move.also else ""
+        figure = " and a price" if move.cited_price else f" and a figure ({move.number})" if move.both else ""
+        parts.append(f"code: says {_some(move.phrases, 6)}{also}{figure}{guards}")
+    if move.number and not move.both:
         parts.append(f"code: names a figure ({move.number})")
+    if move.by_order:
+        parts.append("code: orders an item that counts as it")
+    if move.question:
+        parts.append("code: asks a question")
+    if move.yes_to:
+        parts.append(f"code: says yes to {_some(move.yes_to, 4)}")
+    if move.no_to:
+        parts.append(f"code: says no to {_some(move.no_to, 4)}")
     if move.by_model:
         parts.append(f"model: {move.description}")
     return "; ".join(parts)
@@ -177,6 +198,8 @@ def describe(logic: ScenarioLogic, doc: dict, npc_name: str) -> None:
                     _out(f"      until then: {stage.unmet}")
             if stage.withhold:
                 _out("      does not grant: " + ", ".join(f'"{p}"' for p in stage.withhold))
+            if stage.never_says:
+                _out("      never says: " + ", ".join(f'"{p}"' for p in stage.never_says))
             if stage.ends:
                 _out(f"      completing it ends the conversation: {stage.ends}")
     if logic.success_requires:

@@ -107,7 +107,7 @@ _JOINED_ON = re.compile(r"(?:[\u30a1-\u30fa\u30fc\u4e00-\u9fff]+|(?<![a-z])[a-z'
 #: ...unless the first is a word of its own.
 _ITS_OWN_WORD = re.compile(
     r"(?:[つ個本杯枚点人]|パック|セット|全部|全て|今日|明日|昨日|今回|今度|毎日|毎朝|今|私|僕|俺|彼|彼女|友達|友人|以上|以外|追加|注文"
-    r"|一応|普通|会計|場合|結構|大丈夫|分|方|後|前|円|キャンセル|ホット|レジ|[一二三四五六七八九十])$"
+    r"|一応|普通|会計|場合|結構|大丈夫|分|方|後|前|円|キャンセル|ホット|レジ|本日|当店|人気|定番|名物|自慢|商品|合計|確認|様|番|限定|[一二三四五六七八九十])$"
 )
 
 
@@ -118,6 +118,13 @@ def _part_of_another(before: str) -> bool:
         return False
     word = found.group(0).strip()
     return word not in _ROMAJI and word not in _KNOWN_ROMAJI if word.isascii() else _ITS_OWN_WORD.search(word) is None
+
+
+def longer_name(folded: str, name: Named) -> str:
+    """The whole of the name that ``name`` is the end of: "アイスコーヒー"."""
+    before = re.sub(r"[お御]$", "", folded[: name.start])
+    found = _JOINED_ON.search(before)
+    return folded[found.start() if found is not None else name.start: name.end]
 
 
 def compact(order: Order, folded: str) -> Tuple[str, List[Named]]:
@@ -160,7 +167,8 @@ _KANA_COUNTERS: Dict[str, int] = {
 _GOES_ON = r"(?=(?:くだ|下さ|お願|おねが|もら|いただ|頂|ほし|欲し|追加|[、。！!と]|$))"
 KANA_COUNT = (
     rf"(?:お?(?:{'|'.join(_KANA_NUMBERS)})"
-    rf"|お?(?:[0-9０-９]{{1,3}}|二?十[{_DIGITS}]?|[{_DIGITS}])(?:つ|個|こ|コ|ケ|本|杯|枚|点|パック|人前|人分|セット)"
+    rf"|お?(?:[0-9０-９]*[{_DIGITS}十]*[百千万][{_DIGITS}十百千]*|[0-9０-９]{{1,4}}|[{_DIGITS}]?十[{_DIGITS}]?|[{_DIGITS}])"
+    r"(?:つ|個|こ|コ|ケ|本|杯|枚|点|パック|人前|人分|セット)"
     rf"|(?:{'|'.join(word for word in _KANA_COUNTERS if word != '日本')}|[0-9０-９]{{1,2}}){_GOES_ON})"
 )
 _COUNTERS = r"(?:つ|個|こ|コ|ケ|本|杯|枚|点|パック|人前|人分|セット)"
@@ -174,7 +182,8 @@ KANA_SOME = (
 _COUNTED = rf"(?:{KANA_SOME}|{KANA_COUNT})"
 #: Speech-to-text writes 二本 as 日本. It is a number only right after a name.
 _COUNT_AFTER = rf"(?:{_COUNTED}|日本{_GOES_ON})"
-_FILLING = r"(?:鮭|さけ|しゃけ|サケ|梅|うめ|昆布|こんぶ|ツナマヨ|ツナ|明太子|おかか|たらこ|塩)"
+_FILLING_KANJI = r"鮭|さけ|しゃけ|梅|うめ|昆布|こんぶ|明太子|おかか|たらこ|塩"
+_FILLING = rf"(?:{_FILLING_KANJI}|サケ|ツナマヨ|ツナ)"
 _COLD, _WARM = r"(?:冷たい|つめたい)", r"(?:温かい|暖かい|あたたかい|あったかい|熱い|あつい)"
 _BIG, _SMALL = r"(?:大きい|おおきい|大きな)", r"(?:小さい|ちいさい|小さな)"
 _SORT = (
@@ -182,7 +191,8 @@ _SORT = (
     rf"|(?:{_COLD}|{_WARM}|{_BIG}|{_SMALL})(?:の|やつ|方|ほう)?|大|中|小))"
 )
 #: What tells one sort of an item from another, before its name: "梅の", "ハムの", "冷たい".
-_FILLED = rf"(?:{_FILLING}|ハム|たまご|玉子|卵|からあげ|唐揚げ|(?<![ァ-ヺー])(?!サービス|レジ)[ァ-ヺー]{{2,10}})"
+#: One in katakana is any such word: named twice over, a list of them would be read 2**n ways.
+_FILLED = rf"(?:{_FILLING_KANJI}|たまご|玉子|卵|からあげ|唐揚げ|(?<![ァ-ヺー])(?!サービス|レジ)[ァ-ヺー]{{2,10}})"
 _SORTED = rf"(?:(?:{_FILLED}(?:と|や|、))*{_FILLED}の|(?:{_COLD}|{_WARM}|{_BIG}|{_SMALL})(?:の)?)"
 #: The same sort, in its other spellings.
 _ONE_SORT: Dict[str, str] = {
@@ -244,6 +254,8 @@ _SOMEONE = re.compile(
     r"(?:さん|ちゃん|くん)?"
     r"(?:の分(?:の|に|も|と)?|にも|に|も)"
 )
+#: "私はお茶だけで": the rest is for somebody else.
+_FOR_ONE_OF_US = re.compile(r"私|わたし|僕|ぼく|俺|おれ|自分|こちら|こっち|友達|友人|ともだち|彼|妻|奥さん|夫|旦那|主人|子供|こども|息子|娘|母|父|姉|妹|兄|弟")
 #: "お茶でいいです", "コーヒーで大丈夫です": that will do.
 _WILL_DO = r"で(?:いい|大丈夫|だいじょうぶ|結構|けっこう|十分|じゅうぶん)(?:です)?(?=[、。！!…よ]|$)"
 #: "一つでいいです", "一つにしてください": that many, and no more.
@@ -254,6 +266,17 @@ _MADE_THAT_MANY = re.compile(r"^に(?:して|減らして|変えて)、?$")
 _NO_MORE_THAN = re.compile(
     r"^しか(?:いりません|いらない|要りません|要らない|買いません|買わない|食べません|食べない|飲みません|飲まない|必要(?:ありません|ない))"
 )
+#: What a counter gives with an order, and sells to nobody.
+_GIVEN_WITH_IT = (
+    r"(?:お|ご)?(?:レジ袋|ビニール袋|紙袋|袋|割り箸|箸|はし(?!ょ)|スプーン|フォーク|ストロー|おしぼり|しぼり|おてふき|手拭き|ナプキン|からし|ソース|醤油|しょうゆ"
+    r"|ケチャップ|マヨネーズ|砂糖|ミルク|シロップ|氷|レシート|領収書)"
+)
+#: Said while a word is looked for, between commas: "おにぎりを、えっと、二つください".
+_SEARCHING = re.compile(
+    r"(?<=[^、。])、(?:(?:えっと|ええっと|ええと|えーと|えーっと|えと|あのう?|そのう?|う?ん[ーん]*|うーんと?|まあ?|そうですね|なんだっけ)(?:、|…+|\.{2,}))+"
+)
+#: ...and without them, as speech-to-text writes it.
+_SEARCHING_ON = re.compile(r"(?<=[をはがとも])(?:えっと|ええっと|ええと|えーと|えーっと|うーんと?|んー+)、?")
 #: A request asks for the item in a question too, and on any day.
 _REQUESTED = (
     r"(?:くださいますか|くださいませんか|くださいな?|下さい|ちょうだい|頂戴|くれますか|くれませんか"
@@ -319,7 +342,7 @@ _ALL_OF_IT = re.compile(r"^[をは]?、?全部(?!で)")
 _REFUSING = re.compile(r"^(?:あ|え|えっと|ええと|すみません|、|…)*(?:いや|いえ|いいえ|違います|ちがいます|違う|ちがう)")
 #: Where a sentence turns round, and goes on with a name or a number: "おにぎりを二つ、あ、やっぱり三つください".
 _TURNS_ROUND = re.compile(
-    r"(?<=[^とやもはをがのにで、…])(?:、|…+)(?=(?:(?:あ|あっ|いや|いえ|やっぱり|やはり|違います|ちがいます|違う|じゃあ|じゃ)、?)+"
+    r"(?<=[^とやもはをがのにで、…])(?:、|…+)(?=(?:(?:あ|あっ|いや|いえ|やっぱり|やはり|違います|ちがいます|違う|じゃ)、?)+"
     rf"(?:{KANA_COUNT}|{_SORTED}?{ITEM_MARK}))"
 )
 #: "いえ、一つで十分です": no more than there are.
@@ -327,6 +350,15 @@ _ENOUGH = re.compile(rf"{KANA_COUNT}(?:だけ)?で(?:十分|じゅうぶん|結�
 #: Nothing but that: "いや。", "あ、やっぱり。"
 _ONLY_FIXING = re.compile(_FIXING.pattern + r"(?:すみません|すいません|ごめんなさい|[、。！!…,.\s])*$")
 _THIS_IS = re.compile(r"(?:これ|それ|あれ|こちら)(?:は|が|って)$")
+#: "お茶は何と言いますか", "「お茶をください」は丁寧ですか". "お茶と言いました" says what was ordered.
+_HOW_TO_SAY = re.compile(
+    r"(?:何|なん|どう)(?:と|て|って)?(?:言|い)(?:い|う|え|っ)|(?:と|って)(?:言|い)(?:えば|って(?:も)?(?:いい|大丈夫))"
+    r"|[」』](?:は|って|で)(?:正し|丁寧|合って|あって|いい|大丈夫)|どういう意味|(?:ください|お願いします)(?:は|って)(?:正し|丁寧|合って)"
+)
+#: "間違えました、お茶をください": what was ordered was a mistake.
+_SAID_WRONG = re.compile(r"間違(?:え|い|って)|まちがえ|まちがい|違います|違いました|ちがいます|違う|ちがう|訂正")
+#: "すみません、お茶です。", "いいえ、お茶です。": and asks for nothing.
+_APOLOGY = re.compile(r"^(?:あの?|あっ|えっと|ええと|、)*(?:すみません|すいません|ごめんなさい|いいえ|いえ|いや)、?(?:すみません|すいません|ごめんなさい|、)*$")
 
 _CLEARING = (
     r"(?:すみません|すいません|ごめんなさい|あの|あ|え|えっと|ええと|じゃあ|では|やっぱり|やはり|いや|いえ|いいえ|違います|ちがいます"
@@ -378,7 +410,7 @@ def value(said: str) -> int:
     if said in _KANA_NUMBERS:
         return _KANA_NUMBERS.index(said) + 1
     number = re.match(rf"[0-9０-９]+|[{_DIGITS}十]+", said)
-    if number is None:
+    if number is None or re.search(r"[百千万]", said):
         return 0
     digits = number.group(0)
     if digits[0].isdigit() and not digits[0] in _DIGITS:
@@ -450,7 +482,8 @@ class KanaReader:
         self.wanted = re.compile("^(?:" + "|".join([_WANTED, *wants]) + ")")
         #: "お弁当とお箸をください": asked for along with something that is not on the menu.
         self.with_another = re.compile(
-            rf"^(?:と|も、?)[^、。か{ITEM_MARK}]{{1,8}}?(?:を|も)(?:{KANA_COUNT})?(?:{_REQUESTED})"
+            rf"^(?:(?:と|も|、)+{_GIVEN_WITH_IT}(?:を|も|は)?、?(?:{KANA_COUNT})?(?:も)?(?:{_REQUESTED})"
+            rf"|(?:と|も)、?[^、。か{ITEM_MARK}]{{1,8}}?(?:を|も)(?:{KANA_COUNT})?(?:{_REQUESTED}))"
         )
 
     def _sort_in(self, name: Named) -> str:
@@ -462,8 +495,11 @@ class KanaReader:
     def read(self, folded: str, question: bool) -> List[List[Heard]]:
         """What the sentence ``folded`` does, in the order it says it: a list for each turn it takes."""
         text, named = compact(self.order, folded)
+        text = _SEARCHING_ON.sub("", _SEARCHING.sub("、", text))
         if not named:
             return [loose(text)]
+        if self._says_how(text):
+            return [[Said(name.item.id, NAME) for name in named]]
         out: List[List[Heard]] = []
         parts = _TURNS_ROUND.split(text)
         for index, part in enumerate(parts):
@@ -471,6 +507,10 @@ class KanaReader:
             asks = question if index + 1 == len(parts) else re.search(r"か(?:な)?$", part) is not None
             out.append(self._part(part, here, asks) if here else loose(part))
         return out
+
+    def _says_how(self, text: str) -> bool:
+        """"「お茶をください」と言えばいいですか？": asked about the words, and no tea wanted."""
+        return _HOW_TO_SAY.search(text) is not None
 
     def _part(self, text: str, named: Sequence[Named], question: bool) -> List[Heard]:
         places = [match.start() for match in re.finditer(ITEM_MARK, text)]
@@ -525,7 +565,12 @@ class KanaReader:
                 fixes=fixes or after.changed or rather, refuses=fixes and _REFUSING.search(before) is not None,
                 instead=after.changed and not made or instead or after.only and _RATHER.search(before) is not None,
                 rather=rather, sort=after.sort or _one_sort(leads[index]) or self._sort_in(name),
+                also=not index and (after.also or besides and recount is None),
+                wrong=alone and _SAID_WRONG.search(before) is not None,
+                sorry=alone and _APOLOGY.match(before) is not None and _THERE_ARE.match(gaps[index]) is not None,
+                detailed=_FOR_ONE_OF_US.search(before) is not None,
             )
+            entry.fixes = entry.fixes or entry.sorry
             led = before if not index else gaps[index - 1] + before
             entry.if_none = INSTEAD_OF_IT if re.search(rf"{_IF_NONE}、?$", led) is not None else ""
             if swaps:
@@ -804,7 +849,7 @@ _THAT_ONE = re.compile(
 #: "コーヒーの代わりですか、それとも両方ですか。" "代わりに。" "両方お願いします。"
 _PLACE_OR_BOTH = re.compile(
     rf"^{_CLEARING}(?:(?:はい|ええ|うん)、?)?(?:(?P<swaps>(?:代わり|かわり)(?:に|で)?|(?:それ|これ)?(?:を|に)?(?:変えて|替えて|交換して|変更して))"
-    r"|(?P<both>両方(?:とも)?|どちらも|どっちも|二つとも|ふたつとも)|追加(?:で|して)?)(?:、|を|で)?"
+    r"|(?P<both>両方(?:とも)?|どちらも|どっちも|二つとも|ふたつとも|(?:それぞれ)?(?:一つ|ひとつ|1つ|一個|1個)ずつ)|追加(?:で|して)?)(?:、|を|で)?"
     r"(?:ください|下さい|お願いします|おねがいします|もらえますか|いただけますか|です|ね|よ|[、。！!…])*$"
 )
 
@@ -835,6 +880,8 @@ def loose(text: str) -> List[Heard]:
         was = value(groups["was"]) if groups["was"] else None
         corrects = was or groups["only"] or _FIXING.search(groups["opening"]) is not None
         corrects = corrects or re.search(rf"に(?:して|変えて|します)|{_WILL_DO}", text) is not None
+        sorry = re.search(r"すみません|すいません|ごめんなさい", groups["opening"]) is not None
+        corrects = corrects or sorry and re.search(rf"{KANA_COUNT}です(?!か)", text) is not None  # "すみません、一つです。"
         enough = _REFUSING.search(groups["opening"]) is not None and _ENOUGH.search(text) is not None
         return [Loose(SET, count, was=was, enough=enough) if corrects else Loose(TAKE, count)]
     if _THAT_ONE.match(text):

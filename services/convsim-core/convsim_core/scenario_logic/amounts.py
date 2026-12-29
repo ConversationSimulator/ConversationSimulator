@@ -170,12 +170,20 @@ _NON_PRICE_UNITS = (
     r"coffees?|points?|steps?|things?|reasons?|questions?|examples?|"
     r"words?|characters?|images?|photos?|pictures?|sections?|revisions?|rounds?|drafts?|articles?|posts?|emails?|"
     r"videos?|icons?|slides?|screens?|templates?|copies|users?|visitors?|views?|downloads?|products?|orders?|"
+    r"dings?|dents?|scratches|keys|recalls|accidents|issues|problems|options|speakers|airbags|friends|kids|neighbou?rs|"
     r"subscribers?|followers?|members?|employees?|guests?|tenants?|buildings?|floors?|visits?|clicks?|"
     r"sign-?ups?|leads?|(?:lines?|rows?)(?:\s+of\s+(?:code|copy|text|data))|"
     r"feet|foot|sq\.?\s*ft|sqft|square\s+feet|baths?|bathrooms?|beds?|stars?|out\s+of\s+(?:\d+|five|ten|a\s+hundred)|"
     r"bus|train|flight|street|avenue|o'clock|am|pm|st|nd|rd|th|x"
 )
 _AFTER_NON_PRICE = re.compile(rf"\s*-?\s*(?:{_NON_PRICE_UNITS})\b", re.IGNORECASE)
+# "Another twelve months", "add three pages": a count, though the word before it goes with a change to a price as well.
+_AFTER_SURE_COUNT = re.compile(
+    r"\s*-?\s*(?:miles?|kilomet(?:er|re)s?|years?|yrs?|months?|weeks?|days?|hours?|hrs?|minutes?|mins?|people|pages?|tires?|tyres?"
+    r"|engineers?|customers?|clients?|projects?|rooms?|bedrooms?|nights?|words?|images?|photos?|pictures?|sections?|revisions?|rounds?|drafts?"
+    r"|articles?|posts?|emails?|videos?|icons?|slides?|screens?|templates?|users?|visitors?|products?)\b",
+    re.IGNORECASE,
+)
 # "three more pages", "two extra days": still a count, with a word in between.
 _AFTER_COUNT = re.compile(
     rf"\s*(?:more|extra|other|additional|fewer|less|full|whole|new|different|separate)\s+"
@@ -312,7 +320,7 @@ def _classify(text: str, start: int, end: int, has_currency: bool, value: float)
     relative = _relative(before, after)
     if has_currency or _AFTER_MONEY.match(after):
         return MONEY, relative
-    if _AFTER_NON_PRICE.match(after) and not relative:
+    if _AFTER_NON_PRICE.match(after) and (not relative or _AFTER_SURE_COUNT.match(after)):
         return OTHER, _NOT_RELATIVE
     if (
         1900 <= value <= 2099
@@ -515,6 +523,9 @@ def _run_amounts(run: List[_Tok], text: str, scale: str) -> List[Amount]:
             index += 2
             continue
         if word in ("and", "a", "an"):
+            if word in ("a", "an") and index + 1 < len(run) and run[index + 1].word in _MAGNITUDES and has_value and current > 0:
+                # "a hundred and ten and | a hundred and twenty thousand", "five hundred and | a grand"
+                close()
             if word in ("a", "an") and index + 1 < len(run) and run[index + 1].word in _MAGNITUDES and not has_value:
                 # "a hundred", "a grand"
                 if piece_start is None:
@@ -743,6 +754,23 @@ _ES_EUROS = re.compile(
 )
 
 
+_ES_UNITS = _any_of(["un", "una", *list(_ES_NUMBERS)[1:10]])
+#: The cents of a price: "diez", "veinticinco", "cuarenta y cinco".
+_ES_CENTS = (
+    rf"(?:(?:{_any_of(_ES_TENS)})(?:\s+y\s+(?:{_ES_UNITS}))?"
+    rf"|{_any_of([word for word, value in _ES_NUMBERS.items() if 10 <= value < 100])})"
+)
+#: The same without the word: "cuesta uno cincuenta", "son 3 con 60", "uno ochenta cada uno". "A las dos treinta" is a time.
+_ES_PRICE_SAID = re.compile(
+    r"(?<![\w.,:/-])(?<!\blas )(?<!\bla )"
+    rf"(?P<euros>\d{{1,3}}(?=\s+con\s)|(?:{_any_of(_ES_TENS)})(?:\s+y\s+(?:{_ES_UNITS}))?"
+    rf"|{_any_of([word for word in _ES_NUMBERS if word not in ('un', 'una')])})"
+    rf"\s+(?:con\s+)?(?P<cents>\d{{2}}(?!\d)|{_ES_CENTS})(?=\s*(?:[.,;:!?…)]+(?:\s|$)|$"
+    rf"|(?:cada|la|el|los|las|un|una|por|en|todo|y(?!\s+(?:{_ES_UNITS})\b))\b))",
+    re.IGNORECASE,
+)
+
+
 def _spanish_number(text: str) -> int:
     """"Cuarenta y cinco" as 45."""
     if text.isdigit():
@@ -764,7 +792,14 @@ def _euro_amounts(text: str) -> List[Amount]:
             value=round(_spanish_number(match.group("euros")) + (cents or 0) / 100, 2),
             start=match.start(), end=end, kind=MONEY, text=text[match.start():end],
         ))
-    return out
+    for match in _ES_PRICE_SAID.finditer(text):
+        start, end = match.start("euros"), match.end("cents")
+        if all(end <= amount.start or start >= amount.end for amount in out):
+            out.append(Amount(
+                value=round(_spanish_number(match.group("euros")) + _spanish_number(match.group("cents")) / 100, 2),
+                start=start, end=end, kind=MONEY, text=text[start:end],
+            ))
+    return sorted(out, key=lambda amount: amount.start)
 
 
 # ---------------------------------------------------------------------------

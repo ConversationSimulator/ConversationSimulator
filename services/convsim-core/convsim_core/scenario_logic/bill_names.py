@@ -61,12 +61,20 @@ NAME = "name"  #: only names it
 WHICH = "which"          #: one of several: "un cruasán o una napolitana"
 HOW_MANY = "how many"    #: "unos cruasanes", "300 cortados"
 NOT_SOLD = "not sold"    #: "zumo de manzana", where the menu's is orange
+NOT_ON_MENU = "not on menu"  #: "una cerveza", where the menu has coffee (``bill_absent.py``)
 IN_PLACE = "in place"    #: "mejor un té": in place of something on the bill, or as well as it?
 WHICH_OFF = "which off"  #: "quita el café", with two kinds of coffee on the bill
+
+#: What the id of an item that the menu does not have opens with (``bill_absent.py``). No id on a menu does.
+ABSENT = "!"
 
 #: In place of a word that several items share, where the character asks what
 #: to take off ("¿qué te quito?"): any of what is on the bill.
 ANY = "*"
+
+
+def is_absent(item_id: str) -> bool:
+    return item_id.startswith(ABSENT)
 
 
 @dataclass
@@ -83,6 +91,8 @@ class Said:
     joined: bool = False
     #: "Solo un cortado": there are to be no more than that.
     only: bool = False
+    #: "Un cortado solo": one of it, said of the number and of nothing else.
+    single: bool = False
     #: For somebody else: "un café para mi amiga".
     theirs: bool = False
     #: Only the rest of its name was said: "con leche" (``bill_families.py``).
@@ -101,6 +111,10 @@ class Said:
     instead: bool = False
     #: The same, less surely: "mejor un té", "prefiero un té".
     rather: bool = False
+    #: It says that what was ordered was a mistake: "quería decir un té".
+    wrong: bool = False
+    #: It opens with an apology, and asks for nothing: "Perdón, un té."
+    sorry: bool = False
     #: Named as if there were only the one: "el café solo".
     the: bool = False
     #: Which sort of it, where the menu has them all under one name: "鮭" of "鮭のおにぎり".
@@ -109,6 +123,8 @@ class Said:
     several: bool = False
     #: Only listed, with nothing that asks for it: "Y la tarta."
     listed: bool = False
+    #: "Y también un cruasán": as well as what there is, and named first in what is said.
+    also: bool = False
     #: "Y si no hay, un té": wanted if there is none of what was named before it
     #: (``INSTEAD_OF_IT``), or of the item named here ("si no hay zumo, un té").
     if_none: str = ""
@@ -118,6 +134,12 @@ class Said:
     other: bool = False
     #: Why it is not ordered, for the character to ask about.
     unclear: str = ""
+    #: Named, and not wanted: "quiero una tarta, pero estoy a dieta", "no me gusta el té".
+    unwanted: bool = False
+    #: It says more of the item than its name: "solo el té con limón", "para mí solo el té".
+    detailed: bool = False
+    #: Its clause goes on, and not with how it is wanted: "el té me sienta mal".
+    goes_on: bool = False
 
 
 #: "Y si no hay, un té", of the item just before it.
@@ -159,6 +181,8 @@ class Loose:
     rest: bool = False
     #: "Uno para mi hija", "uno para llevar": whose it is, or where it goes. Of two that are ordered, it is one of them.
     whose: bool = False
+    #: "Uno con leche": how it is to come. Of two that are ordered, it is one of them.
+    how: bool = False
     #: "Lo mismo para mi amiga", "lo mismo otra vez": one more of each. "Los dos".
     many: bool = False
     #: "Lo mismo, por favor.": the same, unless it answers a question.

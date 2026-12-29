@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from convsim_core.scenario_logic import begin_turn, initial_state, parse_logic
+from convsim_core.scenario_logic import begin_turn, find_problem, initial_state, parse_logic
 
 _SCENARIOS = Path(__file__).resolve().parents[3] / "packs/official/everyday-negotiation/scenarios"
 
@@ -264,3 +264,102 @@ def test_a_written_half_is_not_lost(line):
     """Read without it, 13 1/2 is an offer of $13,000."""
     ruling = _ruling("car", line)
     assert ruling.offer is not None and ruling.offer.value == 13500
+
+
+#: What brings each character to its first step, and what may be said with it.
+_MORE_OF = {
+    "rent": ("I've paid on time for two years.", 1595, [
+        "My current proposal is $1,595 per month for another twelve months.", "I can do $1,595 a month for another 12 months.",
+        "I can offer $1,595 a month for a further twelve months.", "We could renew for another twelve months at $1,595.",
+        "I can go to $1,595 a month, for another twelve-month term.", "I can do $1,595 a month for an additional twelve months.",
+    ], ["I can go to $1,595. That's another 12 off.", "I can go to $1,595, another $12 less."]),
+    "fee": ("The contract says five pages.", 600, [
+        "Can we add three pages for $600?", "I'd like to add three pages. I could do $600.", "I can go to $600 for another three pages.",
+        "I could find $600 for the additional three pages.", "We need another three pages, and I can do $600.",
+    ], ["I can go to $600 and add another 300.", "I can go to $600, plus another 300."]),
+    "car": ("I can pay cash today.", 15000, [
+        "I can go to $15,000, and she has another 100,000 miles in her.", "It's got an extra 20,000 miles left on the tires. I can do $15,000.",
+    ], ["I can go to $15,000 and knock off another 500."]),
+}
+
+
+@pytest.mark.parametrize("talk, reply, fine", [
+    (talk, reply, fine) for talk, (_, _, right, wrong) in _MORE_OF.items() for replies, fine in ((right, True), (wrong, False)) for reply in replies
+])
+def test_another_twelve_months_is_no_twelve_dollars_more(talk, reply, fine):
+    ruling = _ruling(talk, _MORE_OF[talk][0])
+    assert ruling.figure == _MORE_OF[talk][1]
+    problem = find_problem(_LOGIC[talk], ruling, reply, complete=True)
+    assert (problem is None) == fine, problem and problem.text
+
+
+@pytest.mark.parametrize("talk, line, offer", [
+    ("rent", "I'd stay another twelve months at 1,520.", 1520), ("rent", "Another 12 months, and I pay 1,520.", 1520),
+    ("fee", "I can add three pages for 2,000.", 2000), ("fee", "Another three pages is 2,000.", 2000), ("car", "I'd put another 5,000 miles on it. 13,800.", 13800),
+])
+def test_nor_is_it_when_the_player_says_it(talk, line, offer):
+    ruling = _ruling(talk, line)
+    assert ruling.offer is not None and ruling.offer.value == offer
+
+
+#: The figure each line offers, or None where it is somebody else's or no offer at all.
+_SO_LONG = [
+    ("rent", "I'd stay another twelve months at 1,520.", 1520),
+    ("rent", "I'd stay another year at 1,520.", 1520),
+    ("rent", "I'd stay twelve months at 1,520.", 1520),
+    ("rent", "I'd stay for another year at 1,520.", 1520),
+    ("rent", "I'd stay at 1,520.", 1520),
+    ("rent", "I'd stay another year for 1,520.", 1520),
+    ("rent", "I'd stay twelve more months at 1,520.", 1520),
+    ("rent", "I'll stay another twelve months at 1,520.", 1520),
+    ("rent", "We'd stay another year at 1,520.", 1520),
+    ("rent", "I would stay another year at $1,520 a month.", 1520),
+    ("rent", "I'd sign another twelve months at 1,520.", 1520),
+    ("rent", "I'd do another 12 months at 1,520.", 1520),
+    ("rent", "I'd gladly stay another year at 1,520.", 1520),
+    ("rent", "I'd happily stay at 1,520.", 1520),
+    ("rent", "I'd be happy to stay another year at 1,520.", 1520),
+    ("rent", "I'd renew for another year at 1,520.", 1520),
+    ("rent", "I can stay another year at 1,520.", 1520),
+    ("rent", "I'd stay on for 1,520.", 1520),
+    ("rent", "I'd stay here another year at 1,520.", 1520),
+    ("rent", "I'd stay another 18 months at 1,520.", 1520),
+    ("rent", "I'm willing to stay another year at 1,520.", 1520),
+    ("rent", "I'd love to stay another year at 1,520.", 1520),
+    ("fee", "Another three pages is 2,000.", 2000),
+    ("fee", "Three more pages is 2,000.", 2000),
+    ("fee", "Another three pages would be 2,000.", 2000),
+    ("fee", "Another three pages costs 2,000.", 2000),
+    ("fee", "Another 3 pages will run you 2,000.", 2000),
+    ("fee", "Another section is 2,000.", 2000),
+    ("fee", "Another few pages is 2,000.", 2000),
+    ("fee", "An extra three pages is 2,000.", 2000),
+    ("fee", "An additional section is 2,000.", 2000),
+    ("fee", "Another page is 2,000.", 2000),
+    ("fee", "Another three pages comes to 2,000.", 2000),
+    ("rent", "Would you let me stay another year at 1,520?", 1520),
+    ("rent", "Let me stay another year at 1,520.", 1520),
+    ("rent", "What if I stayed another year at 1,520?", 1520),
+    ("rent", "What if I renewed for another year at 1,520?", 1520),
+    ("rent", "Could I stay another year at 1,520?", 1520),
+    ("rent", "Let me renew for twelve more months at 1,520.", 1520),
+    ("rent", "My old landlord would let me stay at 1,520.", None),
+    ("rent", "They'd let me renew at 1,520 across the street.", None),
+    ("rent", "My neighbor stayed another year at 1,520.", None),
+    ("rent", "Would I have to stay another year at 1,624?", None),
+    ("rent", "I wouldn't stay another year at 1,624.", None),
+    ("rent", "I'd stay another year, but not at 1,624.", None),
+    ("rent", "I can't stay another year at 1,624.", None),
+    ("rent", "They'd let me stay another year at 1,520 at my old place.", None),
+    ("rent", "Why would I stay another year at 1,624?", None),
+    ("car", "Another dealer has it for 14,000.", None),
+    ("car", "Another one just like it is 14,000.", None),
+    ("car", "Another Civic is 14,000.", None),
+]
+
+
+@pytest.mark.parametrize("talk, line, offer", _SO_LONG)
+def test_an_offer_that_says_for_how_long_or_for_how_much_work(talk, line, offer):
+    # "I'd stay another year at 1,520." was answered "Are you offering $1,520 a month?".
+    ruling = _ruling(talk, line)
+    assert (ruling.offer and ruling.offer.value) == offer

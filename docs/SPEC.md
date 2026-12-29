@@ -1282,6 +1282,10 @@ User turn (per turn)
 16. Current player utterance          (framed as untrusted input; always last)
 ```
 
+The scenario brief (3) is the title, the player's role label and the difficulty.
+The player's own brief and goals are left out: they are the app's words to the
+player, and the model took them for the NPC's part.
+
 Everything but the player's utterance is known as soon as the previous turn
 commits. The engine reads that prefix ahead, at session start and after each
 turn, while the player listens and answers (issue #525), so a turn reads only

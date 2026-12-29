@@ -215,7 +215,7 @@ include a valid 64-character lowercase hex SHA-256 checksum in the
 `download.sha256` field. The schema (`schemas/model-registry.schema.json`)
 also accepts the literal `PENDING` for a pre-release entry, but a registry
 entry with `PENDING` cannot be merged: `test_actual_registry_no_pending_values`
-fails the Backend tests job, and the setup pipeline refuses to download such
+fails one of the Backend tests jobs, and the setup pipeline refuses to download such
 an entry (see Section 4).
 
 ### Post-download verification
@@ -313,7 +313,7 @@ The model registry schema at `schemas/model-registry.schema.json` enforces:
 
 Validation runs in three places:
 
-- The **Backend tests** job in `.github/workflows/ci.yml` runs
+- One of the **Backend tests** jobs in `.github/workflows/ci.yml` runs
   `services/convsim-core/tests/test_model_registry.py` on every pull request
   and every push to `main`. It validates `registry.yaml` against the schema,
   rejects any `PENDING` value, and fails if a model weight file (`.gguf`,

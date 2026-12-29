@@ -171,6 +171,9 @@ pip install -e "services/convsim-core[dev]"
 cd services/convsim-core && python -m pytest
 ```
 
+CI runs the convsim-core suite in four parts side by side. To run just one, add
+for example `--part=2/4`. A new test file lands in a part by itself.
+
 ### Frontend typecheck and tests
 
 ```sh

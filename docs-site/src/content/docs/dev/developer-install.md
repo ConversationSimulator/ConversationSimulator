@@ -22,6 +22,12 @@ In addition to the [system requirements](/start/install/#system-requirements):
 | Node.js | 20 LTS or newer | the web UI, packages and scripts |
 | pnpm | 9 or newer | installing the workspace |
 | Rust | 1.90 or newer | the desktop app only |
+| PowerShell | 7 or newer | the scripts, on Windows only |
+
+**Windows:** run the `.ps1` scripts on this page in PowerShell 7 (`pwsh`), which
+you can install with `winget install Microsoft.PowerShell`. Windows PowerShell
+5.1, the version that comes with Windows, stops on several of them with parse
+errors such as `Unexpected token`.
 
 ---
 

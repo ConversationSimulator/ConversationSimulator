@@ -29,10 +29,16 @@ installed and updated by the Store, without Steam's achievements, Workshop and D
 | Disk | 5 GB free | 20 GB recommended. Model weights take 3–15 GB depending on tier, plus app data |
 | Python | 3.10 or newer | Path A only |
 | Node.js | 20 LTS or newer | Path A only |
+| PowerShell | 7 or newer | Path A on Windows only |
 
 ---
 
 ## Path A — developer install
+
+**Windows:** run the `.ps1` scripts on this page in PowerShell 7 (`pwsh`), which
+you can install with `winget install Microsoft.PowerShell`. Windows PowerShell
+5.1, the version that comes with Windows, stops on several of them with parse
+errors such as `Unexpected token`.
 
 ### 0. Run the first-run check (optional)
 

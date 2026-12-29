@@ -13,8 +13,8 @@ machines on the network.
 | `convsim-core` (Python/FastAPI) | `127.0.0.1:7355` | `CONVSIM_HOST` / `CONVSIM_PORT` |
 | `convsim-api` (TypeScript/Fastify) ¹ | `127.0.0.1:7355` | `API_HOST` / `API_PORT` |
 | `convsim-llm` (llama-server sidecar) | `127.0.0.1:7356` | future |
-| `convsim-stt` (Whisper sidecar) | `127.0.0.1:7357` | future |
-| `convsim-tts` (Kokoro sidecar) | `127.0.0.1:7358` | future |
+| Voice engine (sherpa-onnx) | no port: one short process per request | — |
+| Kokoro server, only if you start one yourself | `127.0.0.1:7358` | `CONVSIM_KOKORO_BASE_URL` |
 
 ¹ `convsim-api` (TypeScript) and `convsim-core` (Python) are alternative backends that
 both default to port 7355.  They are not run simultaneously — `convsim-api` is an interim

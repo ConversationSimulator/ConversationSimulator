@@ -17,6 +17,7 @@ one is in flight answers 409 TURN_IN_PROGRESS and starts no generation (#538).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import secrets
@@ -42,6 +43,9 @@ from convsim_core.errors import ConvsimError
 from convsim_core.runtime import build_runtime
 from convsim_core.runtime.active import (
     MODEL_FREE_RUNTIME_IDS,
+    bring_engine_up,
+    engine_is_down,
+    engine_trouble,
     find_ready_model_path,
     unpinned_session_runtime_is_model_free,
 )
@@ -71,11 +75,14 @@ from convsim_core.services.turn_timing import (
     persist_turn_timing,
     update_turn_timing_voice,
 )
+from convsim_core.scenario_logic import ScenarioLogic, public_view, report as logic_report
 from convsim_core.services.turn_pipeline import (
     MAX_TURN_CONTENT_CHARS,
     TurnInputError,
     prewarm_next_turn,
     process_turn,
+    begun_without_logic,
+    session_logic_state,
 )
 
 logger = logging.getLogger(__name__)
@@ -135,6 +142,30 @@ def _resolve_scenario(request: HTTPConnection, scenario_id: str):
                 scenario_id, conn, prefer_installed_pack=True, pack_id=official
             )
     return resolve_scenario_info(scenario_id, conn)
+
+
+def _session_scenario(request: HTTPConnection, row: Any):
+    """The scenario of a session's row, as that session plays it.
+
+    A session begun before its scenario had rules, or before the app kept
+    them, goes on without them (``begun_without_logic``): the model is told of
+    none, and nothing is reported by them. ``row`` needs the session's
+    ``scenario_id``, ``turn_count`` and ``logic_state_json``.
+    """
+    info = _resolve_scenario(request, row["scenario_id"])
+    if info is not None and info.logic is not None and begun_without_logic(row):
+        return dataclasses.replace(info, logic=None)
+    return info
+
+
+def session_logic(request: HTTPConnection, session_id: str) -> Optional[ScenarioLogic]:
+    """The rules a session is played by; None without any, or without the session."""
+    row = request.app.state.db.connection().execute(
+        "SELECT scenario_id, turn_count, logic_state_json FROM turn_sessions WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    info = _session_scenario(request, row) if row is not None else None
+    return info.logic if info is not None else None
 
 
 def _generate_session_id() -> str:
@@ -250,6 +281,11 @@ class SessionResponse(BaseModel):
     #: meters. None means "not reported", which the UI treats as "wait for the
     #: next turn" rather than "no meters".
     visible_state: Optional[Dict[str, int]] = None
+    #: Where the scenario's logic stands, as the player may see it: the two
+    #: figures on the table, the objectives met, the outcome once decided
+    #: (``scenario_logic.public_view``). Filled in with ``visible_state``;
+    #: None for a scenario that declares no logic.
+    logic: Optional[Dict[str, Any]] = None
 
 
 class SessionListResponse(BaseModel):
@@ -398,6 +434,12 @@ class DebriefResponse(BaseModel):
     dimension_names: Dict[str, str] = {}
     # Rubric dimension id -> the band the debrief placed it in.
     dimension_bands: Dict[str, str] = {}
+    # How the conversation was decided (``scenario_logic.report``): the rules
+    # in plain words, every ruling turn by turn, the moves counted, and what
+    # was there to be had. It is read from the session's ledger, not written
+    # by the model, and shows what was private during play. None for a
+    # scenario that declares no logic.
+    logic: Optional[Dict[str, Any]] = None
 
 
 class BranchSessionRequest(BaseModel):
@@ -682,16 +724,26 @@ def _schedule_prewarm(request: Request, session_id: str, *, after_turn: Optional
             job = _speech_registry(request).job(session_id, after_turn)
             if job is not None and job.sentences:
                 await asyncio.wait(list(job.sentences), timeout=_PREWARM_AFTER_SPEECH_S)
-        if _turn_lock(request, session_id).locked():
-            return
         conn = app.state.db.connection()
         row = conn.execute(
             "SELECT * FROM turn_sessions WHERE session_id = ?", (session_id,)
         ).fetchone()
         if row is None or row["flow_state"] not in _VALID_STATES_FOR_TURN:
             return
+        runtime = _resolve_runtime(request, json.loads(row["setup_json"]))
+        if getattr(runtime, "id", None) == "llama_cpp":
+            # An engine that is down starts now, while the player reads the
+            # opening line, and not when they have answered it.
+            await bring_engine_up(app, runtime)
+        if _turn_lock(request, session_id).locked():
+            return
+        row = conn.execute(
+            "SELECT * FROM turn_sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if row is None or row["flow_state"] not in _VALID_STATES_FOR_TURN:
+            return
         setup = json.loads(row["setup_json"])
-        info = _resolve_scenario(request, row["scenario_id"])
+        info = _session_scenario(request, row)
         if info is None:
             return
         started = time.perf_counter()
@@ -702,6 +754,7 @@ def _schedule_prewarm(request: Request, session_id: str, *, after_turn: Optional
             conn,
             state_variable_overrides=info.state_variable_overrides,
             scenario_events=info.events,
+            logic=info.logic,
         )
         if read:
             logger.info(
@@ -1049,7 +1102,41 @@ async def get_session(session_id: str, request: Request) -> SessionResponse:
     # all — the one thing the tutorial tells them to watch — until they sent
     # another message.
     response.visible_state = session_visible_state(request, row)
+    response.logic = session_logic_view(request, row)
     return response
+
+
+def session_logic_view(connection: HTTPConnection, row: Any) -> Optional[Dict[str, Any]]:
+    """Where the session's logic stands, as the player may see it; None without logic.
+
+    The same view every turn result carries, read from the session row: what
+    a resuming conversation screen draws its ledger and checklist from.
+    ``row`` needs what ``_session_scenario`` does.
+    """
+    info = _session_scenario(connection, row)
+    if info is None or info.logic is None:
+        return None
+    try:
+        return public_view(info.logic, session_logic_state(info.logic, row))
+    except Exception:  # noqa: BLE001 - the view is never worth a failed request
+        logger.exception("Could not build the logic view for session %s", row["session_id"])
+        return None
+
+
+def session_logic_report(connection: HTTPConnection, row: Any) -> Optional[Dict[str, Any]]:
+    """How the session was decided, for its debrief; None without logic."""
+    info = _session_scenario(connection, row)
+    if info is None or info.logic is None:
+        return None
+    try:
+        return logic_report(
+            info.logic,
+            session_logic_state(info.logic, row),
+            info.scenario_data.npc.display_name,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not build the logic report for session %s", row["session_id"])
+        return None
 
 
 def session_visible_state(connection: HTTPConnection, row: Any) -> Dict[str, int]:
@@ -1146,7 +1233,13 @@ async def start_session(session_id: str, request: Request) -> SessionStartRespon
         event_id=cursor.lastrowid,
         session_id=session_id,
         event_type="npc_opening",
-        payload={"content": opening_text, "visible_state": initial_visible},
+        payload={
+            "content": opening_text,
+            "visible_state": initial_visible,
+            # Where the scenario's logic starts: the figure on the table and
+            # the objectives still to meet. None without logic.
+            "logic": session_logic_view(request, row),
+        },
         created_at=now,
     )
 
@@ -1245,6 +1338,36 @@ def turn_timeout_message(*, demo: bool) -> str:
     )
 
 
+def engine_unreachable_message(app: Any, runtime: Any) -> str:
+    """The RUNTIME_UNAVAILABLE message, in words a player can act on.
+
+    The built-in engine is started again by the next turn, so sending the same
+    words again is what helps, and in the demo it is all there is: it has no
+    runtime section in its Settings. Any other runtime is the player's own to
+    look after.
+    """
+    if getattr(runtime, "id", None) != "llama_cpp":
+        return (
+            "The AI engine is not responding. Check the runtime in Settings, "
+            "then try the same turn again — it was not recorded."
+        )
+    trouble = engine_trouble(app)
+    if trouble is not None and trouble.kind == "port_in_use":
+        return (
+            "The AI engine could not start: another program is using its port. "
+            "Close that program, then try the same turn again — it was not recorded."
+        )
+    if trouble is not None and trouble.kind == "did_not_start":
+        return (
+            "The AI engine could not start. It may be short of memory: close other "
+            "programs, then try the same turn again — it was not recorded."
+        )
+    return (
+        "The AI engine stopped. Try the same turn again: the engine is started "
+        "again for it, which can take a minute. The turn was not recorded."
+    )
+
+
 @router.post("/{session_id}/turn", response_model=TurnResponse)
 async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request) -> TurnResponse:
     # The turn's clock starts the moment the request arrives: every figure in
@@ -1300,7 +1423,7 @@ async def _run_turn(
     setup = json.loads(row["setup_json"])
     scenario_id = row["scenario_id"]
     difficulty = setup.get("difficulty", "standard")
-    info = _resolve_scenario(request, scenario_id)
+    info = _session_scenario(request, row)
     if info is None:
         raise HTTPException(status_code=500, detail=f"Scenario {scenario_id!r} not found in registry")
 
@@ -1349,6 +1472,13 @@ async def _run_turn(
 
     watched = _ReleaseWatchingStreamer(streamer) if streamer is not None else None
 
+    if getattr(runtime, "id", None) == "llama_cpp" and engine_is_down(request.app):
+        # The app has only just opened, and the model is still being read; or
+        # the engine could not start, or has died, and is started again here.
+        if watched is not None:
+            await watched.progress("waiting")
+        await bring_engine_up(request.app, runtime)
+
     async def _process() -> Any:
         return await process_turn(
             session_row=row,
@@ -1366,6 +1496,7 @@ async def _run_turn(
             timing=timing,
             streamer=watched,
             config=config,
+            logic=info.logic,
         )
 
     try:
@@ -1414,10 +1545,7 @@ async def _run_turn(
         logger.warning("Runtime unreachable for session %s: %s", session_id, exc)
         raise ConvsimError(
             code="RUNTIME_UNAVAILABLE",
-            message=(
-                "The AI engine is not responding. Check the runtime in Settings, "
-                "then try the same turn again — it was not recorded."
-            ),
+            message=engine_unreachable_message(request.app, runtime),
             status_code=503,
         ) from exc
 
@@ -1441,8 +1569,12 @@ async def _run_turn(
             "emotion": result.npc_emotion,
             "state_delta": result.state_delta,
             "visible_state": result.visible_state,
+            # Where the scenario's logic stands after this turn, as the player
+            # may see it. None without logic.
+            "logic": result.logic_view,
             "event_flags": result.event_flags,
             "triggered_scenario_events": result.triggered_scenario_events,
+            "scenario_event_labels": result.scenario_event_labels,
             "rubric_observations": result.rubric_observations,
             "safety": {
                 "status": result.safety_status,
@@ -1512,14 +1644,17 @@ async def _run_turn(
             "emotion": result.npc_emotion,
             "event_flags": result.event_flags,
             "triggered_scenario_events": result.triggered_scenario_events,
+            "scenario_event_labels": result.scenario_event_labels,
             "ending_type": result.ending_type,
             "salvaged": result.salvaged,
             "timing": npc_event.payload.get("timing"),
+            "logic": result.logic_view,
         })
         await bus.broadcast(session_id, "session.state", {
             "state": result.new_flow_state,
             "state_vars": result.visible_state,
             "ending_type": result.ending_type,
+            "logic": result.logic_view,
         })
 
     # The next turn's prompt is known now, all but the player's words: read
@@ -1773,6 +1908,7 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
                 metrics=doc.get("metrics"),
                 dimension_names=doc.get("dimension_names") or {},
                 dimension_bands=doc.get("dimension_bands") or {},
+                logic=session_logic_report(request, row),
             )
         # DebriefReady state with no persisted row — data inconsistency.
         raise HTTPException(
@@ -1791,12 +1927,14 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
     scenario_id = row["scenario_id"]
     setup = json.loads(row["setup_json"])
     difficulty = setup.get("difficulty", "standard")
-    info = _resolve_scenario(request, scenario_id)
+    info = _session_scenario(request, row)
     if info is None:
         raise HTTPException(status_code=500, detail=f"Scenario {scenario_id!r} not found in registry")
 
     scenario_data = info.get_scenario_data(difficulty)
     runtime = _resolve_runtime(request, setup)
+    if getattr(runtime, "id", None) == "llama_cpp" and engine_is_down(request.app):
+        await bring_engine_up(request.app, runtime)
 
     try:
         result = await generate_debrief(
@@ -1848,6 +1986,7 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
         metrics=result.metrics if result.metrics else None,
         dimension_names=result.dimension_names,
         dimension_bands=result.dimension_bands,
+        logic=session_logic_report(request, row),
     )
 
 

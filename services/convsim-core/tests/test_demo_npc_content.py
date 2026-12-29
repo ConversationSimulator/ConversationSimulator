@@ -161,9 +161,11 @@ def test_endings_are_reachable_within_the_turn_limit(scenario_id, kind):
 # the ending fires (issue #580). Once the model has to report every authored
 # variable every turn, these are reachable: at the old limits two strong lines
 # ended behavioral_interview, the_ask (before any ask) and spanish_coffee.
+# used_car_negotiation's success is the deal itself: deal_progress is set by
+# the scenario's rules and reaches 100 only when they record one.
 _EARLIEST_ENDING = {
     "behavioral_interview": {"success": 4, "failure": 6},
-    "used_car_negotiation": {"success": 4, "failure": 3},
+    "used_car_negotiation": {"success": 5, "failure": 3},
     "ask_for_raise": {"success": 4, "failure": 3},
     "the_ask": {"success": 5, "failure": 4},
     "spanish_coffee": {"success": 4, "failure": 4},
@@ -259,14 +261,14 @@ def test_the_lead_ins_the_review_found_are_pinned():
         (scenario_id, event.id): (kind, _margin(_load(scenario_id), event, kind))
         for scenario_id in _DEMO_IDS for event, kind in _lead_ins(_load(scenario_id))
     }
-    assert pinned[("used_car_negotiation", "close_the_gap")] == ("success", 1.0)
+    assert pinned[("used_car_negotiation", "close_the_gap")] == ("success", 2.45)
     assert pinned[("ask_for_raise", "deflation_signal")] == ("failure", 1.0)
     assert pinned[("the_ask", "positive_signal")] == ("success", 1.0)
     assert pinned[("the_ask", "comfort_warning")] == ("failure", 2.0)
 
 
 def test_ray_floats_his_number_before_the_deal_can_close():
-    """The path the review played: deal_progress 0, 20, 40, 60, 80."""
+    """The path the review played: deal_progress 0, 20, 40, 60, 80, 100."""
     info = _load("used_car_negotiation")
     defs = build_variable_defs(info.state_variable_overrides)
     state = initialize_state(defs)
@@ -277,7 +279,7 @@ def test_ray_floats_his_number_before_the_deal_can_close():
         state = apply_state_delta(state, {"deal_progress": 20}, defs).new_state
         if evaluate_ending_condition(state, turn, info.max_turns, info.ending_conditions) == "success":
             break
-    assert turn == 4 and "close_the_gap" in spoke
+    assert turn == 5 and "close_the_gap" in spoke
 
 
 def test_diane_says_her_polite_no_before_the_conversation_fails():
@@ -294,10 +296,11 @@ def test_diane_says_her_polite_no_before_the_conversation_fails():
     assert ending == "failure" and turn == 3 and "deflation_signal" in spoke
 
 
-# Events whose instruction closes the conversation. No ending is sure to
-# follow them, so each repeats and is written for the turns after it spoke
-# too: fired once, the instruction left the prompt the next turn and the NPC
-# could chat on after its goodbye (#580).
+# Events that mark a conversation going badly. They once closed it in their
+# own words; the scenario's rules close it now (logic.stages, logic.fail_on),
+# and these set the tone for as long as their condition holds. Each repeats:
+# fired once, the instruction left the prompt the next turn and the NPC
+# warmed up again (#580).
 _CLOSING_EVENTS = {
     "the_ask": "disengagement",
     "ask_for_raise": "deflation_signal",
@@ -310,10 +313,10 @@ def test_an_event_that_closes_the_conversation_holds_until_it_ends(scenario_id):
     info = _load(scenario_id)
     event = next(e for e in info.events if e.id == _CLOSING_EVENTS[scenario_id])
     assert event.repeat is True
-    # The same instruction serves the turn it first speaks and the ones after.
+    # The event sets the tone; what is asked, answered or decided is the ruling's.
     text = " ".join(event.npc_instruction.split())
-    assert re.search(r"\b(?:has not|have not)\b.*\byet\b", text), text
-    assert re.search(r"\bOnce (?:she|he|Jordan|they) ha(?:s|ve)\b", text), text
+    assert text.endswith("in the RULING."), text
+    assert info.logic is not None and info.logic.stages
     # It speaks on every turn its condition holds, not on the first alone.
     defs = build_variable_defs(info.state_variable_overrides)
     variable = event.when["variable"]
@@ -367,7 +370,12 @@ def test_every_variable_says_what_it_means(scenario_id):
     STATE_VARIABLES layer shows each one's authored meaning, in full."""
     info = _load(scenario_id)
     data = info.get_scenario_data("standard")
-    assert data.state_variable_names == list(info.state_variable_overrides)
+    # The variables the scenario's logic sets from its own record are not the
+    # model's to update: it is told about, and asked for, the rest.
+    driven = info.logic.derived_variables if info.logic is not None else []
+    assert data.state_variable_names == [n for n in info.state_variable_overrides if n not in driven]
+    for name, spec in info.state_variable_overrides.items():
+        assert spec.get("description"), f"{scenario_id}: {name} has no description"
     layer = _turn_prompt_layers(scenario_id)["STATE_VARIABLES"]
     for variable in data.state_variables:
         assert variable.description, f"{scenario_id}: {variable.name} has no description"
@@ -422,11 +430,15 @@ def test_no_rule_depends_on_a_setting_the_prompt_never_shows(scenario_id):
     assert "correction_style" not in public + private
 
 
-def test_ray_keeps_his_floor_and_ladder_private():
-    public, private = _persona_layers("used_car_negotiation")
-    for secret in ("13,800", "14,600"):
-        assert secret not in public, f"{secret} must stay in the private persona"
-        assert secret in private
+def test_rays_floor_and_ladder_are_in_no_prompt_at_all():
+    """Ray's floor and his steps once sat in his private persona, where the
+    model could give them away or get the arithmetic wrong. They are in the
+    scenario's logic now, and the engine hands the model one ruling a turn."""
+    negotiation = _load("used_car_negotiation").logic.negotiation
+    assert negotiation.limit == 13800 and negotiation.final.value == 13900
+    prompt = "\n".join(_turn_prompt_layers("used_car_negotiation").values())
+    for secret in ("13,800", "13800", "13,900", "13900", "14,600", "14600"):
+        assert secret not in prompt, f"{secret} reached the prompt"
 
 
 def test_ray_argues_above_the_comps_and_his_ladder_agrees():
@@ -442,23 +454,22 @@ def test_ray_argues_above_the_comps_and_his_ladder_agrees():
     assert "worth more than" in comps
     assert "top of that range" not in public
 
-    agenda = _load("used_car_negotiation").scenario_data.npc.private_persona.hidden_agenda
-    ladder_item = next(item for item in agenda if "list one step" in item)
-    ladder = [int(n.replace(",", "")) for n in re.findall(r"\b1\d,\d{3}\b", ladder_item.split(":", 1)[1])]
+    negotiation = _load("used_car_negotiation").logic.negotiation
+    ladder = [int(step) for step in negotiation.ladder]
+    assert negotiation.opening == 15500
     assert ladder == [15000, 14600, 14200], "down from the 15,500 list to the comps' top"
-    assert "I could do 15,000" in public, "the speaking-style example counter is the first step"
-    floor_item = next(item for item in agenda if "Your floor is" in item)
-    floor = int(re.search(r"\b1\d,\d{3}\b", floor_item).group().replace(",", ""))
+    floor = int(negotiation.limit)
     assert floor == 13800
-    assert floor < 13900 < ladder[-1], "the one last move stays above the floor"
+    assert floor < negotiation.final.value < ladder[-1], "the one last move stays above the floor"
 
 
 def test_diane_gives_the_timeline_the_scenario_gives():
     """Diane's process said "within two weeks"; the scenario's event says "end of week"."""
     public, _ = _persona_layers("ask_for_raise")
     info = _load("ask_for_raise")
-    strong = next(e for e in info.events if e.id == "strong_case_acknowledged")
-    assert "end of week" in strong.npc_instruction
+    # What Diane commits to is the scenario's own last line now, not an event's.
+    closing = info.logic.closing_lines["success"]
+    assert closing and all("end of week" in line for line in closing)
     assert "end of week" in public
     assert "two weeks" not in public and "two-week" not in public
 

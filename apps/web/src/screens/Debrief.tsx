@@ -15,6 +15,8 @@ import DemoUpsellCard from '../components/DemoUpsellCard'
 import FamiliarityReaskCard from '../components/FamiliarityReaskCard'
 import { wholeTurnNumbersFor } from '../lib/wholeTurns'
 import { readExport, type TranscriptEvent } from '../lib/sessionExport'
+import RulesReport from '../components/RulesReport'
+import { asLogicReport } from '../lib/logicView'
 
 export default function Debrief() {
   const { sessionId } = useParams<{ sessionId: string }>()
@@ -160,6 +162,9 @@ export default function Debrief() {
   // position made "#3" in the key moments point at a different moment than
   // "Turn 3" in the transcript right below it.
   const wholeTurnNumbers = useMemo(() => wholeTurnNumbersFor(transcript), [transcript])
+  // How the conversation was decided, by the scenario's rules. Null for a
+  // scenario that declares none, and from an engine that does not report it.
+  const logicReport = useMemo(() => asLogicReport(debrief?.logic), [debrief])
 
   const scrollToTurn = useCallback((turnNumber: number) => {
     const el = turnRefs.current.get(turnNumber)
@@ -578,6 +583,13 @@ export default function Debrief() {
               {debrief.summary}
             </p>
           </section>
+
+          {/* How this was decided: the rules' own record of the conversation,
+              kept by the engine turn by turn. It comes before the scorecard
+              because the scorecard is a reading of the conversation and this
+              is what happened in it: the figures, what each turn earned, and
+              what the scenario kept back until now. */}
+          {logicReport && <RulesReport report={logicReport} />}
 
           {/* Scorecard */}
           {debrief.scores && Object.keys(debrief.scores).length > 0 && (

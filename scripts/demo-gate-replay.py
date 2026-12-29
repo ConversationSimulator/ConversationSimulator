@@ -16,9 +16,12 @@ each, and asserts on every turn and every run:
                       the last (a reply to a player who asked for the line
                       again is not judged)
   (b) agenda_leak     no run of 5+ words of the NPC's hidden agenda said aloud,
-                      and no 3+ digit number from it (Ray's $13,800 floor)
+                      no 3+ digit number it keeps back, and no figure the
+                      scenario's logic keeps from the player (Ray's $13,800
+                      floor) unless the player said it first
   (c) authored_state  some turn applied a non-zero change to a variable the
-                      scenario authors (not an engine baseline variable)
+                      scenario authors and the model plays (not an engine
+                      baseline variable, nor one the scenario's logic sets)
   (d) rubric_ids      the debrief scored the scenario rubric's dimension ids,
                       and only those
   (e) debrief         the debrief generated (HTTP 200), used_fallback false
@@ -515,6 +518,21 @@ class SessionSocket:
         sock.close()
 
 
+def shown_line(streamed_text: str, closing_line: Any) -> str:
+    """The line the conversation screen ends up showing for a streamed reply.
+
+    The socket carries the reply as it is written. A line the engine adds once
+    the turn is decided (the scenario's own last line, or the closing line of
+    issue #586) rides the turn's response as ``closing_line``, and the screen
+    adds it to the streamed line, as here.
+    """
+    if not isinstance(closing_line, str) or not closing_line.strip():
+        return streamed_text
+    if streamed_text.endswith(closing_line):
+        return streamed_text
+    return f"{streamed_text.rstrip()} {closing_line}"
+
+
 def streamed_turn(events: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     """What one turn showed on the conversation screen, from its socket events."""
     payloads = [(e.get("type"), e.get("payload") or {}) for e in events]
@@ -551,6 +569,8 @@ class ScenarioFacts:
     rubric_ids: List[str]
     # The scenario's state variables, for check (g).
     variable_specs: Dict[str, checks.VariableSpec] = field(default_factory=dict)
+    # The figures the scenario's logic keeps from the player, for check (b).
+    kept: Dict[int, str] = field(default_factory=dict)
 
 
 def _load_yaml(path: Path) -> Dict[str, Any]:
@@ -603,6 +623,7 @@ def load_scenario_facts(
         variable_specs=checks.variable_specs(
             scenario, baseline_specs if baseline_specs is not None else baseline_variable_specs(),
         ),
+        kept=checks.kept_figures(scenario),
     )
 
 
@@ -772,7 +793,10 @@ def play_conversation(
             streamed = None
             if listener is not None:
                 streamed = streamed_turn(listener.turn_events(number))
-                if streamed["text"] and streamed["text"] != (npc.get("content") or ""):
+                # The streamed line, with what the response adds to it.
+                streamed["closing_line"] = npc.get("closing_line") or None
+                streamed["shown"] = shown_line(streamed["text"], npc.get("closing_line"))
+                if streamed["text"] and streamed["shown"] != (npc.get("content") or ""):
                     mismatched.append(number)
                     log(f"{tag} turn {number}: the line streamed is not the line committed")
             record["ending_type"] = resp.get("ending_type") or npc.get("ending_type")
@@ -916,6 +940,7 @@ def evaluate_record(
         proposed_deltas=[(int(t["turn"]), t.get("proposed_state_delta")) for t in turns],
         variable_specs=facts.variable_specs,
         player_lines=player_lines_of(record),
+        kept=facts.kept,
     )
     record["checks"] = [r.to_dict() for r in results]
     record["verdict"] = checks.run_verdict(results, error=record.get("error"))

@@ -5,7 +5,8 @@ Voice is optional. Text always works. When a player wants to speak their
 turns and hear the replies, the app installs what that needs itself: one
 button, one download, no command line. This page is the reference for that
 install: what it fetches, where it puts it, how the app uses it, and what it
-does not cover.
+does not cover. It also describes how a spoken conversation takes turns
+([Talking in a conversation](#talking-in-a-conversation)).
 
 The download rules are those of the
 [model download policy](model-download-policy.md): nothing is fetched before
@@ -16,8 +17,8 @@ the licence, and no file is used that does not match its pinned SHA-256.
 
 - **Conversation brief.** While voice is not installed, the *Session setup*
   card opens with **Add voice** and an **Install voice** button showing the
-  download size. The greyed-out **Push-to-talk voice** and **Hands-free voice
-  (VAD)** rows, the **NPC voice (TTS)** note and the **Runtime readiness**
+  download size. The greyed-out **Hands-free voice** and **Push-to-talk
+  voice** rows, the **NPC voice (TTS)** note and the **Runtime readiness**
   panel each carry a link that brings that button into view. Pressing one of
   those links starts nothing; only **Install voice** starts the download.
 - **Settings → Voice output** (full app). The same card sits above **Voice
@@ -25,8 +26,9 @@ the licence, and no file is used that does not match its pinned SHA-256.
 
 The install runs in the background. The player can keep setting up the
 conversation, or start it in text, while it runs. When it finishes, voice
-switches on without a restart, and on the brief push-to-talk is selected and
-the character's voice is ticked where the scenario supports voice.
+switches on without a restart, and on the brief **Hands-free voice** is
+selected and the character's voice is ticked where the scenario supports
+voice.
 
 The demo edition offers the same install. See
 [the demo decision record](steam-next-fest-demo.md#voice-in-the-demo).
@@ -136,6 +138,160 @@ be installed again from the brief at any time. It is refused while an install
 runs, and while a sentence is being spoken or transcribed (Windows keeps the
 engine's files open), with a message that says so.
 
+## Talking in a conversation
+
+There are two ways to speak a turn. The player picks one under **Input mode**
+on the brief and can switch in the reply box at any time. Typing works in
+both, and **Text only** switches the microphone off for the rest of the
+conversation.
+
+### Hands-free voice
+
+This is what the brief selects once speech-to-text is ready. The player
+touches nothing: they talk, the character answers aloud, and the microphone
+is handed back and forth by the app. One status area in the reply box says
+whose turn it is.
+
+The player is not expected to scroll either. The reply box stays at the
+bottom of the window in a hands-free conversation, wherever the page is
+scrolled to, and keeps one height through a turn, so the page does not move
+when the count starts or the character begins to reply. The page itself
+follows the conversation until the player scrolls up to look at something.
+In a window at least 1200 px wide (the app opens at 1280) the character, the
+scene and **What decides this** sit beside the conversation, so the whole
+screen is in view at once.
+
+1. **Your turn.** The microphone opens by itself after the character's
+   opening line and after each reply. With the character's voice on, that is
+   the moment the last sentence has finished playing. With it off, it is the
+   moment the reply's words are complete. There is no delay, because people
+   answer within a fifth of a second: whoever does is heard from their first
+   word. The first time, the microphone has to be allowed once: until it is,
+   the reply box shows a button for that, and listening starts as soon as it
+   is granted.
+2. **Hearing you.** Sound counts as speech once it has stayed above the
+   speech level for 150 ms, so a click does not start a turn. A sound that is
+   there as the microphone opens has to last 200 ms, because it may be the
+   last of the character's voice in the room.
+3. **The wait.** When the player goes quiet a timer appears and counts up,
+   as a ring and as a number ("1.4 s / 3 s"), to the wait: 3 seconds unless
+   the player chose another. Speaking again clears it, and the next pause is
+   counted from nothing. A player who stops to think is not cut off.
+4. **Sending.** When the count reaches the wait the recording is closed,
+   turned into words and sent. Nothing is shown for approval and nothing is
+   pressed. A recording with no words in it is not sent: the status says
+   "Didn't catch that" and listening starts again.
+
+   One turn can be two minutes long, counted from the first word. The status
+   counts the last twenty seconds down. When they are up the turn is sent at
+   the player's next pause, however short, so nobody is stopped in the middle
+   of a sentence. Only a turn that goes ten seconds more without any pause is
+   sent as it stands.
+5. **Their turn.** From the moment the words are sent until the character
+   has finished thinking and finished speaking, the microphone is off.
+   Nothing is recorded and nothing is measured. The microphone button is
+   locked and says why, and Space, a gamepad and a tap do nothing. The
+   player cannot cut in by accident, and a turn sent hands-free is never
+   reported as an interruption, whatever the **Barge-in** setting says.
+
+Then it is the player's turn again. The loop stops when the conversation
+ends or fails, when the player leaves the screen, and when they switch to
+push-to-talk or to text. Whatever was being recorded at that moment is thrown
+away, not sent.
+
+Three shortcuts exist and none is needed. **Space** pauses and resumes
+listening; a gamepad's push-to-talk button does the same. **Enter** sends
+what was said without waiting out the count. **Esc** throws it away and
+starts the turn again. Typing a reply pauses listening for as long as there
+is text in the box.
+
+The wait is 2, 3, 4 or 5 seconds. It is set under **Settings → Voice output
+→ Talking** in the full app and under **Settings → Talking** in the demo,
+whose Settings has no voice panel. In either edition it is also in
+**Listening settings** in the reply box, which holds the microphone level and
+its calibration too. It is kept on this computer
+(`convsim.voice.handsFreeWaitMs`).
+
+### When something goes wrong
+
+Hands-free leaves the player nothing to press, so nothing may leave it
+waiting for ever. Each of these ends by itself, and the status area says what
+happened.
+
+| What happens | What the app does |
+|--------------|-------------------|
+| The character's voice stalls: a sentence has not started 100 seconds after it was due, stops moving for 8 seconds once started, or runs past 10 minutes | The voice is stopped and the rest of that reply is not spoken. The turn passes to the player, and the status says *The voice stopped before the reply was finished, so it is your turn.* The whole reply is in the transcript. The next reply is spoken as usual. A sentence that ended without saying so is simply followed by the next one. |
+| Speech-to-text fails on a recording, or does not answer within 90 seconds | The reply box says the speech could not be transcribed, and listening starts again. After two failures in a row listening pauses until the player resumes it. |
+| Speech-to-text is not installed | Listening pauses and the status says so. Typing still works. |
+| A recording that was closed is not handed over within 10 seconds | It is given up. The status says *Didn't catch that* and listening starts again. |
+| A turn fails while the player's next words are being said, or are waiting to be sent | Those words answer a turn the conversation does not hold, so they are not sent. They are put in the reply box, listening pauses, and the status says *The last turn was not saved, so your words were not sent.* Sending or clearing the box starts listening again. Words begun after the failure are sent as usual. |
+| A turn fails while a typed message is queued behind it | The message goes back into the reply box instead of staying queued. |
+| The microphone is unplugged, or the system takes it back | The reply box says *The microphone was disconnected.* What was being said is not sent: it is half a sentence. The app asks for a microphone again at once, in case there is another, and each time a sound device is plugged in, and listening picks up by itself. **Enable mic** does the same by hand. A pause the player chose is still a pause afterwards. |
+| The microphone's loudness cannot be measured | The conversation says so and uses push-to-talk. |
+| Access to the microphone is denied | The reply box says so and offers **Try again**, for when it has been allowed in the system's settings. Typing still works. |
+
+### Push-to-talk voice
+
+Hold the microphone button, or Space when not typing, speak, and let go.
+The words are sent as soon as they are transcribed. A recording ends by
+itself after two minutes. If the microphone is unplugged in the middle of
+one, it is not sent and the reply box says so. If the character is
+speaking when a recording starts and **Barge-in** is on, their voice fades
+out and the turn is sent as an interruption. Push-to-talk is the only mode
+in which a player can cut in.
+
+### Checking the words first
+
+**Check my words before sending** is off by default
+(`convsim.voice.reviewBeforeSend`). It is beside the wait in Settings:
+**Voice output → Talking** in the full app, **Talking** in the demo. Switched
+on, it brings back the review box in both modes: the transcript is shown, can
+be corrected, and is sent only when the player sends it. In hands-free the
+microphone stays off while the box is open.
+
+### Limits
+
+- The microphone is off while the character speaks, so their voice from the
+  speakers is not taken for the player's. Headphones are not needed.
+- Speech-to-text can make a word out of a noise. A noise shorter than
+  150 ms does not start a turn; a longer one can, and Esc throws it away.
+- Speech-to-text does not know that it is hearing a price, and writes
+  "thirteen eight" as "13/8", "138" or "13,000-8". In a scenario that
+  negotiates one, the engine writes it in full ("13,800") before it is sent;
+  the app sends the conversation's id with each recording for that
+  ([Scenario logic](scenario-logic.md#a-negotiation)). Now and then a price
+  comes out too garbled to recover. It is then left as it was heard, and the
+  words that were sent are in the conversation for the player to see.
+- An uncalibrated microphone starts from a fixed speech level, lowered in a
+  quiet room toward four times the room's own loudness. In a noisy room,
+  the noise calibration under **Listening settings** sets the level from a
+  measurement.
+- A reply is spoken while its turn is still being saved, and the player may
+  answer as soon as it has been spoken. The voice of a reply's last sentence
+  is announced just after its words, so the microphone waits half a second
+  after the words are complete before it takes the reply to have no more
+  voice. Two kinds of sentence are synthesised only once the turn is saved:
+  the rest of a line that changed under what had been spoken, and a closing
+  line. The microphone can be open when that audio arrives. It closes, and
+  whatever was being said or was waiting to be sent is dropped, not sent.
+- A screen reader speaks through the same loudspeakers the microphone
+  listens to, so while the microphone is open the app gives it nothing to
+  read out, with one exception. When the turn passes to the other person it
+  says so, and that the microphone will open by itself afterwards; whose turn
+  it is, what was not heard and what changed in the scene are on the screen.
+  The exception is what the character says when they have no voice: that is
+  read out of the transcript as the turn passes to the player. With a screen
+  reader, use headphones, or push-to-talk, where everything is read out.
+- Listening carries on while the app's window is in the background or
+  minimised. **Space** pauses it.
+- If the web view cannot measure the microphone's loudness, the
+  conversation says so and uses push-to-talk.
+
+The rules are a pure state machine, `apps/web/src/lib/handsFreeLoop.ts`,
+with no microphone or clock of its own; `hooks/useHandsFreeLoop.ts` feeds it
+loudness samples twenty times a second and does what it decides, and
+`components/HandsFreeStatus.tsx` shows its state.
+
 ## How the app uses it
 
 Once the files are there, the default speech-to-text and text-to-speech
@@ -151,7 +307,9 @@ per request: about a second to load the model, then the work.
   player needs no ffmpeg. Whisper hears 30 seconds at a time, so a longer
   recording is cut at the quietest moment near each 28-second mark and the
   pieces are transcribed in one engine run. Any Whisper language works; the
-  session's language is passed as a hint.
+  session's language is passed as a hint. A hands-free recording is first
+  cut to the part that holds the speech, with 0.6 s kept before it and 0.5 s
+  after it, so the wait itself is not transcribed.
 - **Hearing a reply.** Each sentence is synthesised by its own process, up to
   three at a time on a machine with twelve or more cores, two with six or
   more, otherwise one. English uses Kokoro's lexicon (British for the `bf_`
@@ -170,7 +328,8 @@ per request: about a second to load the model, then the work.
   character's thinking pause is a target, not an addition: what the player
   already waited for the reply is taken off it.
 
-Only the ten approved built-in voices can be used, as before. A pack casts
+Only the thirteen approved built-in voices can be used: ten English ones, two
+Spanish (`ef_dora`, `em_alex`) and a French one (`ff_siwis`). A pack casts
 one for each character in the NPC file (`voice.voice_id`); the brief selects
 it, and the player can still change it. The official packs cast every
 character their text describes as she or he; a character written as they is
@@ -261,9 +420,11 @@ in-app install takes over from them once it is complete.
 
 ## Not covered
 
-- **Spanish-accented voices.** The approved voices are English voices; they
-  speak the other supported languages with eSpeak NG phonemes.
-- **Silero VAD.** Hands-free turn-taking runs in the web view and needs only
+- **A native voice for every language.** Italian, Portuguese and Hindi are
+  spoken by one of the approved voices with eSpeak NG phonemes, so with an
+  accent.
+- **Silero VAD.** Hands-free turn-taking runs in the web view, by loudness
+  ([Talking in a conversation](#talking-in-a-conversation)), and needs only
   speech-to-text. The Silero model is used for noise calibration alone and is
   not part of this install.
 

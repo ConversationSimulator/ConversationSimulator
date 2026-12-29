@@ -1,3 +1,5 @@
+import type { LogicView } from './logic.js';
+
 export type ScenarioDifficulty = 'warm' | 'standard' | 'hard' | 'adversarial';
 
 export type LadderPosition = 'intro' | 'practice' | 'stretch';
@@ -80,6 +82,14 @@ export interface ScenarioInfo {
    * caller asks for it explicitly.
    */
   player_visible_goals?: string[];
+  /**
+   * How the conversation is decided, as the player may know it before it
+   * starts: the rules in a sentence, the facts both sides argue from, what
+   * counts, and the figure the other side opens at. Only the scenario detail
+   * endpoint carries it. Null for a scenario that declares no rules, absent
+   * from the list endpoint and from an older engine.
+   */
+  logic?: LogicView | null;
 }
 
 export interface PackValidationError {

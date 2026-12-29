@@ -188,6 +188,47 @@ class TestSentenceGate:
         assert gate.blocked is not None
         assert gate.released_text == ""
 
+    def test_a_failing_sentence_may_be_said_in_other_words(self):
+        asked = []
+
+        def amend(released, sentence):
+            asked.append((released, sentence))
+            return sentence.replace("BAD", "good")
+
+        gate = SentenceGate(checker=_unsafe_when("BAD"), amend=amend)
+        line = "First one here. Then a BAD one. And a last one."
+        out = []
+        for i in range(1, len(line) + 1):
+            out += gate.feed(line[:i], i == len(line))
+        assert out == ["First one here.", " Then a good one.", " And a last one."]
+        assert gate.released_text == "First one here. Then a good one. And a last one."
+        assert gate.blocked is None and gate.amended == 1
+        # Asked once, of the sentence that failed, with what was out before it.
+        assert asked == [("First one here.", " Then a BAD one.")]
+
+    @pytest.mark.parametrize("instead", ["", " Then another BAD one."])
+    def test_other_words_that_fail_too_block_the_line(self, instead):
+        gate = SentenceGate(checker=_unsafe_when("BAD"), amend=lambda released, sentence: instead)
+        out = gate.feed("First one here. Then a BAD one. And a last one.", True)
+        assert out == ["First one here."]
+        assert gate.blocked is not None and gate.amended == 0
+
+    def test_a_line_that_passes_is_never_amended(self):
+        def amend(released, sentence):
+            raise AssertionError("nothing failed")
+
+        gate = SentenceGate(checker=_unsafe_when("BAD"), amend=amend)
+        line = "First one here. And a last one."
+        assert "".join(gate.feed(line, True)) == line and gate.amended == 0
+
+    def test_the_words_said_instead_are_judged_for_repetition(self):
+        previous = "I can do fifteen thousand on this one today, my friend."
+        gate = SentenceGate(
+            checker=_unsafe_when("BAD"), previous_lines=[previous], amend=lambda released, sentence: previous,
+        )
+        assert gate.feed("Then a BAD one. And a last one.", True) == []
+        assert gate.repeated is not None and gate.released == []
+
     def test_uses_the_real_output_check_by_default(self):
         gate = SentenceGate(hidden_agenda=None)
         assert gate.feed("I'd love to hear more. Tell me about it.", done=True) == [

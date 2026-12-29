@@ -6,8 +6,9 @@ summary: >-
   You are visiting Café Sol in Madrid. Rosa García, the barista, will greet
   you and take your order in Spanish. Practice ordering a drink, asking
   questions, and making small talk. The target language is Spanish (es).
-  Difficulty controls language correction: warm = none, standard = light
-  (implicit recasting), hard = explicit correction with practice prompts.
+  The level sets how your mistakes are handled. Warm-up: never corrected.
+  Standard: the right form turns up in the reply. Hard: one error is pointed
+  out and you try again. Adversarial: no corrections and no hints.
 # Target language first (issue #495): the setup page defaults to the first
 # entry and the demo card labels the conversation with it.
 supported_languages:
@@ -34,9 +35,10 @@ opening:
     ¡Hola! Buenos días. ¿En qué te puedo ayudar? ¿Qué vas a tomar hoy?
 goals:
   player_visible:
-    - "Order a coffee or other drink in Spanish"
-    - "Ask at least one question to keep the conversation going"
-    - "Try to use por favor and gracias naturally"
+    - "Order from the menu in Spanish, by name"
+    - "Ask Rosa at least one question"
+    - "Say por favor or gracias"
+    - "Ask for the bill when you are done, and pay"
   hidden:
     - "Rosa tracks whether the player uses natural politeness markers"
     - "Rosa notices when the player attempts repair strategies such as asking for repetition or offering a paraphrase"
@@ -69,8 +71,8 @@ state:
       visibility: hidden
       max_delta_per_turn: 1
       description: >-
-        Times the player has asked Rosa to repeat or slow down, or rephrased.
-        Add 1 when their line does, else 0; never lower it.
+        Times the player has asked Rosa to repeat or slow down. Counted by
+        the simulator from the player's own words.
     vocabulary_richness:
       min: 0
       max: 100
@@ -113,6 +115,7 @@ difficulty:
       description: Rosa speaks at full native speed, volunteers nothing, and moves on quickly — sink or swim.
 events:
   - id: comprehension_low
+    label: Rosa is making it easier to follow
     when:
       type: variable_below
       variable: comprehension
@@ -125,6 +128,7 @@ events:
       encouraging.
     repeat: false
   - id: repair_strategy_used
+    label: Rosa is happy to say it again
     when:
       type: variable_above
       variable: repair_count
@@ -137,19 +141,24 @@ events:
       When they do not, just continue the conversation.
     repeat: true
   - id: confidence_building
+    label: Rosa is talking more freely with you
     when:
       type: variable_above
       variable: confidence
       threshold: 70
     npc_instruction: >-
-      The player is engaging confidently. Match their energy — be a little
-      more expressive and natural. Expand the chat with a friendly follow-up
-      question about their visit, where they are from, or how long they are
-      staying in Madrid.
+      The player is engaging confidently. Match their energy: be a little more
+      expressive and natural, and add a friendly remark about their visit to
+      Madrid. What is on the bill, and every price, stays exactly as the
+      RULING has it.
     repeat: false
+# How it ends. The visit runs until the customer asks for the bill and pays
+# (logic.stages below), and it is a success if the goals were met on the way
+# (logic.success_requires): the success condition here never fires on the
+# meter. The failure condition still does: comprehension under 20 ends the
+# visit early.
 # Pacing (#580): comprehension starts at 50 and moves at most 10 a turn, so
-# success (above 80) takes four turns at the limit and failure (below 20)
-# four. At 65 and 15 a turn, two good lines ended the conversation.
+# failure (below 20) takes four turns at the limit.
 ending_conditions:
   success:
     type: variable_above
@@ -163,3 +172,339 @@ response_style:
   max_words: 60
   verbosity: moderate
   formality: casual
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    The simulator keeps your bill, not Rosa: what you order by name goes on
+    it, and the total she gives is added up in code. The visit ends when you
+    ask for the bill and pay, and it counts if you ordered, asked a question
+    and said por favor or gracias on the way.
+  explain:
+    - "Your bill was kept in code. An item went on it when you ordered it by its name on the menu: with a quantity (un cortado, dos magdalenas), with an order word (quisiera, me pone, para mí), or just the name (el cruasán, por favor). A plain sí to something Rosa offered ordered it too, and so did pointing at it (ponme ese)."
+    - "Asking about an item (¿cuánto cuesta...?, ¿tienen...?) ordered nothing, and neither did turning one down or saying what you had another day."
+    - "What is not on the menu could not be ordered: ask for a beer (una cerveza) or a sandwich (un bocadillo), and Rosa has to say that there is none. She could not offer you one or make up a price for it."
+    - "Taking an item back took it off the bill: cancela el cortado, mejor sin el zumo, el cruasán no, un té en vez del cortado. A no to one more (no quiero otro café) took nothing off."
+    - "Naming something that was already on your bill did not order it again, so saying your order over, or going over it before paying, cost nothing. One more had to be asked for as one more (otro café con leche, un cortado más, un cortado para mi amiga) or by its new number (dos cafés con leche)."
+    - "Every price Rosa said was the menu's, and the total was added up by the simulator, never by Rosa."
+    - "The visit ended when you asked for the bill (¿cuánto es?, la cuenta), or said sí when Rosa asked whether to bring it, and then paid or said goodbye. If you paid or said goodbye without asking (aquí tienes, hasta luego), she gave you the total first. If you ordered more after it, or asked her something, that came first too. Asking with nothing ordered ended nothing."
+    - "It counted as a success if, by then, you had done three things: ordered from the menu, asked Rosa at least one question, and said por favor or gracias."
+    - "Asking Rosa to repeat or slow down was never held against you."
+    - "Comprehension and Confidence are how the conversation felt. They set Rosa's pace. Comprehension under 20 ended the visit early; nothing else about them decided the outcome."
+  npc_rules:
+    - "You never add up a bill yourself, and you say no price that is not on the menu or in the RULING."
+    - "Only what the RULING lists has been ordered. You do not add an item to the order on your own."
+    - "The menu is all you sell. You never offer or recommend food or drink that is not on it, and when it is asked for you say that there is none. A glass of water, sugar and napkins cost nothing."
+  moves:
+    - id: ordered
+      label: Ordered from the menu
+      detect:
+        order: true
+    - id: asked_question
+      label: Asked Rosa a question
+      description: >-
+        The customer's latest line asks Rosa a question of any kind.
+      detect:
+        question: true
+        model: true
+    - id: polite
+      label: Said por favor or gracias
+      detect:
+        phrases:
+          - por favor
+          - gracias
+          - porfa
+    - id: repaired
+      label: Asked Rosa to repeat or slow down
+      detect:
+        phrases:
+          - más despacio
+          - mas lento
+          - repetir
+          - repetirlo
+          - repite
+          - repita
+          - otra vez
+          - no entiendo
+          - no entendí
+          - no comprendo
+          - cómo se dice
+          - qué significa
+          - qué quiere decir
+    - id: asked_bill
+      label: Asked for the bill
+      detect:
+        phrases:
+          - cuánto (es|era|sería|será|fue|ha sido|son|eran|serían)
+          - (cuánto|qué) (te|le|os) debo
+          - (cuánto|qué) (debo|debemos)
+          - cuánto (te|le|os|) (pago|pagamos|doy)
+          - cuánto (tengo|tenemos|hay) que pagar
+          - cuánto (cuesta|vale|sale) todo
+          - cuánto (cuesta|vale|sale|sería) (en total|al final)
+          - (el|precio|importe) total
+          - la cuenta
+          - me cobras
+          - me cobra
+          - cobrar
+          - cobrarme
+          - cóbrame
+          - cóbreme
+          - (quiero|quisiera|quería|querría|queremos|me gustaría|necesito) pagar
+          - (voy a|vamos a|puedo|podemos|tengo que|para|listo para) pagar
+          - pagar, por favor
+          - pagar por favor
+          - (pago|pagamos) (con|en|ya|ahora)
+          - con tarjeta
+          - en efectivo
+          - the bill
+          - the check
+          - how much (is|does) (it|that|this|everything)
+          - (how much|what) do i owe
+          - (can i|i'd like to|i want to|ready to) pay
+        # "Todavía no quiero la cuenta.", "¿Se puede pagar con tarjeta?"
+        without:
+          - todavía no
+          - aún no
+          - no quiero la cuenta
+          - no quiero pagar
+          - se puede
+          - acepta(n|s|is|)
+          - tenéis
+        # A yes to "¿Te traigo la cuenta?" asks for it.
+        yes_to:
+          - la cuenta
+          - (te|le) cobro
+          - (te|le) lo cobro
+          - (quieres|quiere|vas a|va a) pagar
+          - (pagas|paga) (ya|ahora)
+          - the bill
+          - the check
+    # How the visit ends once the bill is out: paying, a goodbye or a thank
+    # you. Not something to tick off, so it is not shown as one.
+    - id: paid
+      label: Paid or said goodbye
+      visibility: hidden
+      detect:
+        phrases:
+          - aquí tiene
+          - aquí tienes
+          - aquí está
+          - con tarjeta
+          - en efectivo
+          - tome
+          - toma
+          - quédese con el cambio
+          - quédate con el cambio
+          - adiós
+          - hasta luego
+          - hasta mañana
+          - hasta pronto
+          - buen día
+          - gracias
+  order:
+    unit: eur
+    items:
+      - id: cafe_solo
+        label: café solo
+        price: 1.40
+        phrases:
+          - café solo
+          - café negro
+          - café sin leche
+          - cafecito solo
+          - cafelito solo
+          - espresso
+          - expreso
+          - black coffee
+          - coffee without milk
+        counts_as: ordered
+      - id: cortado
+        label: cortado
+        price: 1.50
+        phrases: [cortado, café cortado, cortadito]
+        counts_as: ordered
+      - id: cafe_con_leche
+        label: café con leche
+        price: 1.80
+        phrases: [café con leche, café de leche, cafecito con leche, cafelito con leche, coffee with milk]
+        counts_as: ordered
+      - id: te
+        label: té
+        price: 1.60
+        # Accents are not told apart, so "té" is also the pronoun "te". A name
+        # this short counts only where the pronoun cannot stand: before a stop,
+        # "y", "con"...
+        phrases:
+          - té
+          - un té
+          - otro té
+          - el té
+          - tés
+          - taza de té
+          - quiero té
+          - quisiera té
+          - té verde
+          - té negro
+          - té con leche
+          - té con limón
+          - tea
+        counts_as: ordered
+      - id: zumo
+        label: zumo de naranja natural
+        price: 3.00
+        phrases:
+          - zumo de naranja natural
+          - zumo de naranja
+          - zumo natural
+          - zumo
+          - zumito de naranja
+          - zumito
+          - sumo de naranja
+          - jugo de naranja
+          - jugo
+          - orange juice
+        counts_as: ordered
+      - id: cruasan
+        label: cruasán
+        price: 1.80
+        phrases: [cruasán, croissant, croasán, curasán, croisán]
+        counts_as: ordered
+      - id: napolitana
+        label: napolitana de chocolate
+        price: 2.00
+        phrases: [napolitana de chocolate, napolitana]
+        counts_as: ordered
+      - id: magdalena
+        label: magdalena
+        price: 1.20
+        phrases: [magdalena, madalena]
+        counts_as: ordered
+      - id: tarta_de_queso
+        label: tarta de queso
+        price: 3.50
+        phrases: [tarta de queso, tarta, pastel de queso, pastel, cheesecake, cheese cake]
+        counts_as: ordered
+      - id: pincho_de_tortilla
+        label: pincho de tortilla
+        price: 3.00
+        phrases:
+          - pincho de tortilla
+          - pincho
+          - pinchito de tortilla
+          - pinchito
+          - tortilla de patatas
+          - tortilla española
+          - tortilla
+        counts_as: ordered
+      - id: tostada
+        label: tostada con tomate
+        price: 2.50
+        phrases: [tostada con tomate, tostada, pan con tomate, pan tumaca, toast with tomato, toast]
+        counts_as: ordered
+    frames:
+      - quisiera
+      - quiero
+      - querría
+      - me pone
+      - me pones
+      - ponme
+      - póngame
+      - me da
+      - me das
+      - dame
+      - deme
+      - me trae
+      - tráigame
+      - voy a tomar
+      - voy a pedir
+      - tomaré
+      - me gustaría
+      - prefiero
+      - puedo tomar
+      - puedo pedir
+    bill_on: asked_bill
+    lines:
+      bill:
+        - "Son {total}, por favor."
+        - "En total son {total}."
+      # What Rosa says when several things are asked the price of: the
+      # simulator adds them up, and nothing is ordered by asking.
+      price:
+        - "Eso serían {total}."
+        - "Pues eso son {total}."
+      # What Rosa asks about something that is not on the bill yet. When the
+      # reply already asks it, the simulator adds nothing.
+      which:
+        - "¿Cuál te pongo: {items}?"
+        - "¿Cuál prefieres: {items}?"
+      how_many:
+        - "¿Cuántas unidades de {items} te pongo?"
+        - "¿Cuántas unidades de {items} quieres?"
+      not_sold:
+        - "De eso no tenemos. Tenemos {items}. ¿Te apetece?"
+        - "Lo siento, de eso no hay. Hay {items}. ¿Te apetece?"
+      # What Rosa says of something that is on no menu here: a beer, a
+      # sandwich. It cannot be ordered, offered or priced.
+      not_on_menu:
+        - "Lo siento, no tenemos {items}. ¿Te pongo otra cosa?"
+        - "Aquí no servimos {items}, lo siento. ¿Qué otra cosa te pongo?"
+      in_place:
+        - "¿Te pongo {items} en lugar de algo que ya has pedido, o además?"
+        - "¿Quieres {items} en lugar de algo que ya has pedido, o además?"
+      which_off:
+        - "¿Cuál te quito: {items}?"
+        - "¿Cuál quieres que te quite: {items}?"
+  stages:
+    - id: counter
+      label: At the counter
+      instruction: >-
+        Serve the customer: take what they order, answer what they ask, and
+        when they leave room for it ask one short question of your own. If
+        they order something without saying which (just "un café"), ask
+        which one they mean. If they want nothing more, ask whether to bring
+        them the bill.
+      advance_on: [asked_bill]
+      needs: [ordered]
+      unmet: >-
+        The customer asked for the bill, but nothing has been ordered. Say
+        so kindly and ask what they would like.
+      unmet_line:
+        - "Todavía no has pedido nada. ¿Qué te pongo?"
+        - "Aún no hay nada en la cuenta. ¿Qué vas a tomar?"
+      line:
+        - "¡Muy bien! ¿Algo más?"
+        - "Perfecto. ¿Qué más te pongo?"
+    - id: pay
+      label: Paying
+      instruction: >-
+        Give the customer the bill as the RULING states it, and thank them.
+      follow_up: >-
+        Answer what the customer said in a short line; if the bill changed,
+        the RULING has the new total.
+      advance_on: [paid, any_reply]
+      after_replies: 2
+      ends: success
+      line:
+        - "Cuando quieras."
+        - "Muy bien. Cuando quieras."
+  show_stages: false
+  success_requires:
+    - ordered
+    - asked_question
+    - polite
+  meters:
+    repair_count:
+      count: repaired
+  endings:
+    success:
+      label: A good visit
+      text: You ordered, chatted and paid, all in Spanish.
+      line:
+        - "¡Gracias a ti! Que tengas muy buen día. ¡Hasta luego!"
+        - "¡Muchas gracias! Vuelve cuando quieras. ¡Hasta luego!"
+    failure:
+      label: Paid, but goals missed
+      text: You got your order and paid, without everything you set out to practise.
+      line:
+        - "Gracias. ¡Hasta luego!"
+        - "Muy bien, gracias. ¡Adiós!"

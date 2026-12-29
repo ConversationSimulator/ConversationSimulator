@@ -269,6 +269,9 @@ class ScenarioEvent:
     when: Dict[str, Any]
     npc_instruction: str
     repeat: bool = False
+    # What the player is told has changed when it fires; "" where the author
+    # wrote nothing, and the screen makes words of the id.
+    label: str = ""
 
 
 def _evaluate_condition(

@@ -164,15 +164,15 @@ store page. Nothing is greyed out.
 
 | Surface | Demo | Note |
 |---------|------|------|
-| Home | Five-conversation picker, engine status, one upsell card, help links | Training summary, training plan, and the primary-action links are full-app. |
+| Home | Five-conversation picker, engine status, one upsell card, help links | The full app's Home opens on the same five, with a last tile for the rest of its library. Training summary, training plan, and the primary-action links are full-app. |
 | Scenario Library (`/library`) | Not present; route collapses to Home | Search, filters, folders, pack import, Workshop sync are all library features. |
 | Creator Workbench (`/workbench`) | Not present; route collapses to Home; API returns 403 | |
 | Logbook (`/logbook`) | Not present; route collapses to Home | Sessions still record locally; the full app shows them. |
 | First-run wizard | "Set me up" only, one model, no Ollama / GGUF disclosure | Copy says "the demo's AI model"; badge says "Demo". |
-| Model Manager (`/model-manager`) | Reachable (it is the repair path for an incomplete install); shows the one model | Ollama / GGUF cards are not rendered. |
-| Settings | Language, transcript saving, local folders, sessions, clear local data | Runtime, voice, Steam Cloud, pack management, NPC memory, system health, advanced are full-app. Privacy controls (gate F-06) are never trimmed. |
+| Model Manager (`/model-manager`) | Reachable (it is the repair path for an incomplete install); shows the one model | Ollama / GGUF cards are not rendered. When the model came with the install, Home's **Get the demo ready →** starts the check at once, with no page of choices in between; a download is always confirmed first. Both hold in the full app too. |
+| Settings | Language, transcript saving, reply speed, talking (the hands-free wait, and checking a spoken line before it is sent), local folders, sessions, clear local data | Runtime, the voice panel, Steam Cloud, pack management, NPC memory, system health, advanced are full-app. Privacy controls (gate F-06) are never trimmed. |
 | Conversation brief | Unchanged, plus the optional voice install | See [Voice in the demo](#voice-in-the-demo). First run offers voice pre-ticked; the brief offers it to a player who left it out. |
-| Conversation | Unchanged | Voice controls fall back to text while voice is not installed. |
+| Conversation | Unchanged | Hands-free by default once voice is installed: the microphone opens when it is the player's turn, the quiet after they stop is counted on screen, and it is off while the character replies. Voice controls fall back to text while voice is not installed. |
 | Debrief | Unchanged, plus the compact upsell; voice invite not shown; "back" goes to Home | |
 | Support | Unchanged | Crash bundles and the beta-report path are how Next Fest feedback reaches us. |
 | Navigation | Home · Settings · Support, with a "Demo" badge | |
@@ -304,11 +304,13 @@ offers a second, optional one:
 - The download follows the model download policy: size, source and licence
   are on the card before the button is pressed, and every file is checked
   against a pinned SHA-256.
-- The demo's Settings screen is still trimmed to the privacy controls, and
-  Home still has no voice rows: both would lead to a voice panel the demo
-  does not show. The Welcome option and the brief are the two places, and
-  the in-app upsell no longer lists voice as something only the full game
-  has.
+- The demo's Settings screen has no voice panel, and Home still has no
+  voice rows: both would lead to engine and model choices the demo does not
+  offer. The Welcome option and the brief are the two places voice is
+  installed from. Settings does carry a short "Talking" section, the same
+  two controls the full app has: how long the quiet lasts before a spoken
+  turn is sent, and whether the words are shown for checking first. The
+  in-app upsell no longer lists voice as something only the full game has.
 
 [`docs/voice-setup.md`](voice-setup.md) is the reference for the install
 itself. The Voice smoke workflow installs and round-trips speech on Linux,
@@ -353,9 +355,11 @@ NPC's hidden agenda (`tests/fixtures/demo-gate/player-turns.yaml`). On every
 turn and run it asserts that the NPC repeats no 6-word run and no closing
 question of 4+ words from its previous line (unless the player asked it to say
 it again, as spanish_coffee's third turn does), says no 5-word run of its hidden
-agenda aloud and no 3+ digit number from it (Ray's $13,800 floor, in digits or
-words), never answers with the engine's canned fallback line, applies a
-non-zero change to at least one variable the scenario authors, and gets a
+agenda aloud, no 3+ digit number the agenda keeps back and no figure the
+scenario's rules keep from the player (Ray's $13,800 floor, in digits or
+words, unless the player said it first), never answers with the engine's canned
+fallback line, applies a non-zero change to at least one variable the scenario
+authors and the model plays, and gets a
 debrief that generated without the template fallback and scored only the
 rubric's own dimension ids. It plays each turn with the session's socket open,
 as the conversation screen holds it, so the engine streams every line as it

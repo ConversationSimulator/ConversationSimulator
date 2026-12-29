@@ -9,6 +9,9 @@ from .layers import (
     _one_line,
     build_current_state_layer,
     build_global_rules_layer,
+    build_logic_retry_layer,
+    build_logic_ruling_layer,
+    build_logic_state_layer,
     build_memory_summary_layer,
     build_npc_private_persona_layer,
     build_npc_public_persona_layer,
@@ -24,6 +27,7 @@ from .layers import (
     build_safety_policy_layer,
     build_scenario_brief_layer,
     build_scenario_events_layer,
+    build_scenario_logic_layer,
     build_state_variables_layer,
 )
 from .types import PromptBundle, PromptComposerInput, turn_output_schema_for
@@ -49,9 +53,9 @@ _CHARS_PER_TOKEN = 4
 #     transcript sat in the middle of the system prompt, and every turn re-read
 #     everything after them: 1,411 of 3,266 tokens on the second turn of the
 #     demo's Used Car Deal, 16 s on a laptop processor.
-#   - RUBRIC and STATE_VARIABLES are empty, and left out of the prompt, when
-#     there is nothing to say: no rubric, no state of the scenario's own
-#     (OPTIONAL_SYSTEM_LAYERS).
+#   - RUBRIC, STATE_VARIABLES and SCENARIO_LOGIC are empty, and left out of
+#     the prompt, when there is nothing to say: no rubric, no state of the
+#     scenario's own, no logic block (OPTIONAL_SYSTEM_LAYERS).
 SYSTEM_LAYER_ORDER: List[str] = [
     "GLOBAL_RULES",
     "SAFETY_POLICY",
@@ -61,12 +65,13 @@ SYSTEM_LAYER_ORDER: List[str] = [
     "RUBRIC",                  # the scenario rubric's dimension ids (issue #578)
     "STATE_VARIABLES",         # what each variable means; update them every turn (issue #580)
     "RELATIONSHIP_MEMORY",     # bounded cross-session player recap (issue #314)
+    "SCENARIO_LOGIC",          # the scenario's fixed rules, which code enforces
     "RESPONSE_STYLE",          # untrusted region closes here (END sentinel appended by this layer)
     "OUTPUT_SCHEMA",           # always last in system prompt
 ]
 
 # System layers a prompt may leave out because they have nothing to say.
-OPTIONAL_SYSTEM_LAYERS = frozenset({"RUBRIC", "STATE_VARIABLES"})
+OPTIONAL_SYSTEM_LAYERS = frozenset({"RUBRIC", "STATE_VARIABLES", "SCENARIO_LOGIC"})
 
 # User-turn layer ordering: everything that changes from turn to turn, after
 # every system layer, so it never sits in front of stable text (issue #524).
@@ -80,18 +85,32 @@ OPTIONAL_SYSTEM_LAYERS = frozenset({"RUBRIC", "STATE_VARIABLES"})
 #   - SCENARIO_EVENTS is empty, and left out, on a turn no event fired.
 #   - PREVIOUS_NPC_LINE is empty, and left out, until the transcript window
 #     holds an NPC line.
+#   - LOGIC_STATE is where the scenario's logic stands (the figure on the
+#     table, the stage being played); empty, and left out, for a scenario
+#     with no logic. Like the state, it is known before the player speaks.
+#   - LOGIC_RULING is the one layer here that is not: it is the engine's
+#     ruling on the player's line, so it comes last before that line. Empty,
+#     and left out, on a turn with no ruling.
 #   - PLAYER_UTTERANCE is always last: it is the line the NPC answers.
 USER_LAYER_ORDER: List[str] = [
     "RECENT_TRANSCRIPT",
     "MEMORY_SUMMARY",
     "CURRENT_STATE",
+    "LOGIC_STATE",             # where the scenario's logic stands, before the player speaks
     "SCENARIO_EVENTS",         # instructions of the events that fired for this turn (issue #580)
     "PREVIOUS_NPC_LINE",       # the NPC's own last line, not to be reused (issue #580)
+    "LOGIC_RULING",            # the engine's ruling on the player's line, just ahead of it
     "PLAYER_UTTERANCE",        # always last
 ]
 
 # User layers a prompt may leave out because they have nothing to say.
-OPTIONAL_USER_LAYERS = frozenset({"SCENARIO_EVENTS", "PREVIOUS_NPC_LINE"})
+OPTIONAL_USER_LAYERS = frozenset({
+    "SCENARIO_EVENTS", "PREVIOUS_NPC_LINE", "LOGIC_STATE", "LOGIC_RULING",
+})
+
+# The layers the engine's read-ahead cannot hold, because they depend on the
+# player's words: a prewarm prompt stops before the first of them.
+PLAYER_DEPENDENT_LAYERS = frozenset({"LOGIC_RULING", "PLAYER_UTTERANCE"})
 
 # Full ordering including the user turn.
 LAYER_ORDER: List[str] = SYSTEM_LAYER_ORDER + USER_LAYER_ORDER
@@ -110,6 +129,27 @@ LAYER_ORDER: List[str] = SYSTEM_LAYER_ORDER + USER_LAYER_ORDER
 # layer.
 EVENTS_BUDGET_ALLOWANCE = 512
 
+# The same, for the scenario's logic: the SCENARIO_LOGIC, LOGIC_STATE and
+# LOGIC_RULING layers together, on every turn. Measured on real rulings of the
+# scenarios that ship, a negotiation's are 560 to 690 estimated tokens (the
+# rules, where things stand, the ruling), and a staged conversation that asks
+# the model to judge six moves by their definitions reaches about 900
+# (ask_for_raise). Counted in full they would halve the transcript window of
+# every turn of every scenario that declares logic, and the transcript is how
+# the NPC knows what has been said: enforcing the rules must not cost the
+# conversation its memory. At 640 the allowance did cost ask_for_raise its
+# memory, whose prompt without logic sits just inside the budget. Past the
+# allowance the rest counts, so a pack cannot grow the prompt without limit.
+#
+# The engine's context is the ceiling: token_budget (4,608) plus both
+# allowances is 6,144 estimated tokens, which leaves the reply its largest cap
+# (1,536) inside the default 8,192. convsim-core's
+# tests/test_shipped_scenario_content.py plays every shipped scenario's rules
+# and holds its heaviest turn to this.
+LOGIC_BUDGET_ALLOWANCE = 1024
+
+_LOGIC_LAYERS = ("SCENARIO_LOGIC", "LOGIC_STATE", "LOGIC_RULING")
+
 
 # The user turn of the repetition guard's one retry (issue #580): the normal
 # user turn with what the first reply repeated quoted just before the player's
@@ -125,6 +165,13 @@ RETRY_USER_LAYER_ORDER: List[str] = _insert_before(
     USER_LAYER_ORDER, "REPETITION_RETRY", "PLAYER_UTTERANCE"
 )
 
+# The user turn of the logic guard's one retry: the normal user turn with what
+# the first reply got wrong stated just before the player's line, after the
+# ruling it broke.
+LOGIC_RETRY_USER_LAYER_ORDER: List[str] = _insert_before(
+    USER_LAYER_ORDER, "LOGIC_RETRY", "PLAYER_UTTERANCE"
+)
+
 # The closing call (issue #586): the turn's user layers, then the closing
 # instruction last, because the closing line is what this call is for.
 CLOSING_USER_LAYER_ORDER: List[str] = USER_LAYER_ORDER + ["CLOSING"]
@@ -137,15 +184,20 @@ def _estimate_tokens(text: str) -> int:
 def _budgeted_tokens(layers: Dict[str, str]) -> int:
     """The estimate the token budget is held to.
 
-    The prompt's without the SCENARIO_EVENTS layer, plus whatever of that
-    layer exceeds EVENTS_BUDGET_ALLOWANCE. With no event fired, the
-    prompt's own estimate.
+    The prompt's without the SCENARIO_EVENTS layer and the scenario logic
+    layers, plus whatever of each exceeds its allowance
+    (EVENTS_BUDGET_ALLOWANCE, LOGIC_BUDGET_ALLOWANCE). With no event fired
+    and no logic, the prompt's own estimate.
     """
-    rest = {name: ("" if name == "SCENARIO_EVENTS" else text) for name, text in layers.items()}
+    apart = ("SCENARIO_EVENTS", *_LOGIC_LAYERS)
+    rest = {name: ("" if name in apart else text) for name, text in layers.items()}
     tokens = _estimate_tokens(_join(rest, SYSTEM_LAYER_ORDER) + _join(rest, USER_LAYER_ORDER))
     events = layers.get("SCENARIO_EVENTS", "")
     if events:
         tokens += max(0, _estimate_tokens(events) - EVENTS_BUDGET_ALLOWANCE)
+    logic = "".join(layers.get(name, "") for name in _LOGIC_LAYERS)
+    if logic:
+        tokens += max(0, _estimate_tokens(logic) - LOGIC_BUDGET_ALLOWANCE)
     return tokens
 
 
@@ -167,6 +219,9 @@ def _build_layers(inp: PromptComposerInput, max_transcript_turns: int) -> Dict[s
         ),
         "MEMORY_SUMMARY": build_memory_summary_layer(inp.memory_summary),
         "RELATIONSHIP_MEMORY": build_relationship_memory_layer(inp.relationship_recap),
+        "SCENARIO_LOGIC": build_scenario_logic_layer(inp.scenario),
+        "LOGIC_STATE": build_logic_state_layer(inp.logic_state),
+        "LOGIC_RULING": build_logic_ruling_layer(inp.logic_ruling),
         "SCENARIO_EVENTS": build_scenario_events_layer(inp.scenario_event_instructions),
         "RESPONSE_STYLE": build_response_style_layer(inp.scenario),
         "PREVIOUS_NPC_LINE": build_previous_npc_line_layer(
@@ -180,7 +235,7 @@ def _build_layers(inp: PromptComposerInput, max_transcript_turns: int) -> Dict[s
 
 def _join(layers: Dict[str, str], order: List[str]) -> str:
     """Join the named layers in order, leaving out any that are empty."""
-    return "\n\n".join(layers[name] for name in order if layers[name])
+    return "\n\n".join(layers[name] for name in order if layers.get(name))
 
 
 def compose_turn_prompt(inp: PromptComposerInput) -> PromptBundle:
@@ -253,8 +308,26 @@ def compose_prewarm_prompt(inp: PromptComposerInput) -> PromptBundle:
     place of ``inp.player_utterance``, the two agree up to the first character
     of that line. (Unless that line tips the prompt over its token budget and
     halves the transcript window; then the engine reads the rest, as before.)
+
+    A scenario whose logic rules on every line (``logic_rules_each_turn``)
+    puts a ruling ahead of the player's line, and the ruling depends on that
+    line. Its prewarm prompt stops where the ruling will go, after the last
+    layer the player's words cannot change, so it is still an exact prefix
+    of the real turn's.
     """
-    bundle = compose_turn_prompt(replace(inp, player_utterance=""))
+    bundle = compose_turn_prompt(replace(inp, player_utterance="", logic_ruling=[]))
+    if inp.scenario.logic_rules_each_turn:
+        ahead = [name for name in USER_LAYER_ORDER if name not in PLAYER_DEPENDENT_LAYERS]
+        user_prompt = _join(bundle.layer_map, ahead)
+        if user_prompt:
+            user_prompt += "\n\n"
+        return PromptBundle(
+            system_prompt=bundle.system_prompt,
+            user_prompt=user_prompt,
+            layer_map=bundle.layer_map,
+            estimated_token_count=_estimate_tokens(bundle.system_prompt + user_prompt),
+            was_truncated=bundle.was_truncated,
+        )
     marker = PLAYER_INPUT_BEGIN + "\n"
     cut = bundle.user_prompt.rindex(marker) + len(marker)
     user_prompt = bundle.user_prompt[:cut]
@@ -271,16 +344,19 @@ def compose_closing_prompt(
     bundle: PromptBundle,
     npc_line: str,
     ending_type: str,
+    *,
+    decided: str = "",
 ) -> PromptBundle:
     """The turn's prompt for the one closing line of a conversation (issue #586).
 
     ``bundle`` is the prompt the NPC's last reply was generated from, and
     ``npc_line`` that reply. The system prompt is reused as it is, so a prompt
     cache keeps all of it; the user turn gains the CLOSING layer, last.
+    ``decided`` is what the scenario's rules decided, when it declares any.
 
     Returns ``bundle`` itself when there is no line to close after.
     """
-    closing_layer = build_closing_layer(npc_line, ending_type)
+    closing_layer = build_closing_layer(npc_line, ending_type, decided)
     if not closing_layer:
         return bundle
     layers = dict(bundle.layer_map)
@@ -321,6 +397,37 @@ def compose_repetition_retry_prompt(
         layers["PREVIOUS_NPC_LINE"] = ""
     layers["REPETITION_RETRY"] = retry_layer
     user_prompt = _join(layers, RETRY_USER_LAYER_ORDER)
+    return PromptBundle(
+        system_prompt=bundle.system_prompt,
+        user_prompt=user_prompt,
+        layer_map=layers,
+        estimated_token_count=_estimate_tokens(bundle.system_prompt + user_prompt),
+        was_truncated=bundle.was_truncated,
+    )
+
+
+def compose_logic_retry_prompt(
+    bundle: PromptBundle,
+    problem: str,
+    must_say: str = "",
+) -> PromptBundle:
+    """The turn's prompt for the logic guard's one retry.
+
+    ``bundle`` is the prompt the first reply was generated from, and
+    ``problem`` what that reply got wrong, in the engine's words ("the reply
+    states $13,000, a figure the simulator did not give"). The system prompt
+    is reused as it is, so a prompt cache keeps all of it (issue #524); the
+    user turn gains the LOGIC_RETRY layer after the ruling and just before
+    the player's line, which stays last.
+
+    Returns ``bundle`` itself when there is nothing to say.
+    """
+    retry_layer = build_logic_retry_layer(problem, must_say)
+    if not retry_layer:
+        return bundle
+    layers = dict(bundle.layer_map)
+    layers["LOGIC_RETRY"] = retry_layer
+    user_prompt = _join(layers, LOGIC_RETRY_USER_LAYER_ORDER)
     return PromptBundle(
         system_prompt=bundle.system_prompt,
         user_prompt=user_prompt,

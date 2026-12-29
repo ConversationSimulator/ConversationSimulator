@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol, Sequence
 
 from .output_validator import OutputViolation, validate_npc_output
@@ -129,6 +129,27 @@ class TurnOutput:
     rubric_observations: List[RubricObservation]
     safety: SafetyStatus
     session_control: SessionControl
+    # The ids of the scenario's moves the model reports the player's line
+    # made (``player_moves`` marked true). The scenario logic engine decides
+    # what a move is worth; an id its scenario does not ask about is ignored
+    # there. Empty for a scenario with no model-reported moves.
+    player_moves: List[str] = field(default_factory=list)
+
+
+def read_player_moves(raw: Any) -> List[str]:
+    """The move ids a turn's ``player_moves`` marks as made.
+
+    The schema asks for an object of true/false per move; a list of ids is
+    read too, for a runtime that was not held to the schema. Anything else is
+    no moves: a turn is never rejected for this field, because a move not
+    reported costs the player one more line, and a rejected turn costs the
+    reply.
+    """
+    if isinstance(raw, dict):
+        return [key for key, value in raw.items() if isinstance(key, str) and key and value is True]
+    if isinstance(raw, list):
+        return list(dict.fromkeys(item for item in raw if isinstance(item, str) and item))
+    return []
 
 
 @dataclass
@@ -405,6 +426,7 @@ def _validate(
         rubric_observations=observations,
         safety=safety,
         session_control=session_control,
+        player_moves=read_player_moves(data.get("player_moves")),
     )
 
 

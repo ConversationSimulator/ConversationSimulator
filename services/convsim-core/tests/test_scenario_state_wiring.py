@@ -244,7 +244,13 @@ class TestMeters:
     @pytest.mark.parametrize("scenario_file", _scenario_files(), ids=lambda p: p.stem)
     def test_every_pack_scenario_shows_only_its_visible_played_variables(self, scenario_file):
         info = load_scenario_info_from_pack(scenario_file.parent.parent, f"scenarios/{scenario_file.name}")
-        assert info.played_variables() == [v.name for v in info.get_scenario_data("standard").state_variables]
+        # The variables the scenario's logic sets from its own record are
+        # played and shown like the rest; only the model is not asked for them.
+        driven = set(info.logic.derived_variables) if info.logic is not None else set()
+        assert driven <= set(info.played_variables())
+        assert [name for name in info.played_variables() if name not in driven] == [
+            v.name for v in info.get_scenario_data("standard").state_variables
+        ]
         defs = build_variable_defs(info.state_variable_overrides)
         visible, _ = partition_state_by_visibility(initialize_state(defs), defs, info.played_variables())
         assert sorted(visible) == sorted(_visible_played(info)), scenario_file.stem
@@ -342,6 +348,7 @@ async def _play(info: ScenarioInfo, runtime: _ScriptedRuntime, turns: int, conn=
             state_variable_overrides=info.state_variable_overrides,
             scenario_events=info.events,
             ending_conditions=info.ending_conditions,
+            logic=info.logic,
         ))
     return results, conn
 
@@ -363,7 +370,10 @@ class TestTheTurnRequest:
         [result], conn = await _play(info, runtime, 1)
         [request] = runtime.requests
         delta = request.json_schema["properties"]["state_delta"]
-        names = ["deal_progress", "perceived_fairness", "firmness", "concession_level", "leverage"]
+        # deal_progress and concession_level are set by the scenario's logic
+        # from its ledger of offers: the model is not asked for them.
+        assert set(info.logic.derived_variables) == {"deal_progress", "concession_level"}
+        names = ["perceived_fairness", "firmness", "leverage"]
         assert delta["required"] == names and list(delta["properties"]) == names
         assert delta["additionalProperties"] is False
         assert delta["properties"]["firmness"] == {"type": "integer"}
@@ -535,9 +545,14 @@ def test_elena_comes_back_to_the_gap_on_turn_three():
     assert [evaluate_event_triggers(state, turn, [event], fired) for turn in range(1, 6)] == [
         [], [], ["gap_probing"], [], [],
     ]
+    # The event sets Elena's tone. Whether she still has to ask about the gap,
+    # and when, is decided by the scenario's stages: the gap stage is skipped
+    # for a candidate who has already named it.
     text = " ".join(event.npc_instruction.split())
-    assert "If the candidate has not yet addressed it directly" in text
-    assert "If they already have" in text
+    assert "Which question she asks is in the RULING" in text
+    gap = next(stage for stage in info.logic.stages if stage.id == "gap")
+    assert gap.counts_earlier and "acknowledged_gap" in gap.advance_on
+    assert "one area where they know they would start from behind" in " ".join(gap.instruction.split())
     variable = next(v for v in prompt_state_variables(
         info.state_variable_overrides, info.events, info.ending_conditions) if v.name == "gap_acknowledged")
     assert variable.description.startswith("Whether the candidate has addressed the experience gap")
@@ -647,6 +662,10 @@ def test_ask_for_raise_plays_its_own_state_and_events(app) -> None:
     assert [probe_line in r.messages[1].content for r in turns] == [False, True, True]
     assert not any(probe_line in r.messages[0].content for r in turns)
     assert [p["triggered_scenario_events"] for p in payloads] == [[], ["vague_claim_probe"], ["vague_claim_probe"]]
+    # ...with what the player is told it changed, in the pack's own words.
+    assert [p["scenario_event_labels"] for p in payloads] == [
+        {}, {"vague_claim_probe": probe["label"]}, {"vague_claim_probe": probe["label"]},
+    ]
     # The baseline the scenario never reads stays where it started, and
     # has no meter.
     assert payloads[-1]["state_delta"].get("trust") is None
@@ -776,7 +795,10 @@ def test_a_demo_scenario_reports_only_the_meters_it_plays(demo_app, demo, tmp_pa
         assert res.status_code == 200, res.text
         turn = next(e for e in res.json()["events"] if e["event_type"] == "npc_turn")["payload"]
         assert set(turn["visible_state"]) == expected
-        assert set(turn["state_delta"]) == set(info.played_variables())
+        # Every variable the model is asked for moves; the ones the scenario's
+        # logic drives are reported when its record changes them.
+        driven = set(info.logic.derived_variables) if info.logic is not None else set()
+        assert set(info.played_variables()) - driven <= set(turn["state_delta"]) <= set(info.played_variables())
         assert set(client.get(f"/api/sessions/{session_id}").json()["visible_state"]) == expected
         with client.websocket_connect(f"/ws/session/{session_id}") as ws:
             resync = ws.receive_json()

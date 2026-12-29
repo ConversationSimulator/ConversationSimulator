@@ -175,6 +175,12 @@ class ScenarioDetail(ScenarioCard):
     opening_npc_says: Optional[str] = None
     player_visible_goals: list[str] = []
     hidden_goals: Optional[list[str]] = None
+    #: How the conversation is decided, as the player may know it before it
+    #: starts (``scenario_logic.public_view``): one sentence on the rules, the
+    #: facts both sides argue from, the objectives, and the figure the other
+    #: side opens at. Nothing private is in it. None for a scenario that
+    #: declares no logic.
+    logic: Optional[dict] = None
 
 
 @dataclass

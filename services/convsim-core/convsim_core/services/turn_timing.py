@@ -53,7 +53,8 @@ STOPPING_FINISH_REASONS: frozenset[str] = frozenset({"length", "cancelled"})
 #: content-``safety_retry``, or the repetition guard's ``repetition_retry`` of a
 #: reply that repeated one of the NPC's last two lines (issue #580).
 # closing_line: the line added when an ending fired on a question (#586).
-ExtraCallKind = Literal["repair", "safety_retry", "repetition_retry", "closing_line"]
+# logic_retry: the one retry of a reply that broke the scenario's ruling.
+ExtraCallKind = Literal["repair", "safety_retry", "repetition_retry", "closing_line", "logic_retry"]
 
 
 class ExtraCall(BaseModel):

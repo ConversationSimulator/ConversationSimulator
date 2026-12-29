@@ -30,12 +30,12 @@ user explicitly enables LAN access (`CONVSIM_LAN_ACCESS_ENABLED=true`).
 │  │  Python / FastAPI    │                   │                   │
 │  └──────────┬───────────┘          ~/.convsim/db/               │
 │             │                       convsim.sqlite              │
-│    ┌────────┼─────────────────┐                                 │
-│    ▼        ▼                 ▼                                 │
-│  :7356    :7357             :7358                               │
-│  LLM      STT               TTS                                 │
-│  llama-   whisper.cpp       Kokoro /                            │
-│  server   worker            sherpa-onnx                         │
+│    ┌────────┴─────────────────┐                                  │
+│    ▼                          ▼                                  │
+│  :7356                      no port                              │
+│  LLM                        STT and TTS                          │
+│  llama-server               sherpa-onnx, one short process       │
+│                             per request                          │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -46,14 +46,17 @@ user explicitly enables LAN access (`CONVSIM_LAN_ACCESS_ENABLED=true`).
 | convsim-ui    | 7354  | Browser UI (Vite dev server)            |
 | convsim-core  | 7355  | Main API, scenario engine, WebSocket    |
 | convsim-llm   | 7356  | Local LLM server (llama-server)         |
-| convsim-stt   | 7357  | Speech-to-text worker (whisper.cpp)     |
-| convsim-tts   | 7358  | Text-to-speech worker (Kokoro/sherpa)   |
+| Voice engine  | none  | Whisper hears the player and Kokoro speaks the character's lines, both run by sherpa-onnx as one short process per request ([voice setup](voice-setup.md)) |
+
+Port 7358 is used only by a Kokoro server a developer starts by hand, and
+nothing listens on 7357.
 
 ### Key directories
 
 | Path                         | Contents                              |
 |------------------------------|---------------------------------------|
 | `services/convsim-core/`     | Python FastAPI backend                |
+| `services/convsim-core/convsim_core/scenario_logic/` | The rules engine: reads what the player said, decides the figure, checks the reply |
 | `apps/web/`                  | React frontend                        |
 | `apps/api/`                  | TypeScript/Fastify API proxy layer    |
 | `packages/`                  | Shared TS packages (types, UI, CLI)   |
@@ -91,7 +94,7 @@ A single player turn passes through nine ordered steps inside
 Player text (HTTP POST /api/sessions/{id}/turn)
         │
         ▼ 1. Normalize & validate
-        │     strip whitespace, reject empty, reject > 2000 chars
+        │     strip whitespace, reject empty, reject > 3000 chars
         │
         ▼ 2. Input safety precheck  (turn_pipeline._safety_precheck)
         │     currently a placeholder no-op (accepts all input).
@@ -288,7 +291,7 @@ conversation draw its meters before the player sends another message.
 | `/api/models`   | Model manager (list, install, status) |
 | `/api/packs`    | Pack import, validation, browsing     |
 | `/api/scenarios`| Scenario catalog and metadata         |
-| `/api/stt`      | STT worker control                    |
+| `/api/stt`      | STT worker control, and `POST /api/stt/upload`: one recording in, its words out. With the `session_id` it was said in, prices said short are written in full |
 | `/api/sidecar`  | llama-server sidecar control          |
 | `/api/diag`     | Diagnostics and system info           |
 
@@ -343,7 +346,7 @@ re-fetch state via `GET /api/sessions/{id}`.
 | `turn.progress`         | Each stage change of a running turn, and each prompt-reading progress report from the engine | `stage` (`waiting` · `reading` · `writing` · `finishing` · `checking` · `voice`), `prompt` (`{processed, total, cached}` or null), `output_tokens`, `elapsed_ms` |
 | `npc.token`             | Each sentence of the NPC's line, once the line so far has passed the output check | `text` — an exact slice of the line; concatenating every `npc.token` of a turn reproduces the committed line |
 | `npc.final`             | The spoken line is complete (the bookkeeping is still being written) | `content` only. `emotion`, `state_delta` and `event_flags` are not known yet; they arrive on `scenario.state_delta`. |
-| `scenario.state_delta`  | The turn committed                                  | `delta`, `state_vars`, `turn_number`, `emotion`, `event_flags`, `triggered_scenario_events`, `ending_type`, `salvaged`, `timing` |
+| `scenario.state_delta`  | The turn committed                                  | `delta`, `state_vars`, `turn_number`, `emotion`, `event_flags`, `triggered_scenario_events`, `scenario_event_labels` (what each of those changed, in the scenario's own words, by event id), `ending_type`, `salvaged`, `timing` |
 | `scenario.event`        | A scenario narrative event fired                    | `flags`                                          |
 | `safety.redirect`       | The model's output was redirected for safety        | `reason`                                         |
 | `error`                 | Processing error (may or may not be fatal)          | `code`, `message`, `details?`                    |
@@ -381,6 +384,37 @@ events (`repetition_retry_skipped`). When the player asks for the line again
 ("¿Puede repetir más despacio?", "Say that again?", もう一度), the NPC's answer
 is neither held nor retried: there the repeat is the answer, and in the
 language packs asking for it is a repair strategy the rubric rewards.
+
+**A negotiation knows when a reply is whole** (see
+[scenario logic](scenario-logic.md)). The ruling says which figure the reply
+owes the player, and the scenario wrote a line of its own for every ruling.
+So in a negotiation two things more are done about a repeat.
+A reply ends before a later sentence that repeats one of the character's last
+two lines once it has stated that figure (`repetition_trimmed`): "My best
+number is $14,600." without the "That's what I'll take for this car with its
+clean records and low miles." the player heard a turn ago. The words it
+repeats may begin in the sentence before. The model's
+bookkeeping after the line is still read. And an unseen reply that still
+repeats after its one retry gives way to the ruling's own line
+(`repetition_line_used`), unless that line would repeat as well.
+
+A conversation played in stages is cut in one case only, since elsewhere only
+the model knows what its reply is for: where a sentence after the first asks
+the question the character has just asked, give or take a few words, or says a
+sentence of its last two lines over. What takes its place is the question the
+scenario wrote for that stage or, on the turn that ends the conversation, its
+last line. A stage with no question of its own is left alone.
+
+**A reply nobody has seen may lose just the words it repeats.** Before the one
+retry, the engine looks whether the reply is whole without the sentence, or the
+clause at the end of one, that the character has just said: "Actually, I meant
+Thursday after class — I'll be there with my notebook ready for bird stories.
+See you then.", a turn after "I'll be there with my notebook ready for bird
+stories.", is said as "Actually, I meant Thursday after class. See you then."
+(`repetition_trimmed`), and no second model call is made. Whole means that a
+negotiation's reply still says what the ruling owes, and that ten words of any
+other are left, or the turn ends the conversation. A question is never left
+off, and neither is anything with a figure in it.
 
 **The character speaks as the line streams** (issue #544). With voice on,
 each sentence released as `npc.token` is also synthesised at once, and
@@ -569,9 +603,6 @@ Full-text search tables (FTS5): `session_transcript_fts`, `scenario_fts`,
 
 The following areas are planned but not implemented in the current milestone:
 
-- **Voice input/output (STT/TTS).** Ports 7357 and 7358 are reserved;
-  the WebSocket `stt.*` and `tts.*` event types are defined but not
-  yet emitted.
 - **Godot / VR client.** The WebSocket protocol is designed to support
   non-browser clients; a Godot adapter is a planned future target.
 - **Pack marketplace.** Import currently supports local folders and zip

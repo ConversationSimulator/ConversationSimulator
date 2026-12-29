@@ -255,8 +255,10 @@ class TestPreviousNpcLine:
             "RECENT_TRANSCRIPT",
             "MEMORY_SUMMARY",
             "CURRENT_STATE",
+            "LOGIC_STATE",
             "SCENARIO_EVENTS",
             "PREVIOUS_NPC_LINE",
+            "LOGIC_RULING",
             "PLAYER_UTTERANCE",
         ]
         assert LAYER_ORDER == SYSTEM_LAYER_ORDER + USER_LAYER_ORDER

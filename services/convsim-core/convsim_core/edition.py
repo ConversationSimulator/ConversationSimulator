@@ -52,8 +52,10 @@ class DemoScenario:
     scenario_id: str
 
 
-# Display order is the order players see on the demo Home screen: the most
-# universally relatable conversation first, the language-practice showcase last.
+# Display order is the order players see on Home: the most universally relatable
+# conversation first, the language-practice showcase last. The full app's Home
+# opens on the same five (``featured_scenario_ids`` in ``GET /api/health``), with
+# the rest of its library one click away.
 DEMO_SCENARIOS: tuple[DemoScenario, ...] = (
     DemoScenario("official.job_interview_basic", "behavioral_interview"),
     DemoScenario("official.everyday_negotiation", "used_car_negotiation"),

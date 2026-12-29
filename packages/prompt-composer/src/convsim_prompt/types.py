@@ -148,6 +148,19 @@ class ScenarioData:
     # brief whose words the output check's agenda comparison ignores (issue
     # #526, ``convsim_prompt.output_validator.scenario_public_brief``).
     summary: str = ""
+    # The scenario's discrete logic, as its prompt carries it (the rules
+    # themselves are applied by convsim_core.scenario_logic). ``logic_brief``
+    # is the constant part, one instruction per line, an item under the line
+    # before it opening with "- ": the SCENARIO_LOGIC layer. ``logic_moves``
+    # are the ids of the player moves the model reports each turn: the keys
+    # of ``player_moves`` in the turn schema. ``logic_rules_each_turn`` is
+    # True when a ruling on the player's line reaches the prompt every turn
+    # (a negotiation), which moves where the engine's read-ahead stops.
+    # All empty for a scenario that declares no logic: its prompt and schema
+    # are what they were.
+    logic_brief: List[str] = field(default_factory=list)
+    logic_moves: List[str] = field(default_factory=list)
+    logic_rules_each_turn: bool = False
 
     @property
     def rubric_dimension_ids(self) -> List[str]:
@@ -312,10 +325,34 @@ def _state_delta_schema(state_variables: Sequence["StateVariable"]) -> Optional[
     }
 
 
+def _player_moves_schema(move_ids: Sequence[str]) -> Optional[Dict[str, Any]]:
+    """``player_moves`` with one required true/false per move, or None for none.
+
+    An object of required booleans, not a list of ids, for the reason
+    ``_state_delta_schema`` gives: the engine's grammar makes a required
+    property a mandatory key, so the model must say yes or no to each move,
+    where an array's shortest path is ``[]`` and a small model takes it every
+    turn. A boolean is one token.
+    """
+    properties: Dict[str, Any] = {}
+    for move_id in move_ids:
+        if isinstance(move_id, str) and move_id and move_id not in properties:
+            properties[move_id] = {"type": "boolean"}
+    if not properties:
+        return None
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
 def build_npc_turn_output_schema(
     *,
     rubric_ids: Optional[Sequence[str]] = None,
     state_variables: Optional[Sequence["StateVariable"]] = None,
+    player_moves: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """The NPC turn output schema for one session: a fresh copy of the canonical one.
 
@@ -328,8 +365,12 @@ def build_npc_turn_output_schema(
 
     With ``state_variables``, ``state_delta`` names each of them, each a
     required integer, and no other key (issue #580; see
-    ``_state_delta_schema``). Without either (a scenario with no rubric and
-    no state of its own) the result equals NPC_TURN_OUTPUT_SCHEMA.
+    ``_state_delta_schema``). With ``player_moves`` (the ids of the moves a
+    scenario's logic asks the model to report), the schema gains a required
+    ``player_moves`` object, a true/false per id, written right after the
+    line and its emotion so the spoken words are never kept waiting behind
+    it. Without any of the three (a scenario with no rubric, no state of its
+    own and no logic) the result equals NPC_TURN_OUTPUT_SCHEMA.
 
     The schema is constant for a session, and it is the last layer of the
     system prompt, which nothing per turn is part of, so making it per
@@ -349,6 +390,16 @@ def build_npc_turn_output_schema(
     state_delta = _state_delta_schema(state_variables or ())
     if state_delta is not None:
         schema["properties"]["state_delta"] = state_delta
+    moves = _player_moves_schema(player_moves or ())
+    if moves is not None:
+        # Properties are written in this order, so the order is rebuilt.
+        properties: Dict[str, Any] = {}
+        for key, value in schema["properties"].items():
+            properties[key] = value
+            if key == "npc_emotion":
+                properties["player_moves"] = moves
+        schema["properties"] = properties
+        schema["required"].insert(schema["required"].index("npc_emotion") + 1, "player_moves")
     return schema
 
 
@@ -357,6 +408,7 @@ def turn_output_schema_for(scenario: "ScenarioData") -> Dict[str, Any]:
     return build_npc_turn_output_schema(
         rubric_ids=scenario.rubric_dimension_ids,
         state_variables=scenario.state_variables,
+        player_moves=scenario.logic_moves,
     )
 
 
@@ -375,6 +427,17 @@ def state_variables_in_schema(schema: Optional[Dict[str, Any]]) -> Optional[List
         return None
     names = [n for n in properties if isinstance(n, str) and n]
     return names or None
+
+
+def player_moves_in_schema(schema: Optional[Dict[str, Any]]) -> List[str]:
+    """The move ids a turn output schema's ``player_moves`` asks about, or []."""
+    try:
+        properties = schema["properties"]["player_moves"]["properties"]  # type: ignore[index]
+    except (KeyError, TypeError):
+        return []
+    if not isinstance(properties, dict):
+        return []
+    return [name for name in properties if isinstance(name, str) and name]
 
 
 def rubric_ids_in_schema(schema: Optional[Dict[str, Any]]) -> Optional[List[str]]:
@@ -412,11 +475,27 @@ class PromptComposerInput:
     relationship_recap: Optional[Dict[str, Any]] = None
     max_transcript_turns: int = 6
     # Estimated tokens (characters / 4) before the transcript window halves.
+    # 4,608: every scenario that ships keeps its full window at every
+    # difficulty level, on a turn two events speak on. The heaviest,
+    # ask_for_raise at adversarial, needs 4,440, and convsim-core's
+    # tests/test_shipped_scenario_content.py holds them all to it. It was
     # 4,352 since the transcript moved into the user turn with a frame of its
-    # own (issue #524): the frame's two lines took the demo scenarios' full
-    # window just over 4,096. Their real prompts are 3,400-3,700 tokens, well
-    # inside the engine's 8,192 with room for the reply's 1,024.
-    token_budget: int = 4352
+    # own (issue #524), sized on the demo scenarios at the standard level
+    # alone: a level's own lines (patience, disclosure, time pressure) took
+    # two of them over it, and a spoken turn fills the window faster than a
+    # typed one. The estimate runs high (prompts estimated at 4,100-4,350 are
+    # 3,400-3,700 real tokens), and the engine's 8,192 has room either way:
+    # this plus the events and logic allowances is 6,144, and the reply's
+    # largest cap is 1,536.
+    token_budget: int = 4608
     # The npc_instruction of each scenario event that fired for this turn, in
     # the scenario's event order (issue #580): the SCENARIO_EVENTS layer.
     scenario_event_instructions: List[str] = field(default_factory=list)
+    # Where the scenario's logic stands before the player speaks (the figure
+    # on the table, the stage being played): the LOGIC_STATE layer. Known as
+    # soon as the previous turn commits, like the state and the events.
+    logic_state: List[str] = field(default_factory=list)
+    # The engine's ruling on the player's line (what it offers, how that
+    # compares, the one move the NPC makes): the LOGIC_RULING layer, just
+    # before the line it rules on. Empty on a turn with no ruling.
+    logic_ruling: List[str] = field(default_factory=list)

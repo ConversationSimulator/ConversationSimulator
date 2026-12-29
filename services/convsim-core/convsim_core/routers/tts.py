@@ -22,6 +22,8 @@ class TtsSynthesizeRequest(BaseModel):
     text: str
     voice_id: str
     speed: float = 1.0
+    #: What language the text is in ("es", "fr-FR"). Left out, it is the voice's own.
+    language: str | None = None
 
 
 class TtsSynthesizeResponse(BaseModel):
@@ -54,7 +56,9 @@ async def synthesize(request: Request, body: TtsSynthesizeRequest) -> TtsSynthes
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     tts_worker = request.app.state.tts_worker
-    tts_request = TtsRequest(text=body.text, voice_id=body.voice_id, speed=body.speed)
+    tts_request = TtsRequest(
+        text=body.text, voice_id=body.voice_id, speed=body.speed, language=body.language
+    )
 
     try:
         result = await tts_worker.synthesize(tts_request)

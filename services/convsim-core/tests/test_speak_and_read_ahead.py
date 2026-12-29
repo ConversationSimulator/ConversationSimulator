@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -264,3 +266,101 @@ class TestReadingAhead:
             sid = _start(client, _NoPrewarm(), _SETUP)
             res = client.post(f"/api/sessions/{sid}/turn", json={"content": "Hello."})
             assert res.status_code == 200, res.text
+
+
+# ── A first turn sent while the model is still loading ────────────────────────
+
+
+class _LoadingEngine(_StreamingRuntime):
+    """Refuses everything until its model is loaded, as llama-server does ("Loading model")."""
+
+    id = "llama_cpp"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.loaded = False
+        self.read: list[ChatRequest] = []
+
+    def chat_stream(self, request: ChatRequest):
+        if not self.loaded:
+            raise ConnectionError("llama-server returned HTTP 503: Loading model")
+        return super().chat_stream(request)
+
+    async def prewarm(self, request: ChatRequest) -> bool:
+        if not self.loaded:
+            raise ConnectionError("llama-server returned HTTP 503: Loading model")
+        self.read.append(request)
+        return True
+
+
+@contextmanager
+def _loading(client: TestClient, engine: _LoadingEngine, *, works: bool = True):
+    """The engine's start lock held, as every start holds it until the engine answers. Yields what ends the load."""
+    lock = client.app.state.sidecar.start_lock
+
+    async def _new_event() -> asyncio.Event:
+        return asyncio.Event()
+
+    over = client.portal.call(_new_event)
+
+    async def _load() -> None:
+        async with lock:
+            await over.wait()
+            engine.loaded = works
+
+    def finish() -> None:
+        client.portal.call(over.set)
+
+    done = client.portal.start_task_soon(_load)
+    _wait_for(lock.locked)
+    try:
+        yield finish
+    finally:
+        finish()
+        done.result(timeout=5)
+
+
+class TestAnEngineThatIsStillLoading:
+    """The app opens at once and reads the model in the background; somebody quick gets to it first."""
+
+    def test_the_first_turn_waits_for_it(self, tmp_config):
+        app = create_app(tmp_config)
+        engine = _LoadingEngine()
+        with TestClient(app, raise_server_exceptions=False) as client, _loading(client, engine) as finish:
+            sid = _start(client, engine, _SETUP)
+            with client.websocket_connect(f"/ws/session/{sid}") as ws, ThreadPoolExecutor(1) as pool:
+                assert ws.receive_json()["type"] == "session.state"
+                turn = pool.submit(client.post, f"/api/sessions/{sid}/turn", json={"content": "Hello."})
+                # The screen is told that the turn is waiting, and nothing has failed.
+                first = ws.receive_json()
+                assert (first["type"], first["payload"]["stage"]) == ("turn.progress", "waiting")
+                time.sleep(0.1)
+                assert not turn.done() and engine.requests == []
+                finish()
+                res = turn.result(timeout=10)
+        assert res.status_code == 200, res.text
+        assert len(engine.requests) == 1
+
+    def test_the_first_turn_is_read_ahead_once_it_has_loaded(self, tmp_config):
+        app = create_app(tmp_config)
+        engine = _LoadingEngine()
+        with TestClient(app) as client, _loading(client, engine) as finish:
+            _start(client, engine, _SETUP)
+            time.sleep(0.1)
+            assert engine.read == []
+            finish()
+            _wait_for(lambda: len(engine.read) == 1)
+
+    def test_a_start_that_fails_is_reported_as_before(self, tmp_config):
+        app = create_app(tmp_config)
+        engine = _LoadingEngine()
+        with TestClient(app, raise_server_exceptions=False) as client, _loading(client, engine, works=False) as finish:
+            sid = _start(client, engine, _SETUP)
+            with ThreadPoolExecutor(1) as pool:
+                turn = pool.submit(client.post, f"/api/sessions/{sid}/turn", json={"content": "Hello."})
+                time.sleep(0.1)
+                assert not turn.done()
+                finish()
+                res = turn.result(timeout=10)
+        assert res.status_code == 503
+        assert res.json()["error"]["code"] == "RUNTIME_UNAVAILABLE"

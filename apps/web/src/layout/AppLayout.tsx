@@ -126,12 +126,20 @@ export default function AppLayout() {
   // Move keyboard/screen-reader focus to the main landmark on route changes so
   // navigation is announced and the user lands at the new page's content.  Skip
   // the initial mount to avoid stealing focus (and scroll) on first paint.
+  //
+  // The page itself starts at its top.  Letting focus() do the scrolling put the
+  // landmark at the top of the window, which hid the header on every page longer
+  // than the window, and left a page opened from far down another one part-way
+  // down.  An address with an anchor (/settings#reply-speed) is for the screen
+  // to scroll to.
   useEffect(() => {
     if (isInitialMount.current) {
       isInitialMount.current = false
       return
     }
-    mainRef.current?.focus()
+    if (!location.hash) document.scrollingElement?.scrollTo?.(0, 0)
+    mainRef.current?.focus({ preventScroll: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the anchor is read on arrival, not followed
   }, [location.pathname])
 
   return (

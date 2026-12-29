@@ -70,6 +70,12 @@ export interface ModelsResponse {
   ollama_models: DetectedOllamaModel[];
   active: ActiveModelConfig;
   runtime_health: ModelRuntimeHealth;
+  /**
+   * The registry id of the model a conversation would be played on now. Null
+   * when none is ready (nothing set up, or the engine is down) and when it is
+   * not one from the registry (the player's own file, Ollama).
+   */
+  ready_model_id?: string | null;
   total: number;
   last_benchmark: BenchmarkResponse | null;
 }

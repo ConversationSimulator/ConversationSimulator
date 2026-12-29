@@ -23,7 +23,9 @@ A line repeats an earlier one when it:
 
 Words are compared case- and punctuation-insensitively: text is NFKC
 normalised and case-folded, apostrophes are dropped (so "What's" and
-"What’s" are one word), and every other non-word character separates words.
+"What’s" are one word), a figure is one word however it is written (so
+"$1,595" and "$1,575" share none), and every other non-word character
+separates words.
 
 Japanese and Chinese are written without spaces, so a clause would be one
 "word" and none of the tests could fire (issue #583). Each kana and CJK
@@ -68,11 +70,19 @@ GUARD_WINDOW = 2
 #: or CJK ideographs, each of which is one word (issue #583).
 CJK_SCALE = 2
 
+#: How much of a sentence has to be words of one earlier line, in that line's
+#: order, before the sentence is one the character has already said.
+SAID_AGAIN_SHARE = 0.7
+#: Shared runs of this many words count towards a question being the same one.
+QUESTION_RUN_WORDS = 3
+
 RUN = "run"
 QUESTION = "question"
 SIMILAR = "similar"
 
 _APOSTROPHES = re.compile(r"['‘’ʼ`´]")
+#: The comma in "$1,595" and the point in "1.80": inside a figure, which is one word.
+_IN_A_FIGURE = re.compile(r"(?<=\d)[.,](?=\d)")
 # Hiragana, katakana (with the prolonged sound mark), CJK ideographs and their
 # extension A, and compatibility ideographs. NFKC has already turned
 # half-width katakana into full-width.
@@ -87,7 +97,7 @@ def words(text: str) -> List[str]:
     Each kana or CJK ideograph is a word of its own (issue #583).
     """
     folded = unicodedata.normalize("NFKC", text or "").casefold()
-    return _WORD.findall(_APOSTROPHES.sub("", folded))
+    return _WORD.findall(_IN_A_FIGURE.sub("", _APOSTROPHES.sub("", folded)))
 
 
 def _mostly_cjk(ws: Sequence[str]) -> bool:
@@ -283,6 +293,123 @@ def check_repetition(
             if score > SIMILARITY_THRESHOLD:
                 matches.append(RepetitionMatch(kind=SIMILAR, against=index, similarity=score))
     return RepetitionReport(matches=tuple(matches))
+
+
+# ---------------------------------------------------------------------------
+# One sentence of a reply
+# ---------------------------------------------------------------------------
+#
+# A six-word run makes a line worth a retry. It does not say which sentence
+# the line could do without: "I'll process a full refund of $89.99 to your
+# original payment method" shares a longer run with the offer it carries out.
+
+
+#: Words a sentence may start with and still say nothing new.
+_FILLERS = frozenset(
+    "and but so then well yes yeah oh ok okay sure right great actually honestly again still".split()
+)
+#: Words that turn a question into a statement: "I need to know if there's anything else".
+_ASKS_INDIRECTLY = frozenset({"if", "whether"})
+
+
+def said_again(sentence: str, previous_lines: Sequence[str]) -> bool:
+    """Whether ``sentence`` is one the character has just said, give or take a few words.
+
+    ``SAID_AGAIN_SHARE`` of its words have to be in runs of
+    ``REPEAT_RUN_WORDS`` or more that one of the last ``GUARD_WINDOW`` lines
+    has too, and what comes before the longest run may only lead up to it.
+    "I'll set up a new blender under the warranty" does what "I can set up a
+    new blender under the warranty" offered. A sentence with a figure in it is
+    never one to do without.
+    """
+    said = words(sentence)
+    if any(word.isdecimal() for word in said):
+        return False
+    for previous in list(previous_lines)[:GUARD_WINDOW]:
+        before = words(previous)
+        runs = shared_runs(said, before, REPEAT_RUN_WORDS * length_scale(said, before))
+        if not runs or sum(map(len, runs)) < SAID_AGAIN_SHARE * len(said):
+            continue
+        longest = max(runs, key=len)
+        start = next(i for i in range(len(said)) if said[i : i + len(longest)] == longest)
+        lead = set(said[:start])
+        if lead <= _FILLERS or lead & _ASKS_INDIRECTLY:
+            return True
+    return False
+
+
+def _figures_aside(text: str) -> List[str]:
+    """The words of ``text``, with every figure the same one."""
+    return ["#" if word.isdecimal() else word for word in words(text)]
+
+
+def same_but_for_figures(sentence: str, previous_lines: Sequence[str]) -> bool:
+    """Whether ``sentence`` is one of the last ``GUARD_WINDOW`` lines over again, whatever its figures.
+
+    "I can come down to $14,600 on this one", a turn after "I can come down to
+    $15,000 on this one". New figures make a line of the character's own no
+    repeat; this is for words the engine puts in its mouth.
+    """
+    said = _figures_aside(sentence)
+    before = [_figures_aside(line) for line in list(previous_lines)[:GUARD_WINDOW]]
+    return any(shared_runs(said, line, REPEAT_RUN_WORDS * length_scale(said, line)) for line in before)
+
+
+#: Where a sentence that has said something whole goes on to say more: "I meant
+#: Thursday — I'll be there with my notebook".
+_SAYS_MORE = re.compile(r"\s*[—–;]\s*|\s-+\s|:\s+|,\s+(?=(?:and|but|so|because|since)\s)", re.IGNORECASE)
+#: What is left of such a sentence has to be this many words to stand alone.
+STANDS_ALONE_WORDS = 4
+
+
+def without_said_again(sentence: str, previous_lines: Sequence[str]) -> Optional[str]:
+    """``sentence`` less what the character has just said: "" when that was all of it, None when it was none.
+
+    "Actually, I meant Thursday after class — I'll be there with my notebook
+    ready for bird stories.", after a line that ended "I'll be there with my
+    notebook ready for bird stories.", is "Actually, I meant Thursday after
+    class." Only what ends the sentence is left off, and nothing of a question.
+    """
+    body = sentence.strip()
+    if body.rstrip(_CLOSERS).endswith(_QUESTION_MARKS):
+        return None
+    if said_again(body, previous_lines):
+        return ""
+    if _mostly_cjk(words(body)):
+        return None
+    for more in _SAYS_MORE.finditer(body):
+        first = body[: more.start()].rstrip(" ,")
+        if (
+            len(words(first)) >= STANDS_ALONE_WORDS and said_again(body[more.end():], previous_lines)
+            # Not out of the middle of a quotation or a bracket.
+            and first.count('"') % 2 == 0 and first.count("“") == first.count("”") and first.count("(") == first.count(")")
+        ):
+            return first + ("!" if body.rstrip(_CLOSERS).endswith("!") else ".")
+    return None
+
+
+def asked_again(sentence: str, previous_line: str) -> bool:
+    """Whether ``sentence`` ends on the question ``previous_line`` ended on, give or take a few words.
+
+    "Is there anything else you'd like to add before we close this?" after
+    "Is there anything else you'd like me to consider before we close this?"
+    is. The words they share have to take in how the earlier question ended,
+    which is where a question says what it is about: "Tell me about a time
+    you led a team?" is not "Tell me about a time you failed?" again.
+    """
+    asked, before = ending_question(sentence), ending_question(previous_line)
+    if asked is None or before is None:
+        return False
+    scale = length_scale(asked, before)
+    if asked == before:
+        return len(asked) >= SAME_QUESTION_MIN_WORDS * scale
+    runs = shared_runs(before, asked, QUESTION_RUN_WORDS * scale)
+    shared = sum(map(len, runs))
+    return (
+        shared >= REPEAT_RUN_WORDS * scale
+        and shared >= SAID_AGAIN_SHARE * min(len(asked), len(before))
+        and tuple(runs[-1]) == before[-len(runs[-1]):]
+    )
 
 
 # ---------------------------------------------------------------------------

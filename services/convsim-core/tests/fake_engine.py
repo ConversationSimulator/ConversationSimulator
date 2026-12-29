@@ -3,8 +3,10 @@
 
 A fake build is a Python script written next to a JSON file that says how it
 behaves: what ``--list-devices`` prints and exits with, whether the server
-starts, what the check request (``POST /completion``) answers, and whether
-the engine dies on its first chat request. Each run appends one line to
+starts (``load``, or ``fail_models`` for the files it cannot load) and how
+long that takes (``load_seconds``), what the check request
+(``POST /completion``) answers, and whether the engine dies on its first chat
+request. Each run appends one line to
 ``calls.log`` beside the script (``list-devices`` or ``serve <argv>``) so a
 test can see what was started and how.
 
@@ -47,7 +49,9 @@ _SCRIPT = textwrap.dedent('''\
         sys.exit(CFG.get("list_rc", 0))
 
     log("serve " + json.dumps(args))
-    if CFG.get("load") == "fail":
+    time.sleep(CFG.get("load_seconds", 0))
+    model = os.path.basename(args[args.index("--model") + 1])
+    if CFG.get("load") == "fail" or model in CFG.get("fail_models", []):
         print("llama_model_load: error loading model: vk::Device::createBuffer: ErrorOutOfDeviceMemory")
         sys.exit(1)
     port = int(args[args.index("--port") + 1])
@@ -71,6 +75,8 @@ _SCRIPT = textwrap.dedent('''\
                     self._json(500, {"error": "vk::Queue::submit: ErrorDeviceLost"})
                 else:
                     self._json(200, {"content": completion})
+            elif self.path == "/v1/completions":
+                self._json(200, {"choices": [{"text": "!"}]})
             elif self.path == "/v1/chat/completions":
                 if CFG.get("chat") == "crash":
                     log("crash")
@@ -131,6 +137,10 @@ class FakeBuild:
 
     def serves(self) -> list[list[str]]:
         return [json.loads(c[len("serve "):]) for c in self.calls() if c.startswith("serve ")]
+
+    def models(self) -> list[str]:
+        """The file name of each model it was started on, in order."""
+        return [Path(argv[argv.index("--model") + 1]).name for argv in self.serves()]
 
 
 def write_fake_build(directory: Path, **config: Any) -> FakeBuild:

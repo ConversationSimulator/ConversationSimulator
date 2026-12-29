@@ -22,16 +22,14 @@ shows only models the app downloaded (install status `ready`); a GGUF file you
 registered yourself is stored as `complete` and is not listed. The section's
 **Open model manager →** link opens the model manager (**Set up your model**).
 
-A switch to another llama.cpp model or GGUF file does not reach an engine that
-is already running, which it is after **Set me up** and whenever the app starts
-with llama.cpp selected. `POST /api/models/use` starts the engine only when it
-is not answering, and the GGUF path's engine start treats the engine's "already
-running" answer as success. The choice is saved: Settings reports **Provider
-and model updated.** and the Home screen shows the new name. But the engine
-keeps the model it started with, and on the GGUF path the **Model benchmark**
-measures that model too. The new model is used after you quit and reopen the
-app, because the startup autostart tries the saved selection first. If the
-engine is not running, **Apply** starts it with the model you chose.
+A switch to another llama.cpp model or GGUF file loads it (`POST
+/api/models/use`): the engine is stopped and started again on the new file, so
+**Apply** and **Use this file** take as long as the model takes to load. The
+next reply comes from the new model, in a conversation that is already under
+way too. If the engine cannot start with it, for example because it needs more
+memory than is free, the page says so, and the model you had is loaded again
+and stays your choice. If the engine is not running, **Apply** starts it with
+the model you chose.
 
 The model manager offers the same three choices as first-run setup: the
 recommended model, **Use existing Ollama model**, and **Use a local GGUF file**.
@@ -220,7 +218,7 @@ To use a GGUF file you obtained independently:
    A leading `~` is not expanded.
 3. Click **Use this file**. A short **Model benchmark** runs before **Continue to Home**.
 
-On first launch the engine is not running yet, so it starts with your file before the benchmark. You can also choose a file later from the model manager (**Settings → AI engine → Open model manager →**, then **Use a local GGUF file**). If the engine is already running then, it keeps its current model, the benchmark measures that model, and your file is used after you quit and reopen the app.
+On first launch the engine is not running yet, so it starts with your file before the benchmark. You can also choose a file later from the model manager (**Settings → AI engine → Open model manager →**, then **Use a local GGUF file**). If the engine is already running then, it is started again with your file, in place of the model it had.
 
 The app stores the path and uses the file where it is; it does not copy it. It loads the file without checksum verification, because only registry-managed models have known checksums. Ensure you have the right to use the model under its license; the application cannot verify the license of a user-supplied file.
 

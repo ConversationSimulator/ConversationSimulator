@@ -53,10 +53,9 @@ _NOT_INSTALLED = (
 
 
 def kokoro_language(language: Optional[str]) -> Optional[str]:
-    """The engine's language name for a session language.
+    """The engine's language name for a session language, or for a voice's own.
 
-    ``None`` in means "the voice's own language", which for every approved
-    voice is English. ``None`` out means the voices cannot speak it.
+    ``None`` in means English. ``None`` out means the voices cannot speak it.
     """
     if not language:
         return catalog.KOKORO_LANGUAGES["en"]
@@ -118,7 +117,8 @@ class SherpaKokoroTtsWorker(TtsWorker):
         if not layout.tts_installed():
             raise TtsUnavailableError(_NOT_INSTALLED)
 
-        language = kokoro_language(request.language)
+        # Nobody said which language: the one the voice is a native speaker of.
+        language = kokoro_language(request.language or voice.locale)
         if language is None:
             raise TtsUnavailableError(
                 f"The built-in voices cannot speak this language yet ({request.language})."

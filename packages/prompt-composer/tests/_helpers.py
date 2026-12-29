@@ -178,9 +178,33 @@ def make_stateful_interview_input(**kwargs) -> PromptComposerInput:
     return inp
 
 
+#: A scenario's logic as the prompt carries it: the brief, where things stand
+#: and one turn's ruling, shaped as convsim_core.scenario_logic writes them.
+LOGIC_BRIEF = [
+    "Facts of this conversation. They are fixed: never contradict or change them.",
+    "- Salary band for the role: $120,000",
+    "The salary is being negotiated, and the simulator keeps the numbers, not you.",
+    "- Agree to a deal only when the RULING says ACCEPT.",
+    "In player_moves, mark each of these true only if the player's LATEST line does it.",
+    "- asked_question: The player asks a question about the role or the team.",
+]
+LOGIC_MOVES = ["asked_question", "gave_example"]
+LOGIC_STATE = ["Your salary on the table: $120,000.", "The candidate's last offer: $135,000."]
+LOGIC_RULING = [
+    "In the line below, the candidate offers $130,000. $130,000 is $10,000 HIGHER than your "
+    "salary of $120,000: it is more than you will agree to, so you do NOT accept it.",
+    "Your move: come up from $120,000 to $124,000. Say the figure $124,000 in your reply.",
+]
+
+
 def make_full_interview_input(**kwargs) -> PromptComposerInput:
-    """An input with every optional system layer filled: a rubric, state, a fired event."""
+    """An input with every optional layer filled: a rubric, state, a fired event, logic."""
     inp = make_stateful_interview_input(**kwargs)
     inp.scenario.rubric = make_interview_rubric()
     inp.scenario_event_instructions = ["Maya is losing confidence. Begin wrapping up."]
+    inp.scenario.logic_brief = list(LOGIC_BRIEF)
+    inp.scenario.logic_moves = list(LOGIC_MOVES)
+    inp.scenario.logic_rules_each_turn = True
+    inp.logic_state = list(LOGIC_STATE)
+    inp.logic_ruling = list(LOGIC_RULING)
     return inp

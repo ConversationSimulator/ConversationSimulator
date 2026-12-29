@@ -77,6 +77,7 @@ vi.mock('../api/client', () => ({
     health: vi.fn(),
     createSession: vi.fn(),
     listVoices: vi.fn(),
+    startEngine: vi.fn(),
   },
   // Read by api/diag when the submit error card's "Copy diagnostics" button
   // assembles its report.
@@ -213,11 +214,59 @@ describe('ScenarioSetupPage', () => {
       expect(screen.getByText(/designed for text/i)).toBeInTheDocument();
     });
 
-    it('sets input mode to push-to-talk when STT is ready', async () => {
+    it('sets input mode to hands-free when STT is ready', async () => {
+      // With speech-to-text ready the conversation is hands-free by default:
+      // the player talks and listens, and never has to press anything.
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      expect(screen.getByRole('radio', { name: /hands-free/i })).toBeChecked();
+      expect(screen.getByRole('radio', { name: /push-to-talk/i })).not.toBeChecked();
+      expect(screen.getByRole('radio', { name: /text only/i })).not.toBeChecked();
+    });
+
+    it('keeps push-to-talk and typing one click away when STT is ready', async () => {
       renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
       const pttRadio = screen.getByRole('radio', { name: /push-to-talk/i });
+      expect(pttRadio).toBeEnabled();
+      fireEvent.click(pttRadio);
       expect(pttRadio).toBeChecked();
+      expect(screen.getByRole('radio', { name: /hands-free/i })).not.toBeChecked();
+      expect(screen.getByRole('radio', { name: /text only/i })).toBeEnabled();
+    });
+
+    it('describes each way of talking in plain words, with hands-free as the recommended one', async () => {
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      const group = screen.getByRole('radiogroup', { name: 'Input mode' });
+      // Text first, then hands-free as the main voice experience, then push-to-talk.
+      expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual([
+        'text-only',
+        'hands-free',
+        'push-to-talk',
+      ]);
+      const handsFree = within(group).getByRole('radio', { name: /hands-free/i });
+      expect(handsFree).toHaveAccessibleName(/recommended/i);
+      expect(handsFree).toHaveAccessibleName(/your mic opens when it is your turn/i);
+      expect(handsFree).toHaveAccessibleName(/quiet for 3 seconds/i);
+      expect(within(group).getByRole('radio', { name: /push-to-talk/i })).toHaveAccessibleName(
+        /hold the mic button or space while you speak/i,
+      );
+      // No engine jargon on the brief.
+      expect(group).not.toHaveTextContent(/VAD/);
+    });
+
+    it('says the wait the player chose in Settings', async () => {
+      localStorage.setItem('convsim.voice.handsFreeWaitMs', '5000');
+      try {
+        renderSetup();
+        await waitFor(() => screen.getByText('Behavioral Interview'));
+        expect(screen.getByRole('radio', { name: /hands-free/i })).toHaveAccessibleName(
+          /quiet for 5 seconds/i,
+        );
+      } finally {
+        localStorage.removeItem('convsim.voice.handsFreeWaitMs');
+      }
     });
 
     it('enables transcript saving by default', async () => {
@@ -501,7 +550,7 @@ describe('ScenarioSetupPage', () => {
           difficulty: 'standard',
           player_role_name: 'Candidate',
           language: 'en',
-          input_mode: 'push-to-talk',
+          input_mode: 'hands-free',
           tts_enabled: true,
           tts_voice_id: 'af_heart',
           show_state_meters: true,
@@ -523,7 +572,7 @@ describe('ScenarioSetupPage', () => {
           difficulty: 'standard',
           player_role_name: 'Candidate',
           language: 'en',
-          input_mode: 'push-to-talk',
+          input_mode: 'hands-free',
           tts_enabled: true,
           tts_voice_id: 'af_heart',
           // On by default wherever the scenario permits them (issue #501 §3).
@@ -809,7 +858,7 @@ describe('ScenarioSetupPage', () => {
       renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
       expect(screen.getByTestId('missing-runtime-block')).toBeInTheDocument();
-      expect(screen.getByText(/no llm model is loaded/i)).toBeInTheDocument();
+      expect(screen.getByText(/no ai model is ready yet/i)).toBeInTheDocument();
     });
 
     it('disables the start button when no LLM model is loaded', async () => {
@@ -838,6 +887,47 @@ describe('ScenarioSetupPage', () => {
       await waitFor(() => screen.getByText('Behavioral Interview'));
       fireEvent.click(screen.getByTestId('open-model-manager'));
       expect(onInstallModel).toHaveBeenCalledTimes(1);
+    });
+
+    describe('when the model is there and its engine is not running', () => {
+      const SAID = 'The AI engine stopped. Start it again to go on.';
+      const healthEngineDown: HealthResponse = {
+        ...healthNoLlm,
+        status: 'ok',
+        runtime: {
+          ...healthNoLlm.runtime, llm_model_name: 'Qwen3 4B', engine_failed: true, last_error: SAID,
+        },
+      };
+
+      it('starts it from the brief, and the conversation can begin', async () => {
+        mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
+        mockApi.health.mockResolvedValueOnce({ ok: true as const, data: healthEngineDown });
+        mockApi.health.mockResolvedValue({ ok: true as const, data: healthReady });
+        mockApi.startEngine.mockResolvedValue({ ok: true as const, data: {} as never });
+        renderSetup({ onInstallModel: vi.fn() });
+        await waitFor(() => screen.getByText('Behavioral Interview'));
+        const block = screen.getByTestId('missing-runtime-block');
+        expect(block).toHaveTextContent(SAID);
+        // It has a model: the way to one is not what helps.
+        expect(block).not.toHaveTextContent(/model manager/i);
+        expect(screen.getByRole('button', { name: /start conversation/i })).toBeDisabled();
+
+        fireEvent.click(screen.getByTestId('start-engine'));
+        await waitFor(() => expect(screen.queryByTestId('missing-runtime-block')).not.toBeInTheDocument());
+        expect(screen.getByRole('button', { name: /start conversation/i })).toBeEnabled();
+      });
+
+      it('says why when it fails once more, and can be tried again', async () => {
+        mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
+        mockApi.health.mockResolvedValue({ ok: true as const, data: healthEngineDown });
+        mockApi.startEngine.mockResolvedValue({ ok: true as const, data: {} as never });
+        renderSetup();
+        await waitFor(() => screen.getByText('Behavioral Interview'));
+        fireEvent.click(screen.getByTestId('start-engine'));
+        expect(screen.getByTestId('start-engine')).toBeDisabled();
+        await waitFor(() => expect(screen.getByTestId('start-engine')).toBeEnabled());
+        expect(screen.getByTestId('missing-runtime-block')).toHaveTextContent(SAID);
+      });
     });
 
     it('does not show the missing-runtime block when LLM is ready', async () => {
@@ -1219,6 +1309,19 @@ describe('ScenarioSetupPage', () => {
       ).toBeInTheDocument();
     });
 
+    // jsdom lays nothing out, so what is checked is why the bar works: a sticky
+    // element never leaves its parent's box, and the form begins below the hero,
+    // which is as tall as the window once a scenario's rules are on it.
+    it('stands outside the form it starts, so that it can stick anywhere on the page', async () => {
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      const bar = screen.getByTestId('brief-launch');
+      expect(bar.parentElement).toBe(screen.getByTestId('setup-page'));
+      const start = within(bar).getByRole('button', { name: /start conversation/i }) as HTMLButtonElement;
+      expect(start.form).not.toBeNull();
+      expect(start.form).not.toContainElement(bar);
+    });
+
     // The bar is pinned, so Start can be pressed from any scroll position. An
     // error rendered at the end of the page would be off-screen and the press
     // would look like it did nothing — the failure has to be in the bar.
@@ -1249,7 +1352,7 @@ describe('ScenarioSetupPage', () => {
       renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
       expect(screen.getByTestId('brief-launch-summary')).toHaveTextContent(
-        'Standard · English · Push-to-talk · Voice on',
+        'Standard · English · Hands-free · Voice on',
       );
 
       fireEvent.click(screen.getByRole('radio', { name: /warm-up/i }));

@@ -81,9 +81,9 @@ static_assertions:
     path: events[id=pressure_detected].repeat
     check: "equals true"
 
-  - description: discomfort_high fires when priya_discomfort exceeds 65
+  - description: discomfort_high fires when priya_discomfort exceeds 62, a full turn before the failure at 80
     path: events[id=discomfort_high].when
-    check: "type=variable_above AND variable=priya_discomfort AND threshold=65"
+    check: "type=variable_above AND variable=priya_discomfort AND threshold=62"
 
   - description: discomfort_high fires only once
     path: events[id=discomfort_high].repeat

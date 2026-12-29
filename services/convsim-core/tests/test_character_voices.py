@@ -91,7 +91,8 @@ def official_client(tmp_path, monkeypatch):
         ("behavioral_interview", "af_heart"),      # Dana Reyes
         ("used_car_negotiation", "am_michael"),    # Ray Kowalski
         ("ask_for_raise", "af_nicole"),            # Diane Kowalczyk
-        ("spanish_coffee", "af_heart"),            # Rosa Garcia
+        ("spanish_coffee", "ef_dora"),             # Rosa Garcia, a Spanish voice
+        ("french_travel_checkin", "ff_siwis"),     # Marie Dupont, a French one
         ("the_ask", None),                         # Jordan Chen: written as "they", not cast
     ],
 )

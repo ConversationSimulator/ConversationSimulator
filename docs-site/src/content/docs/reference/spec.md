@@ -183,7 +183,7 @@ The MVP should contain only the features needed to prove the unique idea.
 | Local model runtime  | Run a local LLM through bundled `llama.cpp` sidecar or detected Ollama instance.  |
 | Model manager        | Install/detect/select local models.                                               |
 | Conversation loop    | User speaks/types; NPC understands/responds; transcript updates.                  |
-| Voice input          | Local mic capture, VAD, local STT.                                                |
+| Voice input          | Local mic capture, hands-free turn-taking, local STT.                             |
 | Voice output         | Local TTS with fixed synthetic voices; text fallback required.                    |
 | Scenario pack system | Import, validate, browse, and play declarative scenario packs.                    |
 | Starter scenarios    | At least 4 polished first-party scenarios.                                        |
@@ -388,29 +388,31 @@ STT requirements:
 | Requirement           | Target                                                                                |
 | --------------------- | ------------------------------------------------------------------------------------- |
 | Input                 | Microphone audio, 16 kHz mono internal format                                         |
-| Capture mode          | Push-to-talk and VAD auto-stop                                                        |
-| MVP latency target    | Final transcript within 1–3 seconds after user stops speaking on recommended hardware |
+| Capture mode          | Hands-free (the default once STT is ready) and push-to-talk                           |
+| MVP latency target    | Final transcript within 1–3 seconds after the recording closes on recommended hardware |
 | Text fallback         | Always available                                                                      |
 | Language selection    | Per scenario, default auto                                                            |
-| Transcript correction | User can edit last transcript before sending                                          |
+| Transcript correction | Off by default: a spoken line is sent as it was heard. A setting shows each transcript for correction before it is sent |
 | Local-only            | No network calls                                                                      |
 
-### 5.6 Voice activity detection
+### 5.6 Hands-free turn-taking
 
-Use Silero VAD for auto-stop speech detection. Silero is lightweight, MIT-licensed, supports PyTorch/ONNX runtimes, and its documentation reports sub-millisecond processing per 30ms+ chunk on a CPU thread. ([GitHub][11])
+Hands-free is how a spoken conversation runs once speech-to-text is ready. The player touches nothing: the microphone opens when it is their turn, their words are sent after they have been quiet for a set wait, and the microphone stays off while the NPC thinks and speaks. It runs in the web view, by loudness, and needs no model of its own. Silero VAD ([GitHub][11]) is optional and is used by the noise calibration only, which measures by loudness alone without it.
 
-VAD requirements:
+Requirements:
 
 | Requirement       | Target                                             |
 | ----------------- | -------------------------------------------------- |
-| Default mode      | Push-to-talk for reliability                       |
-| Optional mode     | Hands-free auto-stop                               |
-| Silence threshold | Configurable per user                              |
-| Noise calibration | 3-second first-run calibration                     |
-| Visual indicator  | Mic listening / speech detected / silence detected |
-| Failure fallback  | Manual send button                                 |
+| Default mode      | Hands-free when STT is ready; push-to-talk and typing stay one click away |
+| Speech onset      | Sound counts as speech once it has stayed above the speech level for 150 ms |
+| The wait          | A visible timer counts the quiet after the player stops talking, up to 3 seconds (2 to 5, chosen by the player). Speaking again starts it over, so a pause to think does not end the turn |
+| Sending           | When the wait runs out the recording is transcribed and sent with nothing pressed. A recording with no words in it is not sent. In a negotiation, a price said short ("thirteen eight") is written in full ("13,800") before it is sent |
+| The NPC's turn    | From the moment a turn is sent until the reply has been written and spoken, the microphone is off and its control is locked. There is no barge-in in this mode |
+| Speech level      | Lowered by itself in a quiet room; a 3-second noise calibration or a slider sets it per user |
+| Visual indicator  | One status area: whose turn it is, whether the microphone is on, and the count of quiet. A screen reader is told each change of turn |
+| Failure fallback  | A voice that stalls, or a turn that fails, hands the turn back with a notice and sends nothing by itself. Where loudness cannot be measured the conversation uses push-to-talk. Typing always works |
 
-Do not make continuous barge-in mandatory for MVP. It is technically impressive but not required to prove the concept.
+Continuous barge-in is not part of the MVP. Push-to-talk is the one mode in which a player can cut in.
 
 ### 5.7 Text-to-speech
 
@@ -1096,7 +1098,8 @@ Settings / Model Manager
 
 Must show:
 
-* “Start a scenario”
+* “Start a conversation”: a few to begin with, each one press from its brief, and the way to all of them
+* The step that is missing, before anything else, when no model is ready
 * “Create/edit a scenario”
 * “Install model”
 * “Import pack”
@@ -1150,7 +1153,7 @@ Must allow:
 * Difficulty selection.
 * Player role name.
 * Language selection.
-* Input mode: push-to-talk, hands-free, text-only.
+* Input mode: hands-free (selected once speech-to-text is ready), push-to-talk, text-only.
 * TTS on/off.
 * Visible state meters on/off if scenario permits.
 * Transcript saving on/off.
@@ -1186,9 +1189,9 @@ Must contain:
 | NPC panel             | Portrait/avatar, name, emotion, short status.                 |
 | Scene panel           | Background image or simple room.                              |
 | Transcript            | Scrollable, clear speaker labels.                             |
-| Mic control           | Push-to-talk button and hotkey.                               |
+| Mic control           | Hands-free: a status area showing whose turn it is, the count of quiet and the lock during the reply. Push-to-talk: a button and hotkey. |
 | Text input            | Always available.                                             |
-| Transcript correction | Edit last STT result before send.                             |
+| Transcript correction | Opt-in: check and edit the STT result before it is sent.      |
 | State meters          | Optional, scenario-controlled.                                |
 | Event banner          | For major scenario events.                                    |
 | End session           | Player can exit and generate debrief.                         |
@@ -1282,6 +1285,10 @@ User turn (per turn)
 15. The NPC's previous line           (framed as untrusted data)
 16. Current player utterance          (framed as untrusted input; always last)
 ```
+
+The scenario brief (3) is the title, the player's role label and the difficulty.
+The player's own brief and goals are left out: they are the app's words to the
+player, and the model took them for the NPC's part.
 
 Everything but the player's utterance is known as soon as the previous turn
 commits. The engine reads that prefix ahead, at session start and after each
@@ -1657,7 +1664,7 @@ If the app cannot hit these targets, it should degrade clearly:
 ```text
 High quality voice unavailable → text-only response
 Large LLM too slow → suggest smaller model
-VAD unreliable → push-to-talk mode
+Hands-free cannot hear the player → push-to-talk mode
 TTS too slow → disable voice output
 Model context full → summarize earlier transcript
 ```
@@ -1803,7 +1810,7 @@ Served by `convsim-core`. Every message is an envelope
 { "type": "turn.progress",        "payload": { "stage": "reading", "prompt": { "processed": 512, "total": 2034, "cached": 0 }, "output_tokens": 0, "elapsed_ms": 3100 } }
 { "type": "npc.token",            "payload": { "text": "That's insightful." } }
 { "type": "npc.final",            "payload": { "content": "That's insightful. You've done your homework." } }
-{ "type": "scenario.state_delta", "payload": { "delta": { "trust": 4 }, "state_vars": { "trust": 54 }, "turn_number": 3, "emotion": "impressed", "event_flags": [], "triggered_scenario_events": [], "ending_type": null, "salvaged": false, "timing": { "...": "..." } } }
+{ "type": "scenario.state_delta", "payload": { "delta": { "trust": 4 }, "state_vars": { "trust": 54 }, "turn_number": 3, "emotion": "impressed", "event_flags": [], "triggered_scenario_events": [], "scenario_event_labels": {}, "ending_type": null, "salvaged": false, "timing": { "...": "..." } } }
 { "type": "scenario.event",       "payload": { "flags": ["rambling_warning"] } }
 { "type": "safety.redirect",      "payload": { "reason": "..." } }
 { "type": "error",                "payload": { "code": "SESSION_NOT_FOUND", "message": "..." } }
@@ -1879,8 +1886,8 @@ Definition of done:
 
 * Push-to-talk mic capture works.
 * Whisper.cpp local transcription works.
-* Silero VAD optional auto-stop works.
-* User can edit transcript before sending.
+* Hands-free turn-taking works: the wait is visible, speaking again starts it over, and the microphone is off while the NPC thinks and speaks.
+* User can choose to check the transcript before it is sent.
 * Speech works in at least English and one non-English language scenario.
 * Text fallback remains available.
 

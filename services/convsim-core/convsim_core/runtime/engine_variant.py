@@ -585,6 +585,8 @@ class EngineSelectionState:
     device: Optional[str] = None
     devices: list[dict[str, Any]] = field(default_factory=list)
     fell_back_from: Optional[str] = None
+    #: Why the last start did not end with a running engine; None once one has.
+    start_error: Optional[str] = None
 
 
 def selection_state(app: Any) -> EngineSelectionState:
@@ -653,7 +655,24 @@ async def run_canary(base_url: str, *, timeout: float = CANARY_TIMEOUT) -> Canar
 # ── The ladder ────────────────────────────────────────────────────────────────
 
 
-async def start_engine(
+async def start_engine(app: Any, sidecar: Any, **kwargs: Any) -> str:
+    """Start the managed engine on the right build, and remember how that went.
+
+    See :func:`_start_engine` for the arguments. The outcome is kept on the
+    app's selection state, so that readiness can tell an engine that could not
+    start from one that nobody has needed yet.
+    """
+    state = selection_state(app)
+    try:
+        variant = await _start_engine(app, sidecar, **kwargs)
+    except Exception as exc:
+        state.start_error = str(exc) or type(exc).__name__
+        raise
+    state.start_error = None
+    return variant
+
+
+async def _start_engine(
     app: Any,
     sidecar: Any,
     *,

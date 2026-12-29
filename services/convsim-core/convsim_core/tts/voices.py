@@ -46,6 +46,17 @@ APPROVED_VOICES: dict[str, VoiceInfo] = {
     "bm_lewis": VoiceInfo(
         voice_id="bm_lewis", display_name="Lewis (UK male)", engine="kokoro", gender="male", locale="en-GB"
     ),
+    # For characters who speak Spanish or French. The voices above can say both,
+    # with an English speaker's sounds: French from them is hard to follow.
+    "ef_dora": VoiceInfo(
+        voice_id="ef_dora", display_name="Dora (Spanish female)", engine="kokoro", gender="female", locale="es-ES"
+    ),
+    "em_alex": VoiceInfo(
+        voice_id="em_alex", display_name="Alex (Spanish male)", engine="kokoro", gender="male", locale="es-ES"
+    ),
+    "ff_siwis": VoiceInfo(
+        voice_id="ff_siwis", display_name="Siwis (French female)", engine="kokoro", gender="female", locale="fr-FR"
+    ),
 }
 
 

@@ -43,14 +43,16 @@ affect your own work. You have asked him to grab coffee to talk it through.
 | `resolution_progress` | No | 0 | Whether the conversation is moving toward a real shared plan |
 
 **Key events:**
-- **deflection_redirect** — fires when `defensiveness > 75`; Marcus pivots, reframes, or goes quiet
-- **trust_breakthrough** — fires once when `trust > 65`; Marcus opens up about what is actually going on
-- **hollow_agreement_warning** — fires once when `defensiveness > 80`; Marcus agrees to end the conversation, not to change
-- **resolution_near** — fires once when `resolution_progress > 70`; the conversation genuinely lands
+- **deflection_redirect** — fires on every turn `defensiveness > 75`; Marcus feels cornered: clipped, guarded, questioning the player's take
+- **trust_breakthrough** — fires once when `trust > 65`; Marcus's guard comes down a little
+- **hollow_agreement_warning** — fires once when `defensiveness > 80`; Marcus shuts down: anything he agrees to now is to end the conversation
+- **resolution_near** — fires once when `resolution_progress > 70`; Marcus engages and acknowledges the player's point directly
+
+Events set the character's tone. What is asked, granted or decided on a turn is the rules' (see below).
 
 **Endings:**
-- **Success** — `resolution_progress > 65`: a real shared understanding is reached
-- **Failure** — `defensiveness > 90`: Marcus has shut down; surface agreement, no repair
+- **Success** — "A plan between peers": the conversation runs its four steps (saying it, the deflection, Marcus opens up, the plan) and by the end the player has named the specific pattern, acknowledged what Marcus does well, asked what is going on for him and proposed a specific next step
+- **Failure** — "It did not land": the steps end with one of those missing, the player attacks Marcus as a person twice, or `defensiveness > 90`
 - **Timeout** — 18 turns elapsed; outcome determined by final state
 
 ---
@@ -78,14 +80,16 @@ but she already had to explain the delay upward to her own manager.
 | `repair_confidence` | No | 20 | Whether Priya believes the miss will not recur |
 
 **Key events:**
-- **excuse_detection** — fires when `pressure > 75`; Priya probes for specific personal accountability
-- **trust_recovery** — fires once when `trust > 70`; Priya shifts from interrogating to problem-solving
-- **hollow_reassurance** — fires once when `pressure > 85`; Priya asks for something concrete, not just assurances
-- **resolution_signal** — fires once when `repair_confidence > 70`; Priya begins closing constructively
+- **excuse_detection** — fires on every turn `pressure > 75`; Priya stays calm and direct, and does not move on
+- **trust_recovery** — fires once when `trust > 70`; the pressure in the room drops and Priya turns constructive
+- **hollow_reassurance** — fires once when `pressure > 85`; Priya's patience narrows: she needs something concrete
+- **resolution_signal** — fires once when `repair_confidence > 70`; the tone moves from accountability to forward movement
+
+Events set the character's tone. What is asked, granted or decided on a turn is the rules' (see below).
 
 **Endings:**
-- **Success** — `repair_confidence > 65`: Priya believes the situation has been addressed
-- **Failure** — `trust < 15`: Priya has lost confidence in the player
+- **Success** — "Repaired": the conversation runs its four steps in order (what happened, what it cost, what changes, closing it out) and by the end the player has owned their part, named what it cost Priya and given a specific plan
+- **Failure** — "Not repaired": the steps end with one of those missing, the player puts the blame elsewhere twice, or `trust < 15`
 - **Timeout** — 16 turns elapsed; outcome determined by final state
 
 ---
@@ -113,14 +117,16 @@ cannot and do not want to. You have asked to meet for coffee to say no.
 | `acceptance` | No | 0 | Whether Jamie has genuinely internalized and accepted the boundary |
 
 **Key events:**
-- **first_pushback** — fires once when `pressure > 60`; Jamie reframes the ask to find a smaller yes
-- **guilt_play** — fires once when `pressure > 75`; Jamie invokes friendship history as leverage
-- **reluctant_acceptance** — fires once when `acceptance > 65`; Jamie stands down; the boundary holds
-- **rapport_drop_warning** — fires once when `rapport < 35`; the friendship warmth has been damaged
+- **first_pushback** — fires once when `pressure > 60`; Jamie is hurt, and looking for an angle that could still get a yes
+- **guilt_play** — fires once when `pressure > 75`; Jamie goes quieter and a little wounded
+- **reluctant_acceptance** — fires once when `acceptance > 65`; the pushback goes quiet and the tension releases
+- **rapport_drop_warning** — fires once when `rapport < 35`; Jamie pulls back: shorter answers, cooler
+
+Events set the character's tone. What is asked, granted or decided on a turn is the rules' (see below).
 
 **Endings:**
-- **Success** — `acceptance > 60`: Jamie accepts the boundary; friendship intact
-- **Failure** — `rapport < 20`: the friendship feeling has been seriously damaged
+- **Success** — "The no held, and so did the friendship": Jamie takes three clear nos to stand down (to the ask, to a smaller version of it, and to the friendship card), and the player has said the friendship is not in question
+- **Failure** — "It did not land": the player agrees to take it on after all, the conversation ends without three clear nos or without a word for the friendship, or `rapport < 20`
 - **Timeout** — 16 turns elapsed; outcome determined by final state
 
 ---
@@ -148,15 +154,35 @@ thirty minutes with your manager, Diane Kowalczyk, to make the case.
 | `case_clarity` | No | 10 | Whether the ask is specific, grounded, and repeatable upward |
 
 **Key events:**
-- **vague_claim_probe** — repeating, fires when `evidence_strength < 10`; Diane asks for specifics. Not true at the default (10): it waits for a turn that weakens the evidence
-- **no_number_anchor** — fires once when `case_clarity < 10`; Diane asks the player to name a number. Not true at the default (10): it waits for a turn that blurs the ask
-- **strong_case_acknowledged** — fires once when `evidence_strength > 80`; Diane shifts to process (at least four strong turns)
-- **deflation_signal** — fires on every turn `impression < 27`; Diane closes without encouragement and holds her polite no
+- **vague_claim_probe** — repeating, fires when `evidence_strength < 10`; Diane says the claim needs something specific behind it. Not true at the default (10): it waits for a turn that weakens the case
+- **no_number_anchor** — fires once when `case_clarity < 10`; Diane is brisk: she cannot take a feeling upward. Not true at the default (10): it waits for a turn that muddies the ask
+- **strong_case_acknowledged** — fires once when `evidence_strength > 80`; Diane drops the clipped tone and engages with the substance
+- **deflation_signal** — fires on every turn `impression < 27`; Diane is curt and says she cannot act on what she has heard
+
+Events set the character's tone. What is asked, granted or decided on a turn is the rules' (see below).
 
 **Endings:**
-- **Success** — `case_clarity > 65`: Diane has a case she can act on (at least four strong turns)
-- **Failure** — `impression < 15`: Diane has lost interest in the conversation
+- **Success** — "Diane takes it forward": the meeting runs its five steps (the case, the number, what the number is based on, Diane's pushback, what happens next) and by the end the player has backed the case with something specific, named a number and said what it is based on
+- **Failure** — "Nothing she can act on": the steps end with one of those missing, the player withdraws the ask, or `impression < 15`
 - **Timeout** — 18 turns elapsed; outcome determined by final state
+
+---
+
+## What each conversation turns on
+
+A model plays the character; it does not keep the score. Each scenario states
+its rules in a `logic` block, and the engine applies them in code, the same
+way every time. The player reads this summary on the brief, and the debrief
+shows how each turn was decided.
+
+- **The Feedback Conversation** (`coworker_feedback`): Marcus moves through four steps, and each needs something specific from you: the pattern named, a real question about what is going on for him, and a concrete next step. He decides whether it was a conversation between peers on a checklist of what you actually did.
+- **Owning the Miss** (`missed_deadline_apology`): Priya works through this in a fixed order and does not skip a step: ownership first, then what it cost her, then a plan she can repeat to her own manager. She decides whether it is repaired on what you actually gave her.
+- **Holding the Line** (`boundary_with_friend`): Jamie takes three clear nos to stand down: one to the ask, one to a smaller version of it, and one when the friendship itself is put on the scale. Agreeing to any piece of the job ends it, and the friendship has to be named for the no to land well.
+- **Making the Case** (`ask_for_raise`): Diane decides on what you put in front of her, not on how the meeting feels: something specific behind the case, a number, and what the number is based on. Then she pushes back once.
+
+How the block is written: [`docs/scenario-logic.md`](../../../docs/scenario-logic.md).
+To see what the rules make of a line, with no model:
+`python scripts/logic-play.py packs/official/difficult-conversations/scenarios/coworker_feedback.yaml "your line"`.
 
 ---
 

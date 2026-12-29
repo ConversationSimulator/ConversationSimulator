@@ -283,6 +283,23 @@ async def restart_engine(request: Request) -> EngineStatusResponse:
     return _engine_response(request)
 
 
+@router.post("/api/runtime/engine/start", response_model=EngineStatusResponse)
+async def start_engine_again(request: Request) -> EngineStatusResponse:
+    """Start the managed engine if it is not running.
+
+    For an engine that could not start when the app opened, or that has died
+    since: ``runtime.engine_failed`` in ``GET /api/health``. It answers when the
+    engine does, or when the start has failed; ``running`` is then None and
+    ``GET /api/health`` says why. With another runtime selected (Ollama) there
+    is nothing to start.
+    """
+    from convsim_core.runtime.active import bring_engine_up
+
+    if getattr(request.app.state.runtime, "id", None) == "llama_cpp":
+        await bring_engine_up(request.app)
+    return _engine_response(request)
+
+
 @router.post("/api/runtime/engine/retry-graphics-card", response_model=EngineStatusResponse)
 async def retry_graphics_card(request: Request) -> EngineStatusResponse:
     """Forget the stored graphics-card failure and try the card again now."""

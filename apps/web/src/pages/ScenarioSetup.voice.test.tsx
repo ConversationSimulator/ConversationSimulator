@@ -128,8 +128,12 @@ describe('conversation brief: voice not installed', () => {
       screen.getByRole('button', { name: 'Install voice to use Push-to-talk voice' }),
     ).toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: 'Install voice to use Hands-free voice (VAD)' }),
+      screen.getByRole('button', { name: 'Install voice to use Hands-free voice' }),
     ).toBeInTheDocument()
+    // Nothing is recommended that cannot be chosen yet.
+    expect(
+      within(screen.getByRole('radiogroup', { name: 'Input mode' })).queryByText('recommended'),
+    ).not.toBeInTheDocument()
     // Text is installed, so it gets no install button.
     expect(screen.queryByRole('button', { name: /install voice to use text only/i })).not.toBeInTheDocument()
   })
@@ -206,9 +210,11 @@ describe('conversation brief: voice not installed', () => {
       await vi.advanceTimersByTimeAsync(1600)
     })
 
-    await waitFor(() => expect(screen.getByRole('radio', { name: /push-to-talk/i })).toBeChecked())
-    expect(screen.getByRole('radio', { name: /push-to-talk/i })).toBeEnabled()
+    // Voice arrives as the hands-free conversation it was installed for.
+    await waitFor(() => expect(screen.getByRole('radio', { name: /hands-free/i })).toBeChecked())
     expect(screen.getByRole('radio', { name: /hands-free/i })).toBeEnabled()
+    expect(screen.getByRole('radio', { name: /push-to-talk/i })).toBeEnabled()
+    expect(screen.getByRole('radio', { name: /push-to-talk/i })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: /npc voice/i })).toBeChecked()
     expect(screen.getByText('Voice is installed')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /install voice to use/i })).not.toBeInTheDocument()
@@ -221,7 +227,7 @@ describe('conversation brief: voice not installed', () => {
     fireEvent.click(screen.getByRole('button', { name: /start conversation/i }))
     await waitFor(() => expect(onSessionCreated).toHaveBeenCalled())
     expect(mockApi.createSession).toHaveBeenCalledWith(
-      expect.objectContaining({ input_mode: 'push-to-talk', tts_enabled: true }),
+      expect.objectContaining({ input_mode: 'hands-free', tts_enabled: true }),
     )
   })
 

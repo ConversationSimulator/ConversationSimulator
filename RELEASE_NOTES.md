@@ -1,4 +1,120 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
+# Conversation Simulator v0.5.0 — Release Notes
+
+> **Minor release (2026-12-29).** Talk through a whole conversation without
+> touching anything, and see the rules that decide it. Everything here is in
+> both the free demo and the full version.
+
+## What's new in v0.5.0
+
+### Hands-free voice (#629)
+
+Your words no longer go into a box to wait for **Send**. Where voice is
+installed, the brief selects **Hands-free voice**, and there is nothing to
+press:
+
+- **Your turn.** The microphone opens by itself when the other person has
+  finished.
+- **A pause to think is fine.** When you go quiet, a ring counts up to 3
+  seconds. Speak again and the count starts over. When it fills, your words
+  are sent.
+- **Their turn.** The microphone is off until they have finished thinking and
+  speaking, and its button reads **Mic locked**, so you cannot cut in by
+  accident.
+
+Under **Talking** in Settings you can change the wait (2 to 5 seconds) and turn
+on **Check my words before sending**. Push-to-talk and typing are still there.
+
+Voice also understands more of what you say:
+
+- Prices and Spanish orders that speech-to-text garbles are put right before
+  anyone acts on them. If a price could be two things, you are asked which.
+- "Let me think about that", an unfinished sentence or a question back no
+  longer uses up the question you were asked.
+- Rosa and Marie now speak with native Spanish and French voices.
+
+### Prices, orders and stages are decided by rules you can read (#629)
+
+The AI model plays the character. It no longer keeps the score. Every official
+conversation except the scripted First Words tutorial now has written rules,
+and the app enforces them:
+
+- **Negotiations** (the used car, the lease renewal, the freelance scope). The
+  other person comes down in steps, for a better offer or a new reason, and has
+  a limit. The app compares the figures, and only words that plainly accept a
+  deal close one.
+- **Orders** (the café, the shop). The app keeps the order and adds up the bill.
+  An unclear order is asked about, not guessed.
+- **The other conversations** move through stages, and a good ending needs
+  certain things from you.
+
+Each reply is checked against the rules before you see it. A wrong total, a
+price nobody gave or a deal that was not made is corrected, or the reply is
+replaced.
+
+You can see the rules in three places: **How this is decided** on the brief,
+**What decides this** beside the conversation, and **How this was decided** in
+the debrief, which also shows what was kept from you, such as the other person's
+limit.
+
+Characters also stay on their own side: they no longer see your private brief
+and goals, so they do not answer with your lines.
+
+### One press to set up, and the same Home in both editions (#629)
+
+- When the AI model comes with the app, as it does in every store build, **Set
+  me up** is the only press between a fresh install and Home. On our Windows
+  test laptop that took between 6 and 18 seconds.
+- Home in the full version now opens on the same five conversations as the
+  demo, with the rest of the library one click away.
+- **Ready** now means that the AI model can answer. If its engine has stopped,
+  Home says so, and the app starts it when a conversation needs it.
+- A first line sent while the model is still loading waits instead of failing.
+- Choosing another model takes effect at once.
+- The conversation screen fits the default window without scrolling.
+
+## For scenario pack authors
+
+- **Characters no longer see what is written to the player.** The summary, the
+  player's brief and the player's goals stay with the player, in community packs
+  too. Put anything your character has to know in its persona or in the
+  scenario's rules, and check your packs for characters that relied on the
+  brief.
+- **A scenario can state its rules in a `logic` block**: price ladders, stages,
+  required moves, a bill. The block is optional.
+  [`docs/scenario-logic.md`](https://github.com/ConversationSimulator/ConversationSimulator/blob/v0.5.0/docs/scenario-logic.md)
+  is the reference. The pack validator refuses a block it cannot enforce, and a
+  scenario whose own lines break its rules.
+- `response_style.max_words` in a pack scenario now takes effect.
+
+## Upgrade notes
+
+- One database migration, `0020_scenario_logic_state`, runs by itself at the
+  first start. Your conversations, model and settings are kept.
+- A conversation you began on an older version continues, but without the new
+  rules.
+- If voice was already installed, the brief now selects **Hands-free voice**.
+  **Push-to-talk voice** and **Text only** are beside it.
+
+## Known limits
+
+- Hands-free voice was tested with synthesised voices and simulated
+  microphones, not yet in a real room. If it hears too much or too little, open
+  **Listening settings** in the reply box.
+- Offers, orders and reasons are recognised by how they are phrased. About one
+  ordinary wording of a reason in ten is missed. If something you said did not
+  count, say it another way.
+- The model still makes mistakes that the rules have to catch. Rewriting a reply
+  adds 2 to 3 seconds, and a replaced one can sound plainer.
+- Vague comparisons ("right in line with the others") are not checked. The café
+  and the shop know common food and drink that is not on the menu, but not
+  everything.
+- In the job interview, asking a question back is recognised in English only.
+- Speaking Japanese to the app is untested, because the included voices do not
+  speak it.
+
+---
+
 # Conversation Simulator v0.4.15 — Release Notes
 
 > **Patch release (2026-12-02).** Voice comes with the app on Steam and the

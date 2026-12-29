@@ -344,7 +344,9 @@ On any screen, a **Request failed** card that reads **VALIDATION_ERROR: Request 
 
 ## Voice unavailable
 
-Voice is optional, and text works without it. The app installs voice itself: on a conversation brief, **Add voice → Install voice** downloads the speech engine and its Whisper and Kokoro models (about 559 MB on Windows), shows progress, and switches voice on when it finishes, without a restart. In the full app the same card is in **Settings → Voice output**, which **Set up voice** on the debrief screen opens. [`voice-setup.md`](voice-setup.md) is the reference.
+Voice is optional, and text works without it. On Steam and the Microsoft Store it comes with the app and is ready at the first launch. If those files are damaged or out of date, or the app is installed under a folder whose name has accented or non-Latin letters, the app offers voice as a download instead, as it does in a build from source. The Mac App Store edition has no voice.
+
+To install it, on a conversation brief, **Add voice → Install voice** downloads the speech engine and its Whisper and Kokoro models (about 559 MB on Windows), shows progress, and switches voice on when it finishes, without a restart. In the full app the same card is in **Settings → Voice output**, which **Set up voice** on the debrief screen opens. [`voice-setup.md`](voice-setup.md) is the reference.
 
 Where the app shows that voice is not installed:
 

@@ -228,7 +228,7 @@ This path does not download the engine. The Steam build bundles `llama-server`; 
 
 ## Licenses
 
-All models in the curated registry are released under Apache-2.0. Model weights are never bundled with the application installer. They are downloaded separately, and the license name is shown before any download begins: on the **Set me up** card, and with a link to the full license text on the **Confirm model install** step.
+All models in the curated registry are released under Apache-2.0. Store builds include the starter model with its license; every other model, and the starter in a build from source, is downloaded separately. The license name is shown before setup or any download begins: on the **Set me up** card, and with a link to the full license text on the **Confirm model install** step.
 
 If you supply your own GGUF file, you are responsible for complying with its license.
 

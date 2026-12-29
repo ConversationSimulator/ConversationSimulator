@@ -3,20 +3,20 @@ title: "Installation"
 description: "Install Conversation Simulator on Windows, macOS, or Linux — from Steam, or by building the open-source code yourself."
 sidebar:
   order: 1
-verified_against: v0.4.0
+verified_against: v0.5.0
 ---
 
 Conversation Simulator runs entirely on your computer — no cloud inference,
-no account, no telemetry. You need a local model before any conversation can
-start; the app downloads one on first run, and shows its size and license
-before you begin.
+no account, no telemetry. Conversations need a local AI model. Store builds
+come with one; a build from source downloads it on first run. Either way the
+app shows its size and license before you begin.
 
 There are exactly **two ways to get it**:
 
 | | [Steam](#1-steam--the-ready-to-run-build) | [Build from source](#2-build-from-source--free) |
 |---|---|---|
 | **Cost** | $9.99 | Free |
-| **You get** | A ready-to-run app for Windows, macOS (Apple Silicon), Linux and Steam Deck: code-signed, notarized, and updated through Steam. The AI engine is bundled, so there is nothing to install separately. | The same software, built by you from the Apache-2.0 source. |
+| **You get** | A ready-to-run app for Windows, macOS (Apple Silicon), Linux and Steam Deck: code-signed, notarized, and updated through Steam. The AI engine, the AI model and voice are included, so there is nothing to install separately. | The same software, built by you from the Apache-2.0 source. |
 | **Best for** | Almost everyone. | Developers, and anyone who wants to inspect or modify the code. |
 
 :::caution[There are no installers to download]
@@ -51,7 +51,8 @@ Linux, or Steam Deck. Steam handles installation and updates; there is nothing
 else to download and nothing to verify by hand.
 
 The Steam build is code-signed on Windows, signed and notarized on macOS, and
-ships with the AI engine bundled, so there is nothing to install separately.
+includes the AI engine, the recommended AI model (2.5 GB) and voice, so there is
+nothing to install separately.
 
 That is the whole procedure. Skip to [Set up your AI](#3-set-up-your-ai-first-launch).
 
@@ -70,7 +71,7 @@ and ship:
 ```bash
 git clone https://github.com/ConversationSimulator/ConversationSimulator.git
 cd ConversationSimulator
-git checkout v0.4.0        # latest release tag
+git checkout v0.5.0        # latest release tag
 ```
 
 Then follow the [developer install](/dev/developer-install/), which covers the
@@ -96,27 +97,31 @@ engine did not start, see
 On first launch the app shows the **welcome screen**. It asks how familiar you
 are with AI language models; your answer sets how technical the app's wording
 is, and you can change it later under **Settings → Wording**. The **Set me up**
-card shows the download size and license of the recommended model. Click
-**Set me up** to begin. The app first checks that it can write to its data
-folder and that the disk has room for the model; if either needs your attention
-it shows a **Getting things ready** screen, otherwise the download starts.
+card shows the size and license of the recommended model, and says whether it
+is included or downloads. Where voice is not included, a ticked **Include voice**
+option under the card adds the voice download. Click **Set me up** to begin. The
+app first checks that it can write to its data folder and that the disk has room
+for the model; if either needs your attention it shows a **Getting things
+ready** screen, otherwise setup starts.
 
 - A progress screen lists each installation stage: getting the AI engine
   (shown as skipped when the engine is already there, as in the Steam build),
-  downloading the model, verifying its SHA-256 checksum, the model's first
+  getting the model, verifying its SHA-256 checksum, the model's first
   launch, and preparing scenarios.
-- While the model downloads, the same screen explains how to play and previews
+- Meanwhile, the same screen explains how to play and previews
   your first scenarios.
 - When all stages complete, the app opens **Home**. Click **Start** on one of
   the conversations there to begin.
 
 The recommended model is the registry's starter entry, currently
-**Qwen3 4B Instruct 2507 Q4_K_M** (2.5 GB, Apache-2.0). It is saved in the
-`models/llm/` folder under the data folder (see [Data locations](#data-locations)).
+**Qwen3 4B Instruct 2507 Q4_K_M** (2.5 GB, Apache-2.0).
 
-Store builds include this model, so there is nothing to download. Built from
-source, the app downloads it once; that is the only step that needs an internet
-connection, and everything works offline after it.
+Store builds include this model and use it where the store installed it, so
+there is nothing to download. Built from source, the app downloads it once into
+the `models/llm/` folder under the data folder (see
+[Data locations](#data-locations)). Voice is included on Steam and the Microsoft
+Store; elsewhere it is an optional download. Nothing else needs an internet
+connection, and everything works offline afterwards.
 
 Want to use Ollama or a custom model file instead? Expand **Advanced: use
 Ollama or a local GGUF file** on the welcome screen, or see

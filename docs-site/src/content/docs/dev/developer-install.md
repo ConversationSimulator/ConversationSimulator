@@ -3,7 +3,7 @@ title: "Developer install (run from source)"
 description: "Clone the repository and run the full Conversation Simulator platform locally — for contributors and anyone who wants full control."
 sidebar:
   order: 9
-verified_against: v0.4.0
+verified_against: v0.5.0
 ---
 
 This is the contributor path: clone the source and run the dev services
@@ -183,7 +183,8 @@ On first run the app shows the **welcome screen**. Click **Set me up** to
 download and load the recommended model. The card states the model's size and
 license. The app first checks that the data folder is writable and the disk has
 room; if either check fails it shows a **Getting things ready** screen, otherwise
-the download starts. To use something else,
+the download starts. The ticked **Include voice** option under the card adds the
+voice download; clear it to leave voice out. To use something else,
 expand **Advanced: use Ollama or a local GGUF file** and choose **Browse Ollama
 models** or **Use a GGUF file**.
 

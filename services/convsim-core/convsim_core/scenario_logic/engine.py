@@ -209,6 +209,7 @@ from .reading import (
     wrong_side,
     yes_without_figure,
 )
+from .spelling import as_america_spells
 from .text import CJK, first_wording, is_question, only_opens, single_spaced, unstuck
 from .withheld import says_outright, says_withheld, without_unless
 
@@ -2460,7 +2461,7 @@ def begin_turn(logic: ScenarioLogic, state: LogicState, player_text: str, turn: 
         )
         state, player_text, pointed = _taking_more(logic.order, state, player_text)  # "Ponme esa, y un cortado."
     else:
-        player_text = spelled_out(player_text)  # "ill give u 14"
+        player_text = as_america_spells(spelled_out(player_text))  # "ill give u 14", "with new tyres"
     if logic.negotiation is not None:
         player_text = sooner_than(player_text)
     # The line is read with the bill in hand, and with what the character's

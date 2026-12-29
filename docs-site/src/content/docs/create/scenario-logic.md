@@ -177,8 +177,9 @@ How a move is found decides what it can do.
 - **Code finds it**: known before the reply is written, so it can change this
   turn's ruling.
   - `phrases` match whole words, without regard to case or Latin accents
-    ("cafe" finds "café"). Scripts written without spaces (kana, kanji) are
-    matched as written. One phrase can stand for many:
+    ("cafe" finds "café"), and a word that Britain spells another way is found
+    in both ("new tires" finds "new tyres"). Scripts written without spaces
+    (kana, kanji) are matched as written. One phrase can stand for many:
     - `(buy|sign) it (today|right now)`: one choice of each bracket is said.
     - `sign (it|) today`, `walk(|ing) away`: an empty choice makes the words,
       or an ending, optional. A bracket cannot hold another.
@@ -774,6 +775,8 @@ digit ("how about 5?") is an offer only with words that pay ("I'll give you
 
 Nor does it matter how fast it was typed. "ill give u 14", "wud u take 14 cash
 rn?" and "how bout 13 8" are the offers they would be with every letter in place.
+Nor does it matter whether it was spelled the American way or the British:
+"13,900 with new tyres" takes the offer that comes "with four new tires".
 The player's line stays on the screen as they wrote it.
 
 Prices are said short out loud, and speech-to-text does not know that it is

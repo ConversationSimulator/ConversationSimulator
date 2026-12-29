@@ -11,6 +11,8 @@ import re
 import unicodedata
 from typing import List
 
+from .spelling import in_either_spelling
+
 _QUOTES = str.maketrans({
     "\u2018": "'", "\u2019": "'", "\u02bc": "'", "\uff07": "'", "\u201b": "'",
     "\u201c": '"', "\u201d": '"', "\uff02": '"',
@@ -153,7 +155,8 @@ def phrase_pattern(phrase: str) -> re.Pattern[str]:
     with no bar in it is a bracket, and choices hold no choices of their
     own (ValueError). "<number>" is any number ("<number>
     hours"), and "..." up to four words of the same clause: "not ... for
-    free" finds "I'm not doing three pages for free".
+    free" finds "I'm not doing three pages for free". A word that Britain
+    spells another way is found in both: "new tires" finds "new tyres".
     """
     folded = fold(phrase)
     if not folded:
@@ -161,6 +164,7 @@ def phrase_pattern(phrase: str) -> re.Pattern[str]:
     body = _phrase_body(folded)
     if not body:
         raise ValueError("says nothing for certain: every word of it may be left out")
+    body = in_either_spelling(body)
     if all(ord(c) < 0x250 for c in folded):
         return re.compile(rf"(?<![a-z0-9]){body}(?![a-z0-9])")
     # Scripts written without spaces have no word boundary to ask for.

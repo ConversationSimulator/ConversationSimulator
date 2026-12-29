@@ -238,7 +238,7 @@ _THEIRS_TO_DO = _w(
 )
 _SOMEWHERE_ELSE = _w(
     r"^[^.!?;]*\b(?:anywhere|later|yourself|elsewhere|down\s+the\s+road|in\s+town|somewhere|any\s*time|when(?:ever)?\b(?!\s+you\s+(?:pay|sign|buy|take|come|agree|close))|next\s+(?:year|spring|winter|fall|month)|on\s+your\s+own|"
-    r"(?:at|from)\s+(?:any|a|the|most|some)\s+(?:shop|store|tire|garage|place)|for\s+(?:about|around|under|less|roughly|maybe|\$?\d))\b"
+    r"(?:at|from)\s+(?:any|a|the|most|some)\s+(?:shop|store|t[iy]re|garage|place)|for\s+(?:about|around|under|less|roughly|maybe|\$?\d))\b"
 )
 #: Doing it, as the subject: "putting | new tires | on it would cost me money".
 _DOING_IT = _w(rf"^\W*(?:(?:look|listen|well|honestly|see|now|and|because|as|sure|okay|yeah|right)\s*,?\s*){{0,3}}(?:putting|adding|getting|throwing\s+in|including|buying|giving\s+(?:you|away))\s+{_A_SET}")

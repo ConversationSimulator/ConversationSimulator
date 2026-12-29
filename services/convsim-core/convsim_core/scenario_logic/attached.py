@@ -29,6 +29,7 @@ import re
 from functools import lru_cache
 from typing import Callable, Optional, Tuple
 
+from .spelling import in_either_spelling
 from .text import fold, is_question, straighten
 
 #: What a condition is hung on, wherever it stands.
@@ -384,7 +385,7 @@ def known_words(phrases: Tuple[str, ...]) -> Optional["re.Pattern[str]"]:
         if words[-1].isalpha() and len(words[-1]) > 3 and not _NEEDS_THE_REST.intersection(words):
             # "Four new tires" are "the tires".
             form = "".join(rf"(?:{re.escape(word)}[\s-]+)?" for word in words[:-1]) + re.escape(words[-1])
-        forms.append(rf"{form}s?")
+        forms.append(rf"{in_either_spelling(form)}s?")
     if not forms:
         return None
     return re.compile(

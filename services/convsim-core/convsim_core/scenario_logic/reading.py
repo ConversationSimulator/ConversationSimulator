@@ -35,6 +35,7 @@ from .attached import (
 from .bill import BillRead, is_no, is_yes, read_bill, says_enough, without_prices
 from .model import Move, Negotiation, NumberGuard, ScenarioLogic
 from .offering import ASKED_AS_COST, COSTS_AFTER, FLOATED, OFFERED, asks_of_figure, puts_forward
+from .spelling import in_either_spelling
 from .text import (
     CJK as _CJK,
     KANA_PUNCT as _KANA_PUNCT,
@@ -1235,7 +1236,7 @@ _ELSEWHERE_AFTER = re.compile(
 # unless that sum is itself so much a month or an hour.
 _UNITS = (
     r"page|hour|hr|day|week|month|mo|year|yr|night|unit|item|piece|session|word|post|seat|head|person"
-    r"|tire|wheel|visit|class|lesson|screen|round|revision|copy|license|user|trip|mile|pop"
+    r"|t[iy]re|wheel|visit|class|lesson|screen|round|revision|copy|licen[sc]e|user|trip|mile|pop"
 )
 _UNIT_KIND = r"(?:(?:extra|additional|new|single|finished|more|other|added)\s+)*"
 _PER_UNIT_AFTER = re.compile(
@@ -2851,7 +2852,7 @@ _FOR_ELSE_AFTER = re.compile(
     r"(?:(?:the|my|our|your|an?|that|this|these|those|some|new|fresh|all|both|two|three|four|\d+)\s+)*(?:[\w-]+\s+)?"
     r"(?:tow|towing|carpets?|floor(?:s|ing)?|kitchen|bathroom|roof|pipes?|plumbing|paint|repairs?|furnace|boiler|heater|fridge|refrigerator|stove|oven"
     r"|dishwasher|washer|dryer|sink|toilet|windows?|blinds|locks?|furniture|couch|sofa|bed|mattress|tv|television|phone|laptop|computer|software"
-    r"|tires?|brakes?|transmission|engine|battery|inspection|insurance|tuition|school|college|surgery|hospital|medicine|wedding|funeral|vacation"
+    r"|t[iy]res?|brakes?|transmission|engine|battery|inspection|insurance|tuition|school|college|surgery|hospital|medicine|wedding|funeral|vacation"
     r"|trip|holiday|honeymoon|move|movers|deposit|taxes|debt|loans?|boat|motorcycle|bike)\b"
     r"|(?:(?:for|on|to|just)\s+)*(?:fix|repair|replac|paint|clean|mov|install|redo|remodel|renovat|tow|patch|upgrad)(?:e|ing)?\b)",
     re.IGNORECASE,
@@ -3861,7 +3862,9 @@ def call_it(text: str, names: Sequence[str]) -> str:
     """
     if not names:
         return text
-    any_name = "|".join(r"[\s-]+".join(re.escape(part) for part in name.split()) for name in sorted(names, key=len, reverse=True))
+    any_name = in_either_spelling(
+        "|".join(r"[\s-]+".join(re.escape(part) for part in name.split()) for name in sorted(names, key=len, reverse=True))
+    )
     return re.sub(
         rf"\b({_TAKING})\s+(?:the|this|that|your|my|our)\s+(?:(?:old|new|used|little|whole)\s+)?(?:{any_name})(?:\s+(?:{any_name}))*(?![\w-])",
         r"\1 it", text, flags=re.IGNORECASE,
@@ -4305,7 +4308,7 @@ def by_number(phrases: Sequence[str]) -> Tuple[str, ...]:
 def _named_phrase(phrase: str) -> "re.Pattern[str]":
     """``phrase`` as a line may write it: "18-month" for "18 month", and the other way."""
     parts = [re.escape(part) for part in re.split(r"[\s-]+", fold(phrase)) if part]
-    return re.compile(r"(?<![a-z0-9])" + r"[\s-]+".join(parts) + r"(?![a-z0-9])")
+    return re.compile(r"(?<![a-z0-9])" + in_either_spelling(r"[\s-]+".join(parts)) + r"(?![a-z0-9])")
 
 
 def _offer_marks(
@@ -5673,7 +5676,7 @@ def facts_named(text: str, guard: NumberGuard, facts: Sequence[Tuple[str, float]
                 continue
             lead = text[start:amount.start]
             for name, value in names:
-                called = r"\b(?P<name>" + r"\s+".join(re.escape(word) for word in name.split()) + r")" + _FACT_SAYS
+                called = r"\b(?P<name>" + in_either_spelling(r"\s+".join(re.escape(word) for word in name.split())) + r")" + _FACT_SAYS
                 found = re.search(called, lead, re.IGNORECASE)
                 if found is not None:
                     out.append(FactNamed(name, amount, value, start + found.start("name"), start + found.end("name")))
@@ -5863,7 +5866,7 @@ _THING_SOLD = (
 
 @functools.lru_cache(maxsize=32)
 def _buyers_line(subject: Tuple[str, ...]) -> "re.Pattern[str]":
-    names = "|".join(r"\s+".join(re.escape(word) for word in name.lower().split()) for name in subject) or "thing"
+    names = in_either_spelling("|".join(r"\s+".join(re.escape(word) for word in name.lower().split()) for name in subject)) or "thing"
     return re.compile(_BUYERS_LINE.format(thing=_THING_SOLD.format(subject=names), subject=names), re.IGNORECASE)
 
 

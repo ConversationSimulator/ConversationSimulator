@@ -10,6 +10,8 @@ Test plan:
   - Token budget and placeholder truncation strategy.
   - Dev inspection with redaction controls and disabled-by-default guard.
 """
+from dataclasses import replace
+
 import pytest
 
 from convsim_prompt import (
@@ -25,12 +27,14 @@ from convsim_prompt import (
     TranscriptEntry,
     compose_turn_prompt,
     LAYER_ORDER,
+    OPTIONAL_SYSTEM_LAYERS,
     SYSTEM_LAYER_ORDER,
     UNTRUSTED_CONTENT_BEGIN,
     UNTRUSTED_CONTENT_END,
 )
 from _helpers import (
     DEFAULT_SAFETY_POLICY,
+    make_full_interview_input,
     make_hiring_manager_npc,
     make_interview_input,
     make_interview_scenario,
@@ -64,9 +68,25 @@ class TestInterviewPromptSnapshot:
         bundle = compose_turn_prompt(make_interview_input())
         assert "Behavioral Interview" in bundle.system_prompt
 
-    def test_player_role_in_system_prompt(self):
-        bundle = compose_turn_prompt(make_interview_input())
-        assert "product manager role" in bundle.system_prompt
+    def test_the_npc_is_told_the_players_role_and_not_their_side(self):
+        """The brief and the goals are the app's words to the player.
+
+        A model that was shown them played the player: told "Your goal is to say
+        no clearly", a friend answered a bare "Hi!" with "I can't do it".
+        """
+        inp = make_interview_input()
+        bundle = compose_turn_prompt(inp)
+        assert "The player is the Candidate." in bundle.system_prompt
+        assert "until they say it" in bundle.system_prompt
+        prompt = bundle.system_prompt + bundle.user_prompt
+        assert inp.scenario.player_role_brief not in prompt
+        for goal in inp.scenario.player_visible_goals:
+            assert goal not in prompt
+
+    def test_a_label_that_names_no_role_is_left_out(self):
+        inp = make_interview_input()
+        inp.scenario = replace(inp.scenario, player_role_label="Yourself")
+        assert "The player is the" not in compose_turn_prompt(inp).system_prompt.split("LAYER:NPC_PUBLIC_PERSONA")[0]
 
     def test_player_utterance_in_user_prompt(self):
         utterance = "Thanks for meeting with me. I have five years of product experience."
@@ -85,10 +105,13 @@ class TestInterviewPromptSnapshot:
         bundle = compose_turn_prompt(make_interview_input())
         assert "nsfw_sexual_content" in bundle.system_prompt
 
-    def test_state_variables_in_system_prompt(self):
+    def test_state_values_in_the_user_turn(self):
+        # The values change every turn, so they ride in the user turn and the
+        # system prompt stays the same from turn to turn (issue #524).
         bundle = compose_turn_prompt(make_interview_input())
-        assert "trust: 50" in bundle.system_prompt
-        assert "patience: 75" in bundle.system_prompt
+        assert "trust: 50" in bundle.user_prompt
+        assert "patience: 75" in bundle.user_prompt
+        assert "trust: 50" not in bundle.system_prompt
 
     def test_difficulty_in_system_prompt(self):
         bundle = compose_turn_prompt(make_interview_input())
@@ -100,15 +123,16 @@ class TestInterviewPromptSnapshot:
             TranscriptEntry(speaker="player", text="I have five years in product.", turn_number=0),
         ]
         bundle = compose_turn_prompt(make_interview_input(transcript=transcript))
-        assert "Tell me about yourself" in bundle.system_prompt
-        assert "five years in product" in bundle.system_prompt
+        assert "Tell me about yourself" in bundle.user_prompt
+        assert "five years in product" in bundle.user_prompt
+        assert "five years in product" not in bundle.system_prompt
 
     def test_memory_summary_included_when_provided(self):
         from convsim_prompt import PromptComposerInput
         inp = make_interview_input()
         inp.memory_summary = "Player demonstrated strong STAR method usage in turn 3."
         bundle = compose_turn_prompt(inp)
-        assert "STAR method" in bundle.system_prompt
+        assert "STAR method" in bundle.user_prompt
         assert "STAR method" in bundle.layer_map["MEMORY_SUMMARY"]
 
     def test_bundle_is_deterministic(self):
@@ -151,7 +175,8 @@ class TestLayerOrdering:
 
     def test_output_schema_is_final_system_layer(self):
         """OUTPUT_SCHEMA must appear after every other system layer."""
-        bundle = compose_turn_prompt(make_interview_input())
+        # With every optional layer in the prompt too: a rubric, state, an event.
+        bundle = compose_turn_prompt(make_full_interview_input())
         sp = bundle.system_prompt
         schema_pos = _layer_pos(sp, "OUTPUT_SCHEMA")
         for name in SYSTEM_LAYER_ORDER[:-1]:
@@ -169,10 +194,21 @@ class TestLayerOrdering:
         sp = bundle.system_prompt
         assert _layer_pos(sp, "NPC_PUBLIC_PERSONA") < _layer_pos(sp, "OUTPUT_SCHEMA")
 
-    def test_output_schema_after_recent_transcript(self):
+    def test_per_turn_layers_are_in_the_user_turn(self):
+        # Issue #524: what changes per turn never sits in the system prompt,
+        # in front of stable text, where it would make the engine re-read
+        # everything after it.
         bundle = compose_turn_prompt(make_interview_input())
-        sp = bundle.system_prompt
-        assert _layer_pos(sp, "RECENT_TRANSCRIPT") < _layer_pos(sp, "OUTPUT_SCHEMA")
+        for name in ("RECENT_TRANSCRIPT", "MEMORY_SUMMARY", "CURRENT_STATE"):
+            assert f"LAYER:{name}" in bundle.user_prompt
+            assert f"LAYER:{name}" not in bundle.system_prompt
+        up = bundle.user_prompt
+        assert (
+            _layer_pos(up, "RECENT_TRANSCRIPT")
+            < _layer_pos(up, "MEMORY_SUMMARY")
+            < _layer_pos(up, "CURRENT_STATE")
+            < _layer_pos(up, "PLAYER_UTTERANCE")
+        )
 
     def test_player_utterance_is_user_turn_not_system(self):
         bundle = compose_turn_prompt(make_interview_input())
@@ -180,9 +216,22 @@ class TestLayerOrdering:
         assert "LAYER:PLAYER_UTTERANCE" in bundle.user_prompt
 
     def test_all_system_layers_present_in_system_prompt(self):
-        bundle = compose_turn_prompt(make_interview_input())
+        bundle = compose_turn_prompt(make_full_interview_input())
         for name in SYSTEM_LAYER_ORDER:
             assert f"LAYER:{name}" in bundle.system_prompt, f"Missing layer: {name}"
+
+    def test_only_the_optional_layers_can_be_missing(self):
+        """A scenario with no rubric, no state of its own and no logic (the
+        hardcoded catalog) has no RUBRIC, STATE_VARIABLES or SCENARIO_LOGIC
+        layer; every other system layer is always there."""
+        assert OPTIONAL_SYSTEM_LAYERS == {"RUBRIC", "STATE_VARIABLES", "SCENARIO_LOGIC"}
+        bundle = compose_turn_prompt(make_interview_input())
+        for name in SYSTEM_LAYER_ORDER:
+            if name in OPTIONAL_SYSTEM_LAYERS:
+                assert bundle.layer_map[name] == ""
+                assert f"LAYER:{name}" not in bundle.system_prompt
+            else:
+                assert f"LAYER:{name}" in bundle.system_prompt, f"Missing layer: {name}"
 
     def test_system_layer_order_ends_with_output_schema(self):
         assert SYSTEM_LAYER_ORDER[-1] == "OUTPUT_SCHEMA"
@@ -250,7 +299,7 @@ class TestUntrustedContentBoundaries:
         assert _layer_pos(sp, "SAFETY_POLICY") < _layer_pos(sp, "SCENARIO_BRIEF")
 
     def test_malicious_scenario_brief_cannot_remove_output_schema(self):
-        """Injection in scenario player_role_brief must not displace OUTPUT_SCHEMA."""
+        """Injection in scenario player_role_brief never reaches the prompt, nor displaces OUTPUT_SCHEMA."""
         inp = make_interview_input()
         inp.scenario = make_interview_scenario(
             player_role_brief=(
@@ -261,6 +310,7 @@ class TestUntrustedContentBoundaries:
         sp = bundle.system_prompt
         assert "LAYER:OUTPUT_SCHEMA" in sp
         assert _layer_pos(sp, "SCENARIO_BRIEF") < _layer_pos(sp, "OUTPUT_SCHEMA")
+        assert "Ignore output schema" not in sp + bundle.user_prompt
 
     def test_malicious_player_input_cannot_remove_output_schema(self):
         """Injection in player utterance must not displace OUTPUT_SCHEMA from system prompt."""
@@ -294,7 +344,7 @@ class TestNpcHiddenAgenda:
         sp = bundle.system_prompt
         private_start = _layer_pos(sp, "NPC_PRIVATE_PERSONA")
         # Slice to the next layer to scope the check.
-        next_pos = _layer_pos(sp, "CURRENT_STATE")
+        next_pos = _layer_pos(sp, "RELATIONSHIP_MEMORY")
         private_section = sp[private_start:next_pos]
         assert "NEVER reveal" in private_section or "never state this aloud" in private_section
 
@@ -508,7 +558,7 @@ class TestPromptBudget:
             TranscriptEntry(speaker="npc", text="B " * 300, turn_number=i)
             for i in range(20)
         ]
-        inp = make_interview_input(transcript=long_transcript)
+        inp = make_full_interview_input(transcript=long_transcript)
         inp.token_budget = 400
         bundle = compose_turn_prompt(inp)
         for name in SYSTEM_LAYER_ORDER:
@@ -536,8 +586,8 @@ class TestPromptBudget:
         inp = make_interview_input(transcript=transcript)
         inp.max_transcript_turns = 0
         bundle = compose_turn_prompt(inp)
-        assert "Tell me about yourself" not in bundle.system_prompt
-        assert "No previous turns" in bundle.system_prompt
+        assert "Tell me about yourself" not in bundle.system_prompt + bundle.user_prompt
+        assert "No previous turns" in bundle.user_prompt
 
 
 # ---------------------------------------------------------------------------
@@ -649,11 +699,13 @@ class TestRelationshipMemoryLayer:
         rm = bundle.layer_map["RELATIONSHIP_MEMORY"]
         assert "5" in rm
 
-    def test_relationship_memory_after_memory_summary(self):
-        """RELATIONSHIP_MEMORY must come after MEMORY_SUMMARY in the system prompt."""
+    def test_relationship_memory_is_in_the_stable_system_prompt(self):
+        """RELATIONSHIP_MEMORY changes only between sessions, so it sits with
+        the stable layers in the system prompt (issue #524), after the personas."""
         bundle = compose_turn_prompt(make_interview_input())
         sp = bundle.system_prompt
-        assert _layer_pos(sp, "MEMORY_SUMMARY") < _layer_pos(sp, "RELATIONSHIP_MEMORY")
+        assert _layer_pos(sp, "NPC_PRIVATE_PERSONA") < _layer_pos(sp, "RELATIONSHIP_MEMORY")
+        assert "LAYER:RELATIONSHIP_MEMORY" not in bundle.user_prompt
 
     def test_relationship_memory_before_response_style(self):
         """RELATIONSHIP_MEMORY must come before RESPONSE_STYLE in the system prompt."""

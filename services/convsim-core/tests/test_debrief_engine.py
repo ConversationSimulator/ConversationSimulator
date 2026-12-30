@@ -54,12 +54,21 @@ from convsim_prompt.debrief_output import (
 
 @pytest.fixture()
 def tmp_config(tmp_path):
+    # No official packs: behavioral_interview then plays its catalog entry,
+    # whose rubric ids (communication_clarity, ...) these tests score. With
+    # the official packs installed the full app plays the pack's version and
+    # its own rubric (#582). Every folder is the test's own, never the
+    # player's real data root.
     return ServiceConfig(
         host="127.0.0.1",
         port=7355,
         data_dir=str(tmp_path / "data"),
         log_dir=str(tmp_path / "logs"),
         db_dir=str(tmp_path / "db"),
+        packs_dir=str(tmp_path / "packs"),
+        models_dir=str(tmp_path / "models" / "llm"),
+        cache_dir=str(tmp_path / "cache"),
+        official_packs_dir=str(tmp_path / "no-official-packs"),
     )
 
 
@@ -290,6 +299,26 @@ class TestComputeScores:
     def test_empty_turns_returns_empty(self):
         assert _compute_scores([]) == {}
 
+    def test_spellings_of_one_dimension_are_scored_together(self):
+        # Seen in a real Qwen3 4B session: the model wrote the same dimension
+        # three ways across turns, and the scorecard listed it twice.
+        rows = [
+            _make_npc_row({"rubric_observations": [
+                {"rubric_id": "self-awareness", "observation": "a", "score_delta": 2},
+            ]}),
+            _make_npc_row({"rubric_observations": [
+                {"rubric_id": "Self Awareness", "observation": "b", "score_delta": 1},
+                {"rubric_id": "self_awareness", "observation": "c", "score_delta": 1},
+            ]}),
+        ]
+        assert _compute_scores(rows) == {"self_awareness": 54}
+
+    def test_id_with_no_letters_or_digits_is_skipped(self):
+        row = _make_npc_row({"rubric_observations": [
+            {"rubric_id": " -- ", "observation": "x", "score_delta": 3},
+        ]})
+        assert _compute_scores([row]) == {}
+
     def test_no_rubric_observations_returns_empty(self):
         row = _make_npc_row({"rubric_observations": []})
         assert _compute_scores([row]) == {}
@@ -495,11 +524,14 @@ class TestComputeMetrics:
         arc = m["state_arc"]
         # Two NPC response turns with credibility deltas
         assert len(arc) == 2
-        # After turn 2: credibility = 5
-        assert arc[0]["turn_number"] == 2
+        # Numbered by whole turn (player message + reply), the one numbering
+        # turning_points and the transcript labels use (issue #501 §4): NPC
+        # row 2 closes whole turn 1 and NPC row 4 closes whole turn 2.
+        # After turn 1: credibility = 5
+        assert arc[0]["turn_number"] == 1
         assert arc[0]["state"]["credibility"] == 5
-        # After turn 4: credibility = 5 + 3 = 8
-        assert arc[1]["turn_number"] == 4
+        # After turn 2: credibility = 5 + 3 = 8
+        assert arc[1]["turn_number"] == 2
         assert arc[1]["state"]["credibility"] == 8
 
     def test_state_arc_anchored_to_true_meter_values(self):
@@ -784,11 +816,12 @@ class TestDebriefWithRubricObservations:
     def test_debrief_turning_points_reference_real_turns(self, tmp_config):
         """Golden fixture: all turning_point turn_numbers must exist in the transcript.
 
-        _RubricRuntime always returns turn_number=3 in its debrief. With 1 player turn
-        the stored transcript is {1, 2} (player_turn=2n-1, npc_turn=2n), so turn 3 would
-        be filtered out and the assertion loop would trivially pass over an empty list.
-        Two player turns produce stored turns {1, 2, 3, 4}, so turn 3 survives the filter
-        and the non-empty assertion below ensures the loop actually runs.
+        Turning points are numbered in whole turns — one player message plus the
+        reply to it (issue #501 §4) — because that is what the transcript labels
+        and what the player is asked to click. _RubricRuntime always returns
+        turn_number=3, so the session has to play three whole turns for it to
+        survive the filter; the non-empty assertion below ensures the loop
+        actually runs.
         """
         app = create_app(tmp_config)
         with TestClient(app) as client:
@@ -799,10 +832,11 @@ class TestDebriefWithRubricObservations:
 
             app.state.runtime = _RubricRuntime()
 
-            # Two turns so stored turn numbers include 3 (second player turn = 2*2-1).
+            # Three whole turns so turn 3 is a turn the player actually played.
             for msg in [
                 "I led a cross-functional team at my last company.",
                 "The biggest challenge was keeping everyone aligned on priorities.",
+                "We shipped it a week early in the end.",
             ]:
                 client.post(
                     f"/api/sessions/{session_id}/turn",
@@ -812,10 +846,13 @@ class TestDebriefWithRubricObservations:
 
             debrief_res = client.post(f"/api/sessions/{session_id}/debrief")
 
-            # Collect all turn numbers stored in the transcript (must be inside with block).
+            # Collect the whole turns stored in the transcript (must be inside
+            # the with block). The opening is row 0 and belongs to no turn.
             transcript_res = client.get(f"/api/sessions/{session_id}/transcript")
             stored_turn_numbers = {
-                t["turn_number"] for t in transcript_res.json()["turns"]
+                (t["turn_number"] + 1) // 2
+                for t in transcript_res.json()["turns"]
+                if t["turn_number"] > 0
             }
 
         assert debrief_res.status_code == 200
@@ -984,6 +1021,18 @@ class TestDebriefMissedOpportunities:
 # ---------------------------------------------------------------------------
 
 
+class _InventingDebriefRuntime(FakeChatRuntime):
+    """Answers any debrief request with evidence that is not in the transcript."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+
+    async def chat_stream(self, request: ChatRequest) -> AsyncGenerator[Any, None]:
+        self.calls += 1
+        yield ChatFinal(text=json.dumps(_VALID_NARRATIVE))
+
+
 class TestEndedEarlySessions:
     def test_debrief_on_session_ended_after_one_turn(self, client):
         """Debrief should succeed for a session ended early after just one turn."""
@@ -1015,7 +1064,43 @@ class TestEndedEarlySessions:
         assert res.status_code == 200
         body = res.json()
         assert body["total_turns"] == 0
-        assert isinstance(body["summary"], str) and len(body["summary"]) > 0
+        assert "before you said anything" in body["summary"]
+
+    def test_debrief_with_nothing_said_never_asks_the_model(self, tmp_config):
+        """No player turn: no model call, no score, and nothing quoted."""
+        app = create_app(tmp_config)
+        with TestClient(app) as client:
+            _activate_real_runtime(app)
+            res = client.post("/api/sessions", json=_UNPINNED_SETUP)
+            session_id = res.json()["session_id"]
+            client.post(f"/api/sessions/{session_id}/start")
+            client.post(f"/api/sessions/{session_id}/end")
+            app.state.runtime = _InventingDebriefRuntime()
+
+            first = client.post(f"/api/sessions/{session_id}/debrief")
+            assert first.status_code == 200
+            again = client.post(f"/api/sessions/{session_id}/debrief")
+            profile = client.get("/api/logbook/profile").json()
+            recaps = app.state.db.connection().execute(
+                "SELECT COUNT(*) FROM relationship_state"
+            ).fetchone()[0]
+
+        body = first.json()
+        assert app.state.runtime.calls == 0
+        assert body["scores"] == {}
+        assert body["overall_score"] is None
+        assert body["strengths"] == []
+        assert body["improvements"] == []
+        assert body["missed_opportunities"] == []
+        assert body["turning_points"] == []
+        assert body["dimension_bands"] == {}
+        assert body["used_fallback"] is False
+        assert again.json()["summary"] == body["summary"]
+        assert again.json()["overall_score"] is None
+        # Nothing is carried into the logbook's skills or the character's memory.
+        assert profile["dimension_scores"] == []
+        assert profile["personal_records"] == []
+        assert recaps == 0
 
     def test_debrief_for_ended_early_session_references_simulation_context(self, client):
         """Early-exit debrief text must still be grounded in the practice context."""
@@ -1223,3 +1308,45 @@ class TestDebriefWritesRelationshipMemory:
             "turn pipeline read None — write/read pack_id keys diverged"
         )
         assert expected_obs in recap["key_observations"]
+
+
+# ── Whole-turn numbering of a debrief's turn references (issue #501 §4) ───────
+# One turn is the player's message plus the reply to it. The transcript labels
+# that number, so it is the only number a debrief may quote at a player: a
+# turning point reported as the NPC's row number sent "go to turn N" a whole
+# turn past the moment it named, and the badge disagreed with the label beside
+# the message it pointed at.
+
+
+class TestDebriefTurnReferencesAreWholeTurns:
+    def test_whole_turn_of_maps_both_halves_to_one_number(self):
+        from convsim_core.services.debrief_engine import whole_turn_of
+
+        # The opening belongs to no exchange.
+        assert whole_turn_of(0) == 0
+        # player 2n-1 and NPC 2n are both turn n.
+        assert [whole_turn_of(n) for n in (1, 2, 3, 4, 5, 6)] == [1, 1, 2, 2, 3, 3]
+
+    def test_key_turns_are_numbered_in_whole_turns(self):
+        from convsim_core.services.debrief_engine import _identify_key_turns
+
+        key = _identify_key_turns([
+            _make_turn_row(turn_number=2, role="npc", state_delta_json='{"trust": 12}'),
+            _make_turn_row(turn_number=4, role="npc", state_delta_json='{"trust": -9}'),
+        ])
+        assert [k["turn_number"] for k in key] == [1, 2]
+        # The description quotes the same number, so the prose and the badge
+        # cannot disagree.
+        assert "turn 1" in key[0]["description"]
+        assert "turn 2" in key[1]["description"]
+
+    def test_prompt_records_number_both_halves_the_same(self):
+        from convsim_core.services.debrief_engine import _build_debrief_turn_records
+
+        records = _build_debrief_turn_records(list(_GOLDEN_TURNS))
+        numbered = [(r.role, r.turn_number) for r in records]
+        assert numbered[0] == ("npc_opening", 0)
+        # The player's message and the reply to it are one turn to the model
+        # too, so a turning point it cites is a number the player can find.
+        assert numbered[1] == ("player", 1)
+        assert numbered[2] == ("npc", 1)

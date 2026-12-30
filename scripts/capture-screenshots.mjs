@@ -6,7 +6,7 @@
  *
  * This is the tool referenced by the replacement checklist in
  * docs/screenshots.md.  It drives the running dev build through a complete
- * playthrough of "Making the Case" (Job Interview Basics pack) and
+ * playthrough of "The Used Car Deal" (Everyday Negotiation pack) and
  * writes:
  *
  *   docs/assets/screenshots/01-home.png
@@ -15,6 +15,7 @@
  *   docs/assets/screenshots/04-debrief.png
  *   docs/assets/screenshots/05-creator-workbench.png
  *   docs/assets/screenshots/06-model-manager.png
+ *   docs/assets/screenshots/07-hands-free.png   (a second, spoken session)
  *   docs/assets/demo.gif            (hero recording, mid-session exchange)
  *   docs/assets/demo.mp4            (same segment, video fallback)
  *
@@ -34,6 +35,8 @@
  *        NODE_PATH=/path/to/node_modules node scripts/capture-screenshots.mjs
  *   4. ffmpeg on PATH (hero GIF/MP4 encoding).  Checked before the playthrough
  *      starts; pass --skip-hero to capture the screenshots without it.
+ *   5. For 07, voice installed: speech-to-text and the character's voice.  No
+ *      microphone is needed (see captureHandsFree).
  *
  * Usage
  *   node scripts/capture-screenshots.mjs [--skip-hero] [--only=03,06]
@@ -48,15 +51,16 @@
  * Exit status is non-zero if any requested output was not written, so a run
  * that lost a screen cannot be mistaken for one that refreshed the whole set.
  *
- * Only `docs/assets` is written here. The 1x web copies under `website/` and
- * `docs-site/` are derived with ImageMagick; a run that rewrote any screenshot
- * ends by printing the one command that remakes them.
+ * Only `docs/assets` is written here. The 1x web copies under `docs-site/` are
+ * derived with ffmpeg; a run that rewrote any screenshot ends by printing
+ * the one command that remakes them.
  *
  * Environment
  *   CONVSIM_UI_URL      default http://127.0.0.1:7354
  *   CONVSIM_API_URL     default http://127.0.0.1:7355
  *   CONVSIM_SHOT_DIR    default docs/assets/screenshots
  *   CONVSIM_CAPTURE_SEED  variation seed typed into scenario setup (default 455)
+ *   CONVSIM_HERO_FONTFILE font file for the --hero-speed label when ffmpeg has no fontconfig
  */
 import { createRequire } from 'node:module'
 import { spawn } from 'node:child_process'
@@ -75,20 +79,22 @@ const SHOT_DIR = process.env.CONVSIM_SHOT_DIR ?? path.join(REPO_ROOT, 'docs', 'a
 const ASSET_DIR = path.dirname(SHOT_DIR)
 const SEED = process.env.CONVSIM_CAPTURE_SEED ?? '455'
 
-// The docs site and the marketing site each carry a 1x, 256-colour copy of the
-// screenshots, derived by hand (docs/screenshots.md). This script does not write
-// them — ImageMagick is not a dependency of a capture run — so it names them at
-// the end instead: nothing else reconciles the copies against the originals, and
-// a re-capture that stops at docs/assets leaves two sites rendering last month's
-// UI beside a README showing this month's.
+// The docs site carries a 1x, 256-colour copy of the screenshots, derived by
+// hand (docs/screenshots.md). This script does not write it — a run may be
+// aimed at another folder, or have lost a screen — so it names it at the end
+// instead: nothing else reconciles the copies against the originals, and a
+// re-capture that stops at docs/assets leaves the docs site rendering last
+// month's UI beside a README showing this month's.
 const SITE_COPY_DIRS = [
-  path.join('website', 'static', 'images', 'screenshots'),
   path.join('docs-site', 'public', 'images', 'screenshots'),
 ]
 
-const SCENARIO_ID = 'stretch_role_interview'
-const WORKBENCH_PACK = 'Job Interview Basics'
-const WORKBENCH_FILE = 'scenarios/stretch_role_interview.yaml'
+const SCENARIO_ID = 'used_car_negotiation'
+const LIBRARY_SEARCH = 'negotiation'
+const WORKBENCH_PACK = 'Everyday Negotiation'
+const WORKBENCH_FILE = 'scenarios/used_car_negotiation.yaml'
+// What the editor is scrolled to: the block that holds the scenario's rules.
+const WORKBENCH_TOP = 'logic:'
 
 // Viewport for every capture. Screenshots are taken at deviceScaleFactor 2, so
 // a 1280 x H capture lands at 2560 x 2H — the "2x" the checklist asks for. The
@@ -114,23 +120,46 @@ const HERO_TAIL_TRIM = 0.6
 // runtime that is not listed here walks straight past this guard.
 const MODEL_FREE_RUNTIMES = new Set(['fake', 'scripted'])
 
-// The player's side of the conversation. Written to read like a real
-// candidate: concrete, specific, and willing to hold ground under challenge —
-// which is what makes the NPC's state variables actually move.
+// The player's side of the conversation: an offer, then one new reason a turn,
+// each of which earns one step down, and a yes to the last offer, which ends
+// the conversation. The rules decide every price (docs/scenario-logic.md), so
+// those are the same on every run; only the salesman's words are the model's.
 const PLAYER_TURNS = [
-  "Two years against a five-year posting — that gap is real and I am not going to talk around it. What I would put next to it is scope: I owned the billing migration end to end last year, forty thousand customers, and I wrote the rollout plan, ran the comms, and made the call to hold it a week when the dry run turned up a tax-rounding bug.",
-  "The honest answer is that I have never run a multi-quarter roadmap against a P&L. I have shipped against quarterly goals somebody else set. If you hired me I would want a month watching how you do planning before I owned it, and I would say so in week one rather than bluff through a cycle.",
-  "I read your last three release notes and spoke to two of your logistics customers. What surprised me is that the retention story is not the dashboard — it is the CSV export people build their Monday reports on. I would be careful about deprecating that before something replaces the ritual, not just the file.",
-  "Because the gap I cannot close with effort is pattern recognition from a dozen launches, and I would rather be the candidate who already knows which mistakes they make. I shipped the wrong onboarding twice before I learned to instrument the first week. That is exactly why I would start with your activation data instead of a roadmap.",
+  "I like the car, and I'd like to buy one this week. But $15,500 is more than it's worth to me. I'll give you $13,000.",
+  "I've done my homework. Comparable 2019 Civics around here sell for $13,500 to $14,200. I'll go to $13,300.",
+  "I can pay cash today, so there's no financing for you to wait on. $13,500.",
+  "We're close, but I have two other cars to see this afternoon, and I'm ready to walk away if this is where we stop.",
+  "$13,900 with four new tires. I'll take it.",
 ]
+// Which of them (counted from 0) the mid-session screenshot is taken after,
+// and which one is the hero recording.
+const MID_SESSION_TURN = 2
+const HERO_TURN = 3
+// What is said aloud for the hands-free picture, which is taken in the wait
+// after the last line. Figures are in words, the way they are said.
+const SPOKEN_TURNS = [
+  "I like the car, but fifteen five is more than it's worth to me. I'll give you thirteen thousand.",
+  'Comparable Civics around here sell for thirteen five to fourteen two.',
+]
+// Whose voice says them: one of the built-in voices, and not the salesman's.
+const SPOKEN_VOICE = 'af_bella'
+// How far the count has to be, in seconds, when that picture is taken.
+const COUNT_SHOWN_FROM = 1.2
 
 // Every output this script can write. `--only` is checked against this list:
 // a typo like `--only=3` would otherwise match nothing, play a full real-model
 // session, write not one file, and still report success.
-const OUTPUT_IDS = ['01', '02', '03', '04', '05', '06', 'hero']
+const OUTPUT_IDS = ['01', '02', '03', '04', '05', '06', '07', 'hero']
 
 const args = process.argv.slice(2)
 const SKIP_HERO = args.includes('--skip-hero')
+// Playback speed of the hero recording. 1 (the default) is real time. On a
+// machine where one turn takes minutes, a real-time hero is minutes of a
+// waiting screen and blows GIF_BUDGET_BYTES; a higher value plays the segment
+// back faster and burns the factor and the real turn length into every frame,
+// so the recording never passes for real time.
+const HERO_SPEED_ARG = args.find((a) => a.startsWith('--hero-speed='))
+const HERO_SPEED = HERO_SPEED_ARG ? Number(HERO_SPEED_ARG.split('=')[1]) : 1
 const ONLY = (args.find((a) => a.startsWith('--only=')) ?? '').replace('--only=', '')
 const only = ONLY ? new Set(ONLY.split(',').map((s) => s.trim())) : null
 const wanted = (id) => !only || only.has(id)
@@ -157,6 +186,10 @@ if (only) {
         `       Valid values: ${OUTPUT_IDS.join(', ')} (screen numbers are zero-padded).`,
     )
   }
+}
+
+if (!Number.isFinite(HERO_SPEED) || HERO_SPEED < 1 || HERO_SPEED > 16) {
+  fail(`--hero-speed must be a number from 1 to 16 (got '${HERO_SPEED_ARG}').`)
 }
 
 // What this invocation would actually write, after `--only` and `--skip-hero`
@@ -237,8 +270,37 @@ async function preflight() {
         '       the screenshots without it.',
     )
   }
+  // A sped-up hero is honest only with its label, and drawtext needs an
+  // ffmpeg built with libfreetype plus a font it can find: through fontconfig
+  // (`font=Inter`), or a file named by CONVSIM_HERO_FONTFILE. Prove it on one
+  // frame now, not after a playthrough that took a real model an hour.
+  if (CAPTURE_HERO && HERO_SPEED > 1) {
+    try {
+      await run('ffmpeg', [
+        '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=320x240:d=1',
+        '-vf', `drawtext=${heroFontOption()}:text='label check':fontsize=18:fontcolor=white`,
+        '-frames:v', '1', '-f', 'null', '-',
+      ])
+    } catch (err) {
+      fail(
+        `--hero-speed=${HERO_SPEED} needs ffmpeg's drawtext filter to label the recording, ` +
+          'and the label check failed:\n' +
+          `       ${err.message.split('\n').slice(0, 3).join('\n       ')}\n` +
+          '       Use an ffmpeg built with libfreetype and fontconfig, or set\n' +
+          '       CONVSIM_HERO_FONTFILE to a .ttf/.otf file (e.g. Inter), or drop --hero-speed.',
+      )
+    }
+  }
   log(`runtime ${runtimeId} ready — model: ${health.runtime.llm_model_name}`)
   return health
+}
+
+/** drawtext's font option: a font file when CONVSIM_HERO_FONTFILE names one, else Inter via fontconfig. */
+function heroFontOption() {
+  const file = process.env.CONVSIM_HERO_FONTFILE
+  if (!file) return 'font=Inter'
+  // Filter-graph syntax: forward slashes, and the drive colon escaped.
+  return `fontfile='${file.replace(/\\/g, '/').replace(/:/g, '\\:')}'`
 }
 
 function run(cmd, cmdArgs) {
@@ -417,7 +479,7 @@ async function main() {
     // The unfiltered library is ~5000 px of packs. Search the way a player
     // would, so one pack's cards — including the one we are about to play —
     // fill the frame under the live filter controls.
-    await page.getByLabel('Search scenarios').fill('interview')
+    await page.getByLabel('Search scenarios').fill(LIBRARY_SEARCH)
     await page.getByTestId(`launch-${SCENARIO_ID}`).waitFor({ timeout: 30_000 })
     await settle(page)
     await step('02', () => shot(page, '02-scenario-library.png'))
@@ -436,13 +498,26 @@ async function main() {
     const startButton = page.getByRole('button', { name: 'Start conversation' })
     await startButton.waitFor({ timeout: 60_000 })
 
-    // The meters are opt-in per session and off by default; the conversation
-    // capture is required to show them (issue #455).
-    const metersToggle = page.getByLabel(/Show NPC state meters/i)
+    // The meters are opt-in per session and now on by default wherever the
+    // scenario permits them (issue #501 §3); the conversation capture is
+    // required to show them (issue #455), so check the toggle regardless —
+    // `check()` is a no-op when it is already on. The label is the Conversation
+    // Brief's, renamed with the panel it switches on, so a miss here means the
+    // name moved again rather than that the toggle is absent.
+    const metersToggle = page.getByLabel(/Show the conversation meters/i)
     if (await metersToggle.count()) {
       await metersToggle.check()
     } else {
-      log('WARNING: state-meter toggle not found — capture will have no meters')
+      log('WARNING: conversation-meters toggle not found — capture may have no meters')
+    }
+    // This playthrough types its lines. Where speech-to-text is ready the
+    // brief selects hands-free voice, whose conversation shows no text box, so
+    // choose typing the way a player would.
+    const typing = page.locator('input[name="input_mode"][value="text-only"]')
+    if (await typing.count()) {
+      await typing.check()
+    } else {
+      log('WARNING: "Text only" option not found — the lines may have no box to be typed in')
     }
     // A fixed variation seed makes the playthrough re-runnable.
     const seedField = page.getByLabel('Variation seed value')
@@ -460,11 +535,17 @@ async function main() {
 
     const composer = page.getByLabel('Your response')
     const submit = page.getByRole('button', { name: 'Submit' })
+    // On screen from the moment the conversation has ended, however it ended.
+    const toDebrief = page.getByRole('button', { name: 'Generate debrief' })
 
     for (let i = 0; i < PLAYER_TURNS.length; i++) {
-      const isHero = CAPTURE_HERO && i === PLAYER_TURNS.length - 1
+      const isHero = CAPTURE_HERO && i === HERO_TURN
       const before = await page.locator('[data-role="npc"]').count()
-      await composer.waitFor({ state: 'visible', timeout: 120_000 })
+      await composer.or(toDebrief).waitFor({ state: 'visible', timeout: 120_000 })
+      if (await toDebrief.count()) {
+        log(`WARNING: the conversation ended before turn ${i + 1} — the rest of the lines were not said`)
+        break
+      }
       // `waitForFunction(fn, arg, options)` — the `null` is the argument slot.
       // Drop it and the options object lands there instead, leaving the wait on
       // Playwright's 30 s default: the composer stays disabled until the NPC
@@ -516,16 +597,32 @@ async function main() {
         before,
         { timeout: 300_000 },
       )
+      // The reply streams in before the turn commits (#538). Once the whole
+      // line is on screen the staged panel goes, but the request carrying the
+      // state delta can still be out: the transcript says "Updating the
+      // scene…" until it answers, and only then do the meters move (the
+      // composer unlocks early so a message typed then is queued). Moving on
+      // as soon as the reply text shows captures 03 mid-commit with last
+      // turn's meters, ends the hero before its meters move, and clicks "End
+      // session" while it is disabled — on a slower machine that stage lasts
+      // many seconds. Wait for both to go; one that never leaves is logged and
+      // the capture carries on with what is on screen.
+      for (const id of ['npc-turn-progress', 'turn-finishing-indicator']) {
+        await page
+          .locator(`[data-testid="${id}"]`)
+          .waitFor({ state: 'detached', timeout: 300_000 })
+          .catch(() => log(`WARNING: ${id} was still up — capturing the turn as rendered`))
+      }
       // Let the meters animate to their new values and the banner land.
       await page.waitForTimeout(isHero ? 2600 : 800)
       if (isHero) mark('heroEnd')
 
-      // Mid-session capture: three exchanges in, meters have moved and the
+      // Mid-session capture: the meters and the ledger have moved and the
       // transcript has enough context to read as a conversation. Wrapped in
       // `step` like the screens after it — this one fires mid-playthrough, so
       // an unwrapped failure here would abort the loop and take the hero turn
       // and the debrief down with it.
-      if (i === 2) {
+      if (i === MID_SESSION_TURN) {
         await step('03', async () => {
           await page.getByTestId('state-vars').scrollIntoViewIfNeeded().catch(() => {})
           await settle(page, 1200)
@@ -540,21 +637,24 @@ async function main() {
 
     // ── 04 Debrief ────────────────────────────────────────────────────────
     await step('04', async () => {
-      await page.getByRole('button', { name: 'End session' }).click()
-      await page.getByRole('button', { name: 'Generate debrief' }).waitFor({ timeout: 120_000 })
-      await page.getByRole('button', { name: 'Generate debrief' }).click()
+      // A deal ends the conversation by itself.
+      if (!(await toDebrief.count())) {
+        log('WARNING: the lines did not end the conversation — ending it by hand')
+        await page.getByRole('button', { name: 'End session' }).click()
+      }
+      await toDebrief.waitFor({ timeout: 120_000 })
+      await toDebrief.click()
       await page.getByTestId('debrief-page').waitFor({ timeout: 60_000 })
       await page
         .getByTestId('scorecard-section')
         .waitFor({ timeout: 300_000 })
         .catch(() => log('WARNING: no scorecard section — capturing the debrief as rendered'))
       await settle(page, 1500)
-      // The debrief runs past 3000 px with the transcript and replay panels;
-      // end the frame on the improvements section so the capture closes on a
-      // section boundary instead of halfway through a card.
-      await shot(page, '04-debrief.png', {
-        until: 'section[aria-labelledby="improvements-heading"]',
-      })
+      // The debrief runs past 5000 px with the scorecard, the coaching and
+      // the transcript; end the frame with the record of how the rules decided
+      // it, so the capture closes on a section boundary and not halfway
+      // through a card.
+      await shot(page, '04-debrief.png', { until: '[data-testid="rules-report"]' })
     })
 
     // ── 05 Creator Workbench ──────────────────────────────────────────────
@@ -575,6 +675,13 @@ async function main() {
       }
       await page.getByTestId('validation-panel').first().waitFor({ timeout: 60_000 }).catch(() => {})
       await settle(page, 1200)
+      const found = await page.getByTestId('file-editor').evaluate((editor, top) => {
+        const at = editor.value.split('\n').indexOf(top)
+        const { lineHeight, paddingTop } = getComputedStyle(editor)
+        if (at >= 0) editor.scrollTop = at * parseFloat(lineHeight) + parseFloat(paddingTop)
+        return at >= 0
+      }, WORKBENCH_TOP)
+      if (!found) log(`WARNING: no "${WORKBENCH_TOP}" line in ${WORKBENCH_FILE} — the frame shows the top of the file`)
       await shot(page, '05-creator-workbench.png')
     })
 
@@ -588,6 +695,10 @@ async function main() {
     await context.close()
     await browser.close()
   }
+
+  // ── 07 Hands-free ───────────────────────────────────────────────────────
+  // A session of its own, in a browser of its own, once the recording is safe.
+  await step('07', () => captureHandsFree(chromium))
 
   // ── Hero recording ──────────────────────────────────────────────────────
   if (CAPTURE_HERO) {
@@ -617,11 +728,14 @@ async function main() {
   // rewrote one screen has still desynced the site copies for that screen.
   const reshot = written.has('hero') ? [...written].filter((id) => id !== 'hero') : [...written]
   if (reshot.length) {
-    const rel = path.relative(REPO_ROOT, SHOT_DIR)
+    const inShell = (dir) => dir.split(path.sep).join('/')
+    const rel = inShell(path.relative(REPO_ROOT, SHOT_DIR))
     log(`${reshot.length} screenshot(s) rewritten — regenerate the 1x web copies before committing:`)
     log(
-      `  for f in ${rel}/*.png; do for d in ${SITE_COPY_DIRS.join(' ')}; do ` +
-        'magick "$f" -resize 1280x -colors 256 -strip "$d/$(basename "$f")"; done; done',
+      `  for f in ${rel}/*.png; do for d in ${SITE_COPY_DIRS.map(inShell).join(' ')}; do ` +
+        'ffmpeg -v error -y -i "$f" -frames:v 1 -update 1 -vf ' +
+        '"scale=1280:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=none" ' +
+        '"$d/$(basename "$f")"; done; done',
     )
   }
 
@@ -633,6 +747,103 @@ async function main() {
     return
   }
   log('done')
+}
+
+/**
+ * A hands-free conversation in the wait: the player has stopped talking, and
+ * the count that ends their turn is running.
+ *
+ * Nobody sits at the microphone of a capture run, so one of the app's own
+ * voices says the player's lines and the page is handed that sound as its
+ * microphone. Everything after the microphone is the real thing: the level,
+ * the pause, the count, the speech-to-text, and the salesman's answer.
+ */
+async function captureHandsFree(chromium) {
+  const { runtime } = await getJson(`${API_URL}/api/health`)
+  if (!runtime?.stt_ready || !runtime?.tts_ready) {
+    throw new Error('voice is not installed: speech-to-text and voice output both have to be ready')
+  }
+  const lines = []
+  for (const text of SPOKEN_TURNS) {
+    const spoken = await fetch(`${API_URL}/api/tts/synthesize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, voice_id: SPOKEN_VOICE }),
+    }).then((res) => res.json())
+    if (!spoken.audio_path) throw new Error(`no voice for "${text}": ${spoken.message ?? 'nothing came back'}`)
+    const audio = await fetch(`${API_URL}/api/tts/audio/${path.basename(spoken.audio_path)}`)
+    if (!audio.ok) throw new Error(`the spoken line could not be read back (HTTP ${audio.status})`)
+    lines.push(Buffer.from(await audio.arrayBuffer()).toString('base64'))
+  }
+
+  const browser = await chromium.launch({
+    args: ['--force-color-profile=srgb', '--hide-scrollbars', '--autoplay-policy=no-user-gesture-required'],
+  })
+  let sessionId = null
+  try {
+    const context = await browser.newContext({
+      viewport: VIEWPORT,
+      deviceScaleFactor: SCALE,
+      colorScheme: 'dark',
+      reducedMotion: 'reduce',
+      permissions: ['microphone'],
+    })
+    await context.addInitScript(() => {
+      const audio = new AudioContext()
+      const mouth = audio.createGain()
+      navigator.mediaDevices.getUserMedia = async () => {
+        await audio.resume()
+        const microphone = audio.createMediaStreamDestination()
+        mouth.connect(microphone)
+        return microphone.stream
+      }
+      window.sayAloud = async (base64) => {
+        const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+        const line = audio.createBufferSource()
+        line.buffer = await audio.decodeAudioData(bytes.buffer)
+        line.connect(mouth)
+        line.start()
+      }
+    })
+    const page = await context.newPage()
+    page.on('pageerror', (e) => log('page error:', e.message))
+    await page.goto(`${UI_URL}/library`, { waitUntil: 'domcontentloaded' })
+    await page.getByTestId(`launch-${SCENARIO_ID}`).click({ timeout: 30_000 })
+    const startButton = page.getByRole('button', { name: 'Start conversation' })
+    await startButton.waitFor({ timeout: 60_000 })
+    await page.locator('input[name="input_mode"][value="hands-free"]').check({ timeout: 30_000 })
+    await startButton.click()
+    await page.getByTestId('conversation-page').waitFor({ timeout: 60_000 })
+    sessionId = page.url().split('/conversation/')[1]
+
+    const status = page.getByTestId('hands-free-status')
+    for (const [i, line] of lines.entries()) {
+      await status.and(page.locator('[data-phase="listening"]')).waitFor({ timeout: 300_000 })
+      await page.evaluate((said) => window.sayAloud(said), line)
+      log(`line ${i + 1}/${lines.length} said aloud — waiting for the count`)
+      if (i < lines.length - 1) {
+        await status.and(page.locator('[data-phase="locked"]')).waitFor({ timeout: 60_000 })
+      }
+    }
+    await page.waitForFunction(
+      (from) =>
+        document.querySelector('[data-testid="hands-free-status"]')?.dataset.phase === 'pausing' &&
+        parseFloat(document.querySelector('[data-testid="hands-free-timer"]')?.textContent ?? '') >= from,
+      COUNT_SHOWN_FROM,
+      { timeout: 60_000, polling: 50 },
+    )
+    // At the window's own size: the count is three seconds long, too short to
+    // refit the viewport to the page the way `shot` does.
+    const file = path.join(SHOT_DIR, '07-hands-free.png')
+    await page.screenshot({ path: file })
+    log(`wrote ${path.relative(REPO_ROOT, file)} (${((await stat(file)).size / 1024).toFixed(0)} KB)`)
+  } finally {
+    await browser.close()
+    // Left open, it would greet the next run with "Conversation in progress".
+    if (sessionId) {
+      await fetch(`${API_URL}/api/sessions/${sessionId}/end`, { method: 'POST' }).catch(() => {})
+    }
+  }
 }
 
 /**
@@ -678,12 +889,26 @@ async function encodeHero(webm, marks) {
   const crop = c
     ? `crop=${c.width - (c.width % 2)}:${c.height - (c.height % 2)}:${c.x}:${c.y},`
     : ''
-  log(`encoding hero segment ${start.toFixed(1)}s +${duration.toFixed(1)}s`)
+  // Faster playback is an honest recording only while it says so: the factor
+  // and the turn's real length are drawn on every frame, after scaling so the
+  // label is the same size in the GIF and the MP4. `:` and `'` are filter
+  // syntax, so the text avoids both.
+  const speed = HERO_SPEED
+  const pts = speed > 1 ? `setpts=PTS/${speed},` : ''
+  const label =
+    speed > 1
+      ? `,drawtext=${heroFontOption()}:text='Played at ${speed}x speed — this turn took ${Math.round(duration)} s on the capture machine'` +
+        ':fontsize=18:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=8:x=12:y=h-th-20'
+      : ''
+  log(
+    `encoding hero segment ${start.toFixed(1)}s +${duration.toFixed(1)}s` +
+      (speed > 1 ? ` at ${speed}x (${(duration / speed).toFixed(1)}s of playback)` : ''),
+  )
 
   await run('ffmpeg', [
     '-y', '-loglevel', 'error',
     '-ss', String(start), '-t', String(duration), '-i', webm,
-    '-vf', `${crop}scale=900:-2:flags=lanczos`,
+    '-vf', `${crop}${pts}scale=900:-2:flags=lanczos${label}`,
     '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '26', '-movflags', '+faststart',
     '-an', mp4,
   ])
@@ -695,7 +920,7 @@ async function encodeHero(webm, marks) {
   let gifSize = 0
   for (const [fps, width, colors] of [[10, 880, 96], [10, 800, 64], [8, 760, 48]]) {
     const filter =
-      `${crop}fps=${fps},scale=${width}:-1:flags=lanczos,split[a][b];` +
+      `${crop}${pts}fps=${fps},scale=${width}:-1:flags=lanczos${label},split[a][b];` +
       `[a]palettegen=max_colors=${colors}:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4`
     await run('ffmpeg', [
       '-y', '-loglevel', 'error',

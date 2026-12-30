@@ -2,15 +2,41 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import type { InputMode } from '@convsim/shared'
 import { apiClient, api } from '../api/client'
-import { useMicCapture, MAX_RECORDING_SECONDS } from '../hooks/useMicCapture'
-import { useVad } from '../hooks/useVad'
+import { useMicCapture, MAX_RECORDING_SECONDS, type MicLoss } from '../hooks/useMicCapture'
+import { useVad, type VadMode } from '../hooks/useVad'
+import {
+  useHandsFreeLoop,
+  type HandsFreeHeardLine,
+  type HandsFreeTranscription,
+} from '../hooks/useHandsFreeLoop'
+import {
+  HANDS_FREE_RECORDER_SECONDS,
+  hasSpokenWords,
+  type HandsFreeMicrophone,
+} from '../lib/handsFreeLoop'
+import { recordingForUpload, WHOLE_RECORDING, type RecordingTrim } from '../lib/wavAudio'
+import { getHandsFreeWaitMs, getReviewBeforeSend, setHandsFreeWaitMs } from '../lib/voicePrefs'
+import { microphoneAlreadyAllowed } from '../lib/micPermission'
+import { releasePointerFocus, takesKeys } from '../lib/pageKeys'
+import { ttsAudioUrl } from '../api/origin'
+import { useTranslation } from '../i18n'
 import MicButton from './MicButton'
-import VadStatusIndicator from './VadStatusIndicator'
+import HandsFreeStatus from './HandsFreeStatus'
 import VadCalibration from './VadCalibration'
 import TranscriptReviewPanel from './TranscriptReviewPanel'
 import { CopyDiagnosticsButton } from './CopyDiagnosticsButton'
 
 const BACKCHANNEL_TRIGGER_MS = 3_500
+// How long a recording may take to come back as words. The speech engine
+// gives one run 60 seconds; past this the request itself is stuck, and a
+// composer that went on waiting for it would never take another word.
+const STT_GIVE_UP_MS = 90_000
+
+// What the player is told when a recording could not be turned into words.
+const STT_ERROR_MESSAGE = 'Speech could not be transcribed. Please try again or type your response.'
+const STT_MISSING_MESSAGE = 'Speech-to-text is not installed. Please type your response.'
+const STT_EMPTY_MESSAGE = 'No speech detected. Please try again or type your response.'
+const STT_FAILED_MESSAGE = 'Failed to process audio. Please try again or type your response.'
 
 export interface SttReviewMeta {
   rawTranscript: string
@@ -25,18 +51,42 @@ type ReviewState = {
   confidence?: number | null
 }
 
+/** How a line was entered, passed with `onSubmit` when the parent has to know. */
+export interface SubmitMeta {
+  /**
+   * The hands-free loop sent this line. Its microphone was off for as long as
+   * the other person was thinking or speaking, so the line cannot have
+   * interrupted them, whatever an earlier push-to-talk recording did.
+   */
+  handsFree: true
+}
+
+/** What hands-free is doing in the reply box, for a screen that has to keep quiet around it. */
+export type HandsFreeListening =
+  /** Not in use: another way of answering, or no microphone. */
+  | 'off'
+  /** On, with listening paused by the player. */
+  | 'paused'
+  /** On: the microphone is open whenever it is the player's turn. */
+  | 'on'
+
 interface VoiceInputProps {
-  onSubmit?: (text: string) => void
+  /** A typed or push-to-talk line comes with no `meta`; a hands-free one says so. */
+  onSubmit?: (text: string, meta?: SubmitMeta) => void
   onRawStt?: (meta: SttReviewMeta) => void
   /** Called with the STT round-trip latency (ms) once a transcript is returned. */
   onSttLatency?: (ms: number) => void
   /**
-   * Called when the player starts recording while NPC TTS may be playing.
-   * The parent uses this to fade TTS and register a barge-in for the next turn.
+   * Called when the player starts a push-to-talk recording while NPC TTS may be
+   * playing. The parent uses this to fade TTS and register a barge-in for the
+   * next turn. Never called in hands-free mode, where the microphone is off
+   * until the other person has finished.
    */
   onRecordingStart?: () => void
   disabled?: boolean
   language?: string
+  /** The conversation being had, so that speech-to-text knows what it is listening to. */
+  sessionId?: string
   /**
    * Input mode selected at session setup. Initialises the VAD mode and hides
    * mic controls when set to 'text-only'. Can be overridden mid-session via the
@@ -45,15 +95,60 @@ interface VoiceInputProps {
   inputMode?: InputMode
   /** Play short NPC acknowledgments ("mm-hm") while the player speaks. Default false. */
   backchannelEnabled?: boolean
+  /**
+   * Hands-free: the other person is thinking or speaking, or the conversation
+   * cannot take a turn. The microphone is off for as long as this is true.
+   * Defaults to `disabled`.
+   */
+  counterpartBusy?: boolean
+  /**
+   * Hands-free: the conversation can take a turn this instant. Spoken words
+   * are held until it can, so they are never queued behind a reply that is
+   * still being written. Defaults to not `disabled`.
+   */
+  canSend?: boolean
+  /** The other person's name, for the hands-free status area. */
+  counterpartName?: string | null
+  /**
+   * Hands-free: how many turn requests have failed so far. Words the player
+   * began before a failure are not sent after it: they answer a turn that
+   * was never saved, so they are put in the text box for the player to send
+   * or change.
+   */
+  turnFailures?: number
+  /**
+   * Hands-free: the other person's voice stalled and was given up on, which
+   * is why it is the player's turn before the reply was heard to its end.
+   */
+  counterpartVoiceStopped?: boolean
+  /** Hands-free was switched on or off, paused or resumed, or lost its microphone. */
+  onHandsFreeChange?: (listening: HandsFreeListening) => void
+  /**
+   * A typed message the conversation took and could not send, handed back to
+   * go in the text box. A new `id` marks a new hand-back.
+   */
+  returnedText?: { id: number; text: string } | null
 }
 
-function isInteractiveElement(el: Element | null): boolean {
-  if (!el) return false
-  const tag = el.tagName.toLowerCase()
-  return tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button' || tag === 'a'
-}
-
-export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordingStart, disabled = false, language, inputMode, backchannelEnabled = false }: VoiceInputProps) {
+export default function VoiceInput({
+  onSubmit,
+  onRawStt,
+  onSttLatency,
+  onRecordingStart,
+  disabled = false,
+  language,
+  sessionId,
+  inputMode,
+  backchannelEnabled = false,
+  counterpartBusy,
+  canSend,
+  counterpartName,
+  turnFailures = 0,
+  counterpartVoiceStopped = false,
+  onHandsFreeChange,
+  returnedText = null,
+}: VoiceInputProps) {
+  const { t } = useTranslation()
   const [textValue, setTextValue] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -61,6 +156,23 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
   const [reviewState, setReviewState] = useState<ReviewState | null>(null)
   // Tracks whether the player has switched to text-only fallback mid-session.
   const [textOnly, setTextOnly] = useState(() => inputMode === 'text-only')
+  // Voice preferences (Settings → Voice), read when the composer opens.
+  const [waitMs, setWaitMs] = useState(getHandsFreeWaitMs)
+  const [reviewBeforeSend] = useState(getReviewBeforeSend)
+  // Set when this webview turned out unable to run the hands-free loop.
+  const [handsFreeUnavailable, setHandsFreeUnavailable] = useState(false)
+
+  // A recording is turned into words after an await, by which time the props
+  // this render saw may be out of date, and the composer may be gone.
+  const latestRef = useRef({ onSubmit, onRawStt, disabled })
+  latestRef.current = { onSubmit, onRawStt, disabled }
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // Backchannel audio: pre-fetched paths played during extended player speech.
   const backchannelPathsRef = useRef<string[]>([])
@@ -74,8 +186,7 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
         if (!r.ok) return
         backchannelPathsRef.current = r.data.backchannels
           .map((b) => {
-            const filename = b.cache_path.replace(/\\/g, '/').split('/').pop()
-            return filename ? `/api/tts/audio/${filename}` : ''
+            return ttsAudioUrl(b.cache_path) ?? ''
           })
           .filter(Boolean)
       })
@@ -112,8 +223,14 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
   }
 
   const vad = useVad()
-  const isHandsFree = vad.settings.mode === 'hands-free'
-  const { startSilenceDetection, stopSilenceDetection, setMode: vadSetMode } = vad
+  const { setMode: vadSetMode } = vad
+  // The mode this composer is in. It starts from the choice made at session
+  // setup, so the first render is already in the right mode, and is saved to
+  // the VAD settings as before.
+  const [mode, setModeState] = useState<VadMode>(() =>
+    inputMode === 'hands-free' ? 'hands-free' : inputMode === 'push-to-talk' ? 'ptt' : vad.settings.mode,
+  )
+  const isHandsFree = mode === 'hands-free'
 
   // Initialise VAD mode from the session setup choice on first render only.
   const initModeRef = useRef(false)
@@ -125,38 +242,103 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const handleAudioReady = useCallback(
-    async (blob: Blob) => {
-      setIsSubmitting(true)
-      setUploadError(null)
+  /**
+   * Turn a recording into words. `trim` cuts it to the part that holds the
+   * utterance, which the hands-free loop knows and push-to-talk does not need.
+   */
+  const transcribe = useCallback(
+    async (blob: Blob, trim: RecordingTrim = WHOLE_RECORDING): Promise<HandsFreeTranscription> => {
       const sttStart = performance.now()
+      let giveUpTimer: ReturnType<typeof setTimeout> | null = null
       try {
-        const result = await apiClient.uploadAudio(blob, language)
+        // The speech engine reads WAV; the browser records Opus. Converting
+        // here means the player needs no ffmpeg (lib/wavAudio.ts).
+        const upload = apiClient.uploadAudio(await recordingForUpload(blob, trim), language, sessionId)
+        // A request that never answers would leave push-to-talk on "sending"
+        // and the hands-free loop with its microphone off, for good.
+        const result = await Promise.race([
+          upload,
+          new Promise<null>((resolve) => {
+            giveUpTimer = setTimeout(() => resolve(null), STT_GIVE_UP_MS)
+          }),
+        ])
+        if (result === null) {
+          console.error('STT upload did not answer in time')
+          return { kind: 'failed', message: STT_ERROR_MESSAGE }
+        }
         onSttLatency?.(Math.round(performance.now() - sttStart))
-        if (!result.ok) {
-          setUploadError(result.error.message)
-        } else if (result.data.status === 'error') {
-          setUploadError('Speech could not be transcribed. Please try again or type your response.')
-        } else if (result.data.status === 'unavailable') {
-          setUploadError('Speech-to-text is not installed. Please type your response.')
-        } else if (result.data.transcript) {
-          setReviewState({
-            transcript: result.data.transcript,
-            language: result.data.language,
-            confidence: result.data.confidence,
-          })
-        } else if (result.data.status === 'ok' && !result.data.transcript) {
-          setUploadError('No speech detected. Please try again or type your response.')
+        if (!result.ok) return { kind: 'failed', message: result.error.message }
+        if (result.data.status === 'error') return { kind: 'failed', message: STT_ERROR_MESSAGE }
+        if (result.data.status === 'unavailable') return { kind: 'unavailable', message: STT_MISSING_MESSAGE }
+        const transcript = result.data.transcript
+        // A marker such as [BLANK_AUDIO] is the engine saying it heard
+        // nothing. It is not something the player said.
+        if (!transcript || !hasSpokenWords(transcript)) return { kind: 'empty' }
+        return {
+          kind: 'text',
+          transcript,
+          language: result.data.language,
+          confidence: result.data.confidence,
         }
       } catch (err) {
         console.error('STT upload failed:', err)
-        setUploadError('Failed to process audio. Please try again or type your response.')
+        return { kind: 'failed', message: STT_FAILED_MESSAGE }
       } finally {
-        setIsSubmitting(false)
+        if (giveUpTimer !== null) clearTimeout(giveUpTimer)
       }
     },
-    [language, onSttLatency],
+    [language, sessionId, onSttLatency],
   )
+
+  /** Send a spoken line, or keep it in the text box when nothing can be sent right now. */
+  const deliverSpokenLine = useCallback((finalText: string, heard: HandsFreeHeardLine) => {
+    const latest = latestRef.current
+    latest.onRawStt?.({
+      rawTranscript: heard.transcript,
+      finalTranscript: finalText,
+      language: heard.language,
+      confidence: heard.confidence,
+    })
+    if (!latest.disabled) {
+      latest.onSubmit?.(finalText)
+    } else {
+      setTextValue(finalText)
+    }
+  }, [])
+
+  // Push-to-talk: the line is sent as it was heard. The transcript is shown
+  // for checking first only when the player asked for that in Settings.
+  const handlePushToTalkAudio = useCallback(
+    async (blob: Blob) => {
+      setIsSubmitting(true)
+      setUploadError(null)
+      const outcome = await transcribe(blob)
+      if (!mountedRef.current) return
+      if (outcome.kind === 'text') {
+        const heard = {
+          transcript: outcome.transcript,
+          language: outcome.language,
+          confidence: outcome.confidence,
+        }
+        if (reviewBeforeSend) setReviewState(heard)
+        else deliverSpokenLine(outcome.transcript.trim(), heard)
+      } else if (outcome.kind === 'empty') {
+        setUploadError(STT_EMPTY_MESSAGE)
+      } else {
+        setUploadError(outcome.message)
+      }
+      setIsSubmitting(false)
+    },
+    [transcribe, reviewBeforeSend, deliverSpokenLine],
+  )
+
+  // Where a finished recording goes depends on the mode, which is decided
+  // further down this render than the microphone hook that reports it.
+  const audioSinkRef = useRef<(blob: Blob) => void>(() => {})
+  const handleAudioReady = useCallback((blob: Blob) => {
+    if (!mountedRef.current) return
+    audioSinkRef.current(blob)
+  }, [])
 
   const {
     permission,
@@ -164,110 +346,299 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
     recordingSeconds,
     error,
     stream,
+    lost: microphoneLoss,
     requestPermission,
-    startRecording: startPttRecording,
-    stopRecording: stopPttRecording,
+    startRecording: startMicRecording,
+    stopRecording: stopMicRecording,
+    cancelRecording,
     releaseStream,
+    loseStream,
   } = useMicCapture(handleAudioReady)
+  // Set while the microphone this conversation was using is gone.
+  const lost = microphoneLoss ?? null
 
-  // Wrap start/stop to hook in VAD silence detection for hands-free mode.
-  const startRecording = useCallback(() => {
-    // Guard against re-triggering while already recording: startSilenceDetection calls
-    // stopSilenceDetection() internally, which cancels any pending silence timer and resets
-    // the auto-stop countdown — defeating the hands-free behaviour.
-    if (!isRecording && isHandsFree && stream) {
-      startSilenceDetection(stream, () => {
-        // Don't call stopSilenceDetection here — it would reset vadState to 'idle' in the
-        // same React batch as 'stopping', preventing the auto-stopping state from rendering.
-        // The effect below cleans up the AudioContext once isRecording becomes false.
-        stopPttRecording()
+  // Set while listening is paused because of what is in the text box (typed
+  // text, or spoken words the loop handed back), so that it picks up again
+  // once the box is empty. Declared here because the loop's `onKeep` sets it.
+  const typingPausedRef = useRef(false)
+  const loopPausedRef = useRef(false)
+
+  // Hands-free runs itself (hooks/useHandsFreeLoop.ts): the microphone opens
+  // when it is the player's turn, a visible timer counts the quiet after they
+  // stop talking, their words are sent when it runs out, and the microphone
+  // stays off until the other person has finished thinking and speaking. It
+  // runs for as long as hands-free is the way the player chose to talk, and is
+  // told separately whether there is a microphone, so that one which goes away
+  // and comes back, or is lent to the calibration (which records the room),
+  // changes nothing else: a pause is still a pause afterwards.
+  const handsFreeChosen = isHandsFree && !textOnly
+  const microphone: HandsFreeMicrophone =
+    permission !== 'granted' || stream === null ? 'none' : showCalibration ? 'busy' : 'ready'
+  const handsFreeActive = handsFreeChosen && microphone === 'ready'
+  const loop = useHandsFreeLoop({
+    enabled: handsFreeChosen,
+    microphone,
+    counterpartBusy: counterpartBusy ?? disabled,
+    canSend: canSend ?? !disabled,
+    waitMs,
+    reviewBeforeSend,
+    stream,
+    startRecording: () => startMicRecording(HANDS_FREE_RECORDER_SECONDS),
+    stopRecording: stopMicRecording,
+    cancelRecording,
+    vad,
+    transcribe,
+    onSend: (text, heard) => {
+      // The loop only sends while the conversation can take a turn, so this
+      // goes straight to the conversation: there is no box to press Send on.
+      const finalText = text.trim()
+      onRawStt?.({
+        rawTranscript: heard.transcript,
+        finalTranscript: finalText,
+        language: heard.language,
+        confidence: heard.confidence,
       })
+      onSubmit?.(finalText, { handsFree: true })
+    },
+    turnFailures,
+    onKeep: (text) => {
+      // The turn these words answered failed. They are the player's to send
+      // again or change, so they go where typed words go. The loop pauses
+      // itself; clearing or sending the box resumes it, unless the player
+      // had already paused listening themselves.
+      const kept = text.trim()
+      if (!loopPausedRef.current) typingPausedRef.current = true
+      setTextValue((typed) => (typed.trim() === '' ? kept : `${typed.trim()} ${kept}`))
+    },
+    onProblem: setUploadError,
+    onUnavailable: () => {
+      setHandsFreeUnavailable(true)
+      setModeState('ptt')
+      vadSetMode('ptt')
+    },
+    onMicrophoneLost: loseStream,
+  })
+  audioSinkRef.current = isHandsFree ? loop.handleAudio : (blob) => void handlePushToTalkAudio(blob)
+
+  const handsFreeLocked = loop.phase === 'locked'
+  const handsFreeSpeaking = loop.phase === 'hearing' || loop.phase === 'pausing'
+  const handsFreeHearing = handsFreeActive && loop.phase === 'hearing'
+  // The microphone is open, or a moment from it. Nothing is read out then: a
+  // screen reader's voice would be recorded as the player's.
+  const handsFreeOpen =
+    handsFreeActive && (loop.phase === 'opening' || loop.phase === 'listening' || handsFreeSpeaking)
+  const handsFreeListening: HandsFreeListening = !handsFreeActive ? 'off' : loop.userPaused ? 'paused' : 'on'
+  useEffect(() => {
+    onHandsFreeChange?.(handsFreeListening)
+    return () => onHandsFreeChange?.('off')
+  }, [handsFreeListening, onHandsFreeChange])
+  // Hands-free with no live microphone yet: the one tap it ever needs.
+  const micNeedsEnabling =
+    permission === 'idle' || permission === 'requesting' || (permission === 'granted' && stream === null)
+  // The microphone went away in the middle of the conversation.
+  const micLost = lost !== null && (permission === 'idle' || permission === 'requesting')
+
+  // Counts the times a sound device was plugged in or taken out.
+  const [deviceChanges, setDeviceChanges] = useState(0)
+  const watchDevices = !textOnly && (isHandsFree || lost !== null)
+  useEffect(() => {
+    if (!watchDevices) return
+    const devices = navigator.mediaDevices as MediaDevices | undefined
+    const onChange = () => setDeviceChanges((n) => n + 1)
+    devices?.addEventListener?.('devicechange', onChange)
+    return () => devices?.removeEventListener?.('devicechange', onChange)
+  }, [watchDevices])
+
+  // A microphone this webview already has leave to use is switched on without
+  // asking for a tap: hands-free means the player touches nothing. A first
+  // grant still takes the tap on "Enable mic" below. One that went away is
+  // asked for again, in either way of talking: once when it goes, because
+  // there may be another, and once each time a device is plugged in or out.
+  const askedRef = useRef<{ lost: MicLoss | null; deviceChanges: number } | null>(null)
+  useEffect(() => {
+    if (textOnly || permission !== 'idle' || !(isHandsFree || lost !== null)) return
+    const asked = askedRef.current
+    if (asked !== null && asked.lost === lost && asked.deviceChanges === deviceChanges) return
+    let cancelled = false
+    const ask = () => {
+      askedRef.current = { lost, deviceChanges }
+      // The first try says why it failed. Later ones are the app's own idea,
+      // and the notice already says that there is no microphone.
+      void requestPermission({ quiet: asked !== null || lost !== null })
     }
+    if (lost !== null) {
+      ask()
+      return
+    }
+    void microphoneAlreadyAllowed().then((allowed) => {
+      if (!cancelled && allowed) ask()
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [isHandsFree, textOnly, permission, lost, deviceChanges, requestPermission])
+
+  // Push-to-talk: the words being said when the microphone went were not sent.
+  // Said here because another microphone may take its place at once, and the
+  // notice that it went is gone with that. Hands-free says it itself.
+  const lossSeenRef = useRef<MicLoss | null>(null)
+  useEffect(() => {
+    if (lost === null || lossSeenRef.current === lost) return
+    lossSeenRef.current = lost
+    if (lost.whileRecording && !isHandsFree) setUploadError(t('handsFree.notice.micLost'))
+  }, [lost, isHandsFree, t])
+
+  // Typing with the microphone open would have the loop hear the keyboard as
+  // speech. Listening is paused while there is typed text and picks up again
+  // once it is sent or cleared. A pause the player chose themselves is left alone.
+  const hasTypedText = textValue.trim() !== ''
+  loopPausedRef.current = loop.userPaused
+  const { pause: pauseLoop, resume: resumeLoop } = loop
+  useEffect(() => {
+    if (!handsFreeChosen) {
+      typingPausedRef.current = false
+      return
+    }
+    if (hasTypedText && !loopPausedRef.current) {
+      typingPausedRef.current = true
+      pauseLoop()
+    } else if (!hasTypedText && typingPausedRef.current) {
+      typingPausedRef.current = false
+      if (loopPausedRef.current) resumeLoop()
+    }
+  }, [hasTypedText, handsFreeChosen, pauseLoop, resumeLoop])
+
+  // A typed message the conversation could not send comes back to the box it
+  // was typed in, ahead of anything typed since.
+  const returnedId = returnedText?.id ?? null
+  const returnedTextRef = useRef(returnedText)
+  returnedTextRef.current = returnedText
+  const returnedSeenRef = useRef<number | null>(null)
+  useEffect(() => {
+    const returned = returnedTextRef.current
+    if (returnedId === null || returned === null || returnedSeenRef.current === returnedId) return
+    returnedSeenRef.current = returnedId
+    const text = returned.text.trim()
+    if (text === '') return
+    setTextValue((typed) => (typed.trim() === '' ? text : `${text} ${typed.trim()}`))
+  }, [returnedId])
+
+  // Push-to-talk start and stop.
+  const startRecording = useCallback(() => {
     // Notify the parent so it can fade NPC TTS (barge-in) if it is currently playing.
     onRecordingStart?.()
     // Start a timer to play a backchannel acknowledgment during extended speech.
     _startBackchannelTimer()
-    startPttRecording()
+    try {
+      startMicRecording()
+    } catch (err) {
+      // There is a microphone and it will not record.
+      console.error('Could not start recording:', err)
+      _cancelBackchannelTimer()
+      setUploadError(STT_FAILED_MESSAGE)
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRecording, isHandsFree, stream, startSilenceDetection, startPttRecording, stopPttRecording, onRecordingStart, backchannelEnabled])
+  }, [startMicRecording, onRecordingStart, backchannelEnabled])
 
   const stopRecording = useCallback(() => {
     _cancelBackchannelTimer()
-    stopSilenceDetection()
-    stopPttRecording()
-  }, [stopSilenceDetection, stopPttRecording])
+    stopMicRecording()
+  }, [stopMicRecording])
 
-  // Close the AudioContext after auto-stop. The onSilence callback only calls stopPttRecording
-  // so that the 'stopping' vadState survives its React render before being cleaned up here.
+  // A push-to-talk recording that ended by itself (the length cap) bypasses the
+  // stopRecording() wrapper, so cancel any pending backchannel here too.
   useEffect(() => {
-    if (!isRecording) {
-      stopSilenceDetection()
-      // Hands-free auto-stop bypasses the stopRecording() wrapper, so cancel any
-      // pending backchannel here too — otherwise a short (<3.5 s) utterance would
-      // fire a stray acknowledgment after the player already finished speaking.
-      _cancelBackchannelTimer()
-    }
-  }, [isRecording, stopSilenceDetection])
+    if (!isRecording && !isHandsFree) _cancelBackchannelTimer()
+  }, [isRecording, isHandsFree])
+
+  // Hands-free: the recorder runs for as long as the microphone is open, so the
+  // backchannel follows the player's speech instead. It is timed from when they
+  // start talking and called off the moment they go quiet: an acknowledgment
+  // played into the wait would be heard by the open microphone as more speech.
+  useEffect(() => {
+    if (!isHandsFree) return
+    if (handsFreeHearing) _startBackchannelTimer()
+    else _cancelBackchannelTimer()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isHandsFree, handsFreeHearing, backchannelEnabled])
 
   // Cancel any pending/playing backchannel on unmount (e.g. navigating away
   // mid-utterance) so it cannot fire after the component is gone.
   useEffect(() => () => _cancelBackchannelTimer(), [])
 
+  // The transcript being checked, when the player asked to check their words
+  // before they are sent. Hands-free keeps its own, so the loop knows it is waiting.
+  const review = isHandsFree ? loop.review : reviewState
+
   function handleReviewConfirm(finalText: string) {
+    if (isHandsFree) {
+      loop.confirmReview(finalText)
+      return
+    }
     const raw = reviewState
     setReviewState(null)
-    if (raw) {
-      onRawStt?.({
-        rawTranscript: raw.transcript,
-        finalTranscript: finalText,
-        language: raw.language,
-        confidence: raw.confidence,
-      })
-    }
-    if (!disabled) {
-      onSubmit?.(finalText)
-    } else {
-      setTextValue(finalText)
-    }
+    if (raw) deliverSpokenLine(finalText, raw)
   }
 
   function handleReviewCancel() {
-    setReviewState(null)
+    if (isHandsFree) loop.discardReview()
+    else setReviewState(null)
   }
 
   function handleReviewRetry() {
-    setReviewState(null)
+    // Hands-free: throwing the words away puts the loop back to listening,
+    // which is the retry.
+    if (isHandsFree) loop.discardReview()
+    else setReviewState(null)
   }
 
-  // Global Space hotkey for PTT — skips when any interactive element is focused, mic is
-  // unavailable, a prior recording is still being uploaded, or the component is disabled.
+  const { togglePause: toggleLoopPause, sendNow: sendLoopNow, startOver: startLoopOver } = loop
+
+  // Global hotkeys — skipped when any interactive element is focused.
+  //
+  // Push-to-talk: hold Space to record. Skipped too when the mic is unavailable,
+  // a prior recording is still being uploaded, or the component is disabled.
+  //
+  // Hands-free: nothing here ever starts a recording. Space pauses and resumes
+  // listening, and does nothing at all while the microphone is locked for the
+  // other person's reply. Enter sends what was said without waiting out the
+  // quiet, and Esc throws it away; both only while there is something said.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || e.repeat) return
-      if (isInteractiveElement(document.activeElement)) return
+      if (e.repeat) return
+      if (takesKeys(document.activeElement)) return
       // In text-only mode there is no mic recording — the hotkey must be inert
       // even when microphone permission is still granted from an active stream.
       if (textOnly) return
+      if (isHandsFree) {
+        if (!handsFreeActive || e.ctrlKey || e.metaKey || e.altKey) return
+        if (e.code === 'Space') {
+          e.preventDefault()
+          if (!handsFreeLocked) toggleLoopPause()
+        } else if (e.key === 'Enter' && handsFreeSpeaking) {
+          e.preventDefault()
+          sendLoopNow()
+        } else if (e.key === 'Escape' && handsFreeSpeaking) {
+          e.preventDefault()
+          startLoopOver()
+        }
+        return
+      }
+      if (e.code !== 'Space') return
       if (permission !== 'granted' || isSubmitting || disabled) return
       // Don't start recording while the transcript review panel is open.
       if (reviewState !== null) return
-      // In hands-free mode: Space toggles — starts if idle, manually stops if already recording.
-      if (isHandsFree && isRecording) {
-        e.preventDefault()
-        stopRecording()
-        return
-      }
       e.preventDefault()
       startRecording()
     }
 
     const handleKeyUp = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return
-      if (isInteractiveElement(document.activeElement)) return
-      if (textOnly) return
+      if (takesKeys(document.activeElement)) return
+      if (textOnly || isHandsFree) return
       if (permission !== 'granted' || isSubmitting || (disabled && !isRecording)) return
-      // PTT only: release Space to stop. In hands-free mode, stop is handled on keydown.
-      if (!isHandsFree) stopRecording()
+      // Release Space to stop.
+      stopRecording()
     }
 
     document.addEventListener('keydown', handleKeyDown)
@@ -276,26 +647,43 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
       document.removeEventListener('keydown', handleKeyDown)
       document.removeEventListener('keyup', handleKeyUp)
     }
-  }, [startRecording, stopRecording, permission, isRecording, isSubmitting, disabled, isHandsFree, reviewState, textOnly])
+  }, [
+    startRecording,
+    stopRecording,
+    permission,
+    isRecording,
+    isSubmitting,
+    disabled,
+    isHandsFree,
+    reviewState,
+    textOnly,
+    handsFreeActive,
+    handsFreeLocked,
+    handsFreeSpeaking,
+    toggleLoopPause,
+    sendLoopNow,
+    startLoopOver,
+  ])
 
   // Gamepad R1 / right-shoulder push-to-talk — mirrors the Space hotkey above
   // but driven by the custom events emitted by useGamepadNavigation.
   useEffect(() => {
     const handlePttStart = () => {
       if (textOnly) return
-      if (permission !== 'granted' || isSubmitting || disabled) return
-      if (reviewState !== null) return
-      if (isHandsFree && isRecording) {
-        stopRecording()
+      if (isHandsFree) {
+        // Pause and resume, as Space does. Never a recording.
+        if (handsFreeActive && !handsFreeLocked) toggleLoopPause()
         return
       }
+      if (permission !== 'granted' || isSubmitting || disabled) return
+      if (reviewState !== null) return
       startRecording()
     }
 
     const handlePttStop = () => {
-      if (textOnly) return
+      if (textOnly || isHandsFree) return
       if (permission !== 'granted' || isSubmitting || (disabled && !isRecording)) return
-      if (!isHandsFree) stopRecording()
+      stopRecording()
     }
 
     document.addEventListener('gamepad-ptt-start', handlePttStart)
@@ -304,7 +692,20 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
       document.removeEventListener('gamepad-ptt-start', handlePttStart)
       document.removeEventListener('gamepad-ptt-stop', handlePttStop)
     }
-  }, [startRecording, stopRecording, permission, isRecording, isSubmitting, disabled, isHandsFree, reviewState, textOnly])
+  }, [
+    startRecording,
+    stopRecording,
+    permission,
+    isRecording,
+    isSubmitting,
+    disabled,
+    isHandsFree,
+    reviewState,
+    textOnly,
+    handsFreeActive,
+    handsFreeLocked,
+    toggleLoopPause,
+  ])
 
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -315,12 +716,20 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
   }
 
   const handleModeToggle = () => {
-    const next = isHandsFree ? 'ptt' : 'hands-free'
+    const next: VadMode = isHandsFree ? 'ptt' : 'hands-free'
+    // Whatever is being recorded belongs to the mode being left, and is not sent.
+    _cancelBackchannelTimer()
+    if (isRecording) cancelRecording()
+    setShowCalibration(false)
+    // Choosing hands-free again is a fresh try at it.
+    if (next === 'hands-free') setHandsFreeUnavailable(false)
+    setModeState(next)
     vad.setMode(next)
-    if (next === 'hands-free' && !vad.settings.calibratedAt) {
-      setShowCalibration(true)
-    }
-    if (isRecording) stopRecording()
+  }
+
+  const handleWaitChange = (ms: number) => {
+    setHandsFreeWaitMs(ms)
+    setWaitMs(getHandsFreeWaitMs())
   }
 
   const showDeniedNotice = permission === 'denied'
@@ -366,11 +775,13 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
   }
 
   return (
-    <div style={containerStyle}>
+    <div style={containerStyle} onClick={releasePointerFocus}>
       {showDeniedNotice && (
         <p role="status" style={noticeStyle}>
-          Microphone access denied. Please type your response below, or allow microphone access in
-          your browser settings and reload.
+          {t('voiceInput.denied')}{' '}
+          <button type="button" onClick={() => void requestPermission()} style={noticeButtonStyle}>
+            {t('voiceInput.tryAgain')}
+          </button>
         </p>
       )}
       {showUnsupportedNotice && (
@@ -389,7 +800,7 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
         </p>
       )}
       {uploadError && (
-        <p role="alert" style={{ ...noticeStyle, color: '#f87171' }}>
+        <p role={handsFreeOpen ? undefined : 'alert'} style={{ ...noticeStyle, color: '#f87171' }}>
           {uploadError}{' '}
           <CopyDiagnosticsButton
             header={`ConversationSimulator diagnostics\nkind: voice-upload-error\nmessage: ${uploadError}\ntime: ${new Date().toISOString()}`}
@@ -399,11 +810,55 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
         </p>
       )}
 
-      {reviewState ? (
+      {handsFreeUnavailable && (
+        <p role="status" data-testid="hands-free-unavailable" style={noticeStyle}>
+          {t('handsFree.unavailable')}
+        </p>
+      )}
+
+      {/* Hands-free: the one status area. Whose turn it is, the count of quiet
+          after the player stops talking, and the lock while the other person
+          replies. */}
+      {handsFreeActive && (
+        <HandsFreeStatus
+          phase={loop.phase}
+          notice={loop.notice}
+          userPaused={loop.userPaused}
+          quietMs={loop.quietMs}
+          waitMs={waitMs}
+          turnLeftSeconds={loop.turnLeftSeconds}
+          counterpartName={counterpartName}
+          voiceStopped={counterpartVoiceStopped}
+          meterRef={loop.meterRef}
+          onTogglePause={loop.togglePause}
+          onSendNow={loop.sendNow}
+          onStartOver={loop.startOver}
+        />
+      )}
+
+      {/* The microphone went away. It is asked for again by itself, so this is
+          often on screen for no more than a moment. */}
+      {micLost && (
+        <p role="status" data-testid="microphone-lost" style={noticeStyle}>
+          <strong style={{ color: '#e4e4e7' }}>{t('voiceInput.lost.title')}</strong>{' '}
+          {isHandsFree && loop.notice === 'mic_lost' && <>{t('voiceInput.lost.notSent')} </>}
+          {t('voiceInput.lost.detail')}
+        </p>
+      )}
+
+      {/* Hands-free before the microphone is on: the one tap it ever needs. */}
+      {isHandsFree && micNeedsEnabling && !micLost && (
+        <p role="status" data-testid="hands-free-enable" style={noticeStyle}>
+          <strong style={{ color: '#e4e4e7' }}>{t('handsFree.enable.title')}</strong>{' '}
+          {t('handsFree.enable.detail')}
+        </p>
+      )}
+
+      {review ? (
         <TranscriptReviewPanel
-          transcript={reviewState.transcript}
-          language={reviewState.language}
-          confidence={reviewState.confidence}
+          transcript={review.transcript}
+          language={review.language}
+          confidence={review.confidence}
           onConfirm={handleReviewConfirm}
           onCancel={handleReviewCancel}
           onRetry={handleReviewRetry}
@@ -411,17 +866,21 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
       ) : (
         <>
           <div style={inputRowStyle}>
-            <MicButton
-              permission={permission}
-              isRecording={isRecording}
-              recordingSeconds={recordingSeconds}
-              isSubmitting={isSubmitting}
-              disabled={disabled}
-              isHandsFree={isHandsFree}
-              onRequestPermission={requestPermission}
-              onRecordStart={startRecording}
-              onRecordStop={stopRecording}
-            />
+            {/* In hands-free the status area above is the microphone control;
+                this button only appears there to switch the microphone on. */}
+            {(!isHandsFree || micNeedsEnabling) && (
+              <MicButton
+                permission={isHandsFree && permission === 'granted' ? 'idle' : permission}
+                isRecording={isRecording}
+                recordingSeconds={recordingSeconds}
+                isSubmitting={isSubmitting}
+                disabled={disabled}
+                isHandsFree={isHandsFree}
+                onRequestPermission={() => void requestPermission()}
+                onRecordStart={startRecording}
+                onRecordStop={stopRecording}
+              />
+            )}
 
             <form onSubmit={handleTextSubmit} style={{ display: 'flex', flex: 1, gap: '0.5rem' }}>
               <input
@@ -432,16 +891,19 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
                   permission === 'denied' || permission === 'unsupported'
                     ? 'Type your response…'
                     : isHandsFree
-                      ? 'Type or press the mic to record (auto-stops on silence)'
+                      ? t('handsFree.controls.typeInstead')
                       : 'Type or hold the mic button to record'
                 }
-                disabled={disabled || isRecording}
+                // Hands-free records for as long as the microphone is open, and
+                // typing must still work then. Push-to-talk records only while
+                // the button is held.
+                disabled={disabled || (!isHandsFree && isRecording)}
                 aria-label="Your response"
                 style={textInputStyle}
               />
               <button
                 type="submit"
-                disabled={disabled || !textValue.trim() || isRecording}
+                disabled={disabled || !textValue.trim() || (!isHandsFree && isRecording)}
                 style={sendButtonStyle}
               >
                 Submit
@@ -449,14 +911,17 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
             </form>
           </div>
 
-          {/* Voice controls row: mode toggle, VAD indicator, calibrate, text-only fallback */}
-          {permission === 'granted' && (
+          {/* Voice controls row: mode toggle, calibrate, text-only fallback.
+              Still there while a microphone that went away is being looked for. */}
+          {(permission === 'granted' || micLost) && (
             <div style={hfRowStyle}>
               <button
                 type="button"
                 onClick={handleModeToggle}
                 aria-pressed={isHandsFree}
-                aria-label={isHandsFree ? 'Hands-free mode active — activate to switch to push-to-talk' : 'Push-to-talk mode active — activate to switch to hands-free (auto-stop on silence)'}
+                aria-label={
+                  isHandsFree ? t('handsFree.controls.toPushToTalk') : t('handsFree.controls.toHandsFree')
+                }
                 style={isHandsFree ? modeActiveStyle : modeInactiveStyle}
               >
                 <span aria-hidden="true">{isHandsFree ? '🤲 ' : '👆 '}</span>
@@ -464,27 +929,26 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
               </button>
 
               {isHandsFree && (
-                <>
-                  <VadStatusIndicator state={vad.vadState} />
-                  <button
-                    type="button"
-                    onClick={() => setShowCalibration((v) => !v)}
-                    aria-label={vad.settings.calibratedAt ? 'Recalibrate noise threshold' : 'Calibrate noise threshold'}
-                    aria-expanded={showCalibration}
-                    style={calibrateBtnStyle}
-                  >
-                    {vad.settings.calibratedAt ? 'Recalibrate' : 'Calibrate noise'}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => setShowCalibration((v) => !v)}
+                  aria-label={t('handsFree.controls.settingsLabel')}
+                  aria-expanded={showCalibration}
+                  style={calibrateBtnStyle}
+                >
+                  {t('handsFree.controls.settings')}
+                </button>
               )}
 
               <button
                 type="button"
                 data-testid="switch-to-text-only"
                 onClick={() => {
-                  if (isRecording) stopRecording()
-                  // Release the microphone so the recording indicator turns off —
-                  // the player has opted out of voice for the rest of the session.
+                  _cancelBackchannelTimer()
+                  // Whatever is being recorded is thrown away, not sent: the
+                  // player has opted out of voice for the rest of the session.
+                  cancelRecording()
+                  // Release the microphone so the recording indicator turns off.
                   releaseStream()
                   setTextOnly(true)
                 }}
@@ -496,11 +960,13 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
             </div>
           )}
 
-          {/* Calibration panel */}
+          {/* Listening settings: the wait, and the microphone level */}
           {showCalibration && isHandsFree && (
             <VadCalibration
               vad={vad}
               stream={stream}
+              waitMs={waitMs}
+              onWaitMsChange={handleWaitChange}
               onDone={() => setShowCalibration(false)}
             />
           )}
@@ -508,21 +974,10 @@ export default function VoiceInput({ onSubmit, onRawStt, onSttLatency, onRecordi
       )}
 
       {/* PTT hint */}
-      {permission === 'granted' && !isRecording && !isSubmitting && !isHandsFree && !reviewState && (
+      {permission === 'granted' && !isRecording && !isSubmitting && !isHandsFree && !review && (
         <p style={hintStyle}>
           Press <kbd style={kbdStyle}>Space</kbd> to record when not typing, or hold the mic
           button. Max {MAX_RECORDING_SECONDS}s.
-        </p>
-      )}
-
-      {/* Hands-free hint */}
-      {permission === 'granted' && !isRecording && !isSubmitting && isHandsFree && !reviewState && (
-        <p style={hintStyle}>
-          Press <kbd style={kbdStyle}>Space</kbd> or tap the mic — auto-stops on silence; press
-          again to stop manually.{' '}
-          {!vad.settings.calibratedAt && (
-            <span style={{ color: '#fbbf24' }}>Calibrate noise for best results.</span>
-          )}
         </p>
       )}
     </div>
@@ -579,6 +1034,18 @@ const noticeStyle: React.CSSProperties = {
   fontSize: '0.875rem',
 }
 
+const noticeButtonStyle: React.CSSProperties = {
+  marginLeft: '0.25rem',
+  padding: '0.2rem 0.6rem',
+  borderRadius: '6px',
+  border: '1px solid #52525b',
+  background: 'transparent',
+  color: '#e4e4e7',
+  cursor: 'pointer',
+  fontSize: '0.8rem',
+  fontWeight: 600,
+}
+
 const hintStyle: React.CSSProperties = {
   margin: 0,
   color: '#71717a',
@@ -603,11 +1070,14 @@ const modeBase: React.CSSProperties = {
   fontWeight: 500,
 }
 
+// The whole border is restated, not only its colour: React cannot switch
+// between a style with `border` and one with `border` plus `borderColor`
+// without leaving one of them behind.
 const modeActiveStyle: React.CSSProperties = {
   ...modeBase,
   background: '#1e3a5f',
   color: '#60a5fa',
-  borderColor: '#2563eb',
+  border: '1px solid #2563eb',
 }
 
 const modeInactiveStyle: React.CSSProperties = {

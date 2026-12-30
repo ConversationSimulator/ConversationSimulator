@@ -1,0 +1,686 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * A scenario's rules, on the three screens that show them
+ * (components/ScenarioRules.tsx and components/RulesReport.tsx):
+ *
+ *   .rules-brief   on the conversation brief, before anything is said;
+ *   .rules-live    on the conversation screen, kept up to date turn by turn;
+ *   .rules-report  in the debrief, with everything that was kept back.
+ *
+ * Colour follows docs/brand.md: violet is the player (their offer, what they
+ * have done), emerald is the other person (their figure, their steps), amber
+ * is the moment (a last offer, a verdict against). No state is told by colour
+ * alone: a done objective has a tick and its own words for a screen reader,
+ * and a verdict has its label.
+ */
+
+.rules {
+  min-width: 0;
+  color: var(--cs-text, #e8e8ea);
+}
+
+/* The mono, letter-spaced micro-label the brief and the status areas use. */
+.rules-eyebrow,
+.rules-label {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-weight: 700;
+}
+
+.rules-eyebrow {
+  font-size: 0.68rem;
+  color: var(--cs-them, #6ee7b7);
+}
+
+.rules-label {
+  font-size: 0.6rem;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-summary {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--cs-text, #e8e8ea);
+}
+
+.rules-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+/* ── Figures: the two numbers on the table ─────────────────────────────── */
+
+.rules-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+.rules-figure {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 7rem;
+  flex: 1 1 7rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--cs-border, #27272a);
+  border-radius: 8px;
+  background: var(--cs-stage-deep, #09090b);
+}
+
+.rules-figure dt {
+  font-size: 0.72rem;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-figure dd {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+.rules-figure.is-theirs {
+  border-color: rgba(110, 231, 183, 0.4);
+}
+
+.rules-figure.is-theirs dd {
+  color: var(--cs-them, #6ee7b7);
+}
+
+.rules-figure.is-yours {
+  border-color: rgba(167, 139, 250, 0.45);
+}
+
+.rules-figure.is-yours dd {
+  color: var(--cs-you, #a78bfa);
+}
+
+.rules-figure.is-empty dd {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-figure.is-agreed {
+  border-color: var(--cs-them-deep, #10b981);
+  background: var(--cs-them-dim, #052e16);
+}
+
+.rules-figure-note {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--cs-event, #fbbf24);
+}
+
+/* ── Facts ─────────────────────────────────────────────────────────────── */
+
+.rules-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.35rem 1rem;
+  margin: 0;
+}
+
+.rules-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.rules-fact dt {
+  font-size: 0.72rem;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-fact dd {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+/* ── Objectives: what counts ───────────────────────────────────────────── */
+
+.rules-objectives {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.3rem;
+}
+
+.rules-objective {
+  display: grid;
+  grid-template-columns: 1.15rem minmax(0, 1fr) auto;
+  gap: 0.45rem;
+  align-items: baseline;
+  font-size: 0.86rem;
+  line-height: 1.35;
+  color: var(--cs-text, #e8e8ea);
+}
+
+.rules-objective-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.05rem;
+  height: 1.05rem;
+  border: 1px solid var(--cs-text-faint, #71717a);
+  border-radius: 50%;
+  font-size: 0.66rem;
+  line-height: 1;
+  color: transparent;
+  transform: translateY(0.12rem);
+}
+
+.rules-objective.is-done .rules-objective-mark {
+  border-color: var(--cs-you, #a78bfa);
+  background: var(--cs-you, #a78bfa);
+  color: var(--cs-stage-deep, #09090b);
+}
+
+.rules-objective.is-done .rules-objective-text {
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+/* Ticked this turn: lit for a moment, so the eye finds what the last line earned. */
+.rules-objective.is-new .rules-objective-text {
+  animation: rules-earned 2.4s ease-out 1;
+}
+
+@keyframes rules-earned {
+  0% {
+    color: var(--cs-you, #a78bfa);
+    text-shadow: 0 0 12px rgba(167, 139, 250, 0.7);
+  }
+  100% {
+    color: var(--cs-text-strong, #f4f4f5);
+    text-shadow: none;
+  }
+}
+
+.rules-objective-tags {
+  display: inline-flex;
+  gap: 0.3rem;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
+.rules-tag {
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--cs-border, #27272a);
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-tag.is-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--cs-text, #e8e8ea);
+}
+
+.rules-tag.is-kept {
+  border-color: rgba(251, 191, 36, 0.45);
+  color: var(--cs-event, #fbbf24);
+}
+
+/* ── Steps of a staged conversation ────────────────────────────────────── */
+
+.rules-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.4rem;
+}
+
+.rules-step {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  padding: 0.15rem 0.5rem;
+  border: 1px solid var(--cs-border, #27272a);
+  border-radius: 999px;
+  font-size: 0.78rem;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-step-number {
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+
+.rules-step.is-past {
+  color: var(--cs-text, #e8e8ea);
+}
+
+.rules-step.is-current {
+  border-color: var(--cs-them-deep, #10b981);
+  background: var(--cs-them-dim, #052e16);
+  color: var(--cs-text-strong, #f4f4f5);
+  font-weight: 600;
+}
+
+.rules-stage-position {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+/* ── The bill ──────────────────────────────────────────────────────────── */
+
+.rules-bill {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.86rem;
+}
+
+.rules-bill-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.rules-bill-total {
+  margin-top: 0.15rem;
+  padding-top: 0.3rem;
+  border-top: 1px solid var(--cs-border, #27272a);
+  font-weight: 700;
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+.rules-bill-empty,
+.rules-quiet {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-menu {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.4rem;
+}
+
+.rules-menu-item {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: baseline;
+  padding: 0.12rem 0.5rem;
+  border: 1px solid var(--cs-border, #27272a);
+  border-radius: 999px;
+  font-size: 0.78rem;
+  color: var(--cs-text, #e8e8ea);
+}
+
+.rules-menu-price {
+  font-variant-numeric: tabular-nums;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+/* ── A verdict ─────────────────────────────────────────────────────────── */
+
+.rules-outcome {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--cs-border, #27272a);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: var(--cs-stage-deep, #09090b);
+}
+
+.rules-outcome.is-success {
+  border-color: var(--cs-them-deep, #10b981);
+}
+
+.rules-outcome.is-failure {
+  border-color: var(--cs-event, #fbbf24);
+}
+
+.rules-outcome-label {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+.rules-outcome-text {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: var(--cs-text, #e8e8ea);
+}
+
+.rules-outcome-why {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-outcome-why strong {
+  color: var(--cs-text, #e8e8ea);
+}
+
+/* ── On the brief ──────────────────────────────────────────────────────── */
+
+.rules-brief {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  margin-top: 1rem;
+  padding: 0.85rem 1rem 0.95rem;
+  border: 1px solid rgba(110, 231, 183, 0.28);
+  border-radius: 12px;
+  background: rgba(9, 9, 11, 0.55);
+}
+
+.rules-brief .rules-summary {
+  max-width: 46rem;
+}
+
+/* ── On the conversation screen ────────────────────────────────────────── */
+
+.rules-live {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.6rem 0.75rem 0.7rem;
+  border: 1px solid var(--cs-border, #27272a);
+  border-radius: 8px;
+  background: var(--cs-raise, #18181b);
+}
+
+.rules-live-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.rules-live-head .rules-eyebrow {
+  font-size: 0.66rem;
+}
+
+.rules-live-note {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--cs-text-faint, #71717a);
+}
+
+.rules-details {
+  font-size: 0.82rem;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-details > summary {
+  cursor: pointer;
+  width: fit-content;
+  font-size: 0.78rem;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-details > summary:hover {
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+.rules-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin-top: 0.45rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 6px;
+  background: var(--cs-stage-deep, #09090b);
+}
+
+.rules-details-body .rules-summary {
+  font-size: 0.84rem;
+}
+
+.rules-live-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.65rem 1.1rem;
+  align-items: start;
+}
+
+/* ── In the debrief ────────────────────────────────────────────────────── */
+
+.rules-report {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.rules-report-heading {
+  margin: 0 0 0.1rem;
+  font-size: 1.1rem;
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+.rules-report-intro {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-report-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--cs-border, #27272a);
+  border-radius: 6px;
+  background: var(--cs-stage-deep, #09090b);
+}
+
+.rules-report-card h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+.rules-explain {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--cs-text, #e8e8ea);
+}
+
+.rules-turns {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.rules-turn {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  gap: 0.6rem;
+  align-items: baseline;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.rules-turn-number {
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--cs-you, #a78bfa);
+}
+
+.rules-turn-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+  color: var(--cs-text, #e8e8ea);
+}
+
+.rules-turn-stage {
+  font-size: 0.76rem;
+  color: var(--cs-them, #6ee7b7);
+}
+
+.rules-turn-moves {
+  font-size: 0.82rem;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-moves {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.rules-move {
+  display: grid;
+  grid-template-columns: 1.15rem minmax(0, 1fr);
+  gap: 0.45rem;
+  align-items: baseline;
+  font-size: 0.88rem;
+  line-height: 1.4;
+}
+
+.rules-move-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.rules-move-label {
+  color: var(--cs-text-strong, #f4f4f5);
+  font-weight: 600;
+}
+
+.rules-move.is-missed .rules-move-label {
+  color: var(--cs-text, #e8e8ea);
+  font-weight: 500;
+}
+
+.rules-move-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.45rem;
+  align-items: baseline;
+  font-size: 0.78rem;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-ladder {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0;
+}
+
+.rules-verdict {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+.rules-stage-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.rules-stage-item {
+  display: grid;
+  grid-template-columns: 1.6rem minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: baseline;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.rules-stage-item-number {
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--cs-them, #6ee7b7);
+}
+
+.rules-stage-item.is-unreached .rules-stage-item-number,
+.rules-stage-item.is-unreached .rules-stage-item-label {
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+.rules-stage-item-label {
+  font-weight: 600;
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+.rules-stage-item-how {
+  display: block;
+  font-size: 0.82rem;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+/* For a screen reader only: the words a tick or a colour stands for. */
+.rules-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rules-objective.is-new .rules-objective-text {
+    animation: none;
+  }
+}
+
+@media (max-width: 40rem) {
+  .rules-turn {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.1rem;
+  }
+}

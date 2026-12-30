@@ -46,6 +46,17 @@ describe('validateSetup', () => {
     expect(formError!.message).toMatch(/LLM|model/i);
   });
 
+  it('says what is wrong with the engine when there is a model and it is down', () => {
+    const down = { ...runtimeReady, llm_ready: false, engine_failed: true };
+    const said = 'The AI engine stopped. Start it again to go on.';
+    const message = (runtime: RuntimeReadiness) =>
+      validateSetup(validForm, runtime, false).errors.find((e) => e.field === '_form')?.message;
+    expect(message({ ...down, last_error: said })).toBe(said);
+    expect(message({ ...down, last_error: null })).toBe('The AI engine is not running.');
+    // Another problem of the runtime's does not hide that there is no model.
+    expect(message({ ...down, engine_failed: false, last_error: said })).toMatch(/no ai model is ready/i);
+  });
+
   it('passes a valid form with all runtime ready', () => {
     const result = validateSetup(
       { ...validForm, input_mode: 'push-to-talk', tts_enabled: true },

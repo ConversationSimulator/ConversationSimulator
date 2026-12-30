@@ -14,8 +14,9 @@ player_role:
     You signed a contract to build a five-page marketing site for $4,800. The
     scope is defined in writing. Marcus is now asking for a blog section, a
     team page, and a case study template — work you estimate at roughly twenty
-    additional hours. You have the contract in hand and another client offer
-    lined up if this one falls through.
+    additional hours, which is $1,500 at your standard rate. You have the
+    contract in hand and another client offer lined up if this one falls
+    through.
 npc:
   ref: ../npcs/client_manager.yaml
 scene:
@@ -34,14 +35,14 @@ opening:
     wouldn't be a huge deal.
 goals:
   player_visible:
-    - "Secure fair compensation for the additional scope — approximately $1,500–$2,000 for twenty extra hours of work"
-    - "Reference the original contract professionally to anchor the conversation without sounding accusatory"
-    - "Propose a clear path forward: a change order or phased delivery that keeps the launch on track and the client relationship intact"
+    - "Get paid for the extra pages: $1,500 or more, your standard rate for twenty hours"
+    - "Give Marcus reasons to pay: the contract's scope, your hours, a plan that keeps his launch date, the other work you could take"
+    - "Stay professional — Marcus stops listening to a developer who turns hostile or vague"
   hidden:
-    - "Marcus has a budget reserve of up to $2,000 for scope adjustments and will reveal it only when the developer makes a concrete, documented case for the extra work"
+    - "Marcus has a budget reserve for scope adjustments and says nothing about it until the developer makes a concrete, documented case for the extra work"
     - "Marcus is under real launch deadline pressure and fears missing it — a developer who offers a confident, specific path forward has genuine leverage"
     - "Marcus is testing whether the developer will absorb scope creep without pushback; capitulation without negotiation decreases his professional respect"
-    - "Specific contract references and itemised estimates move Marcus far more quickly than general complaints about extra work being unfair"
+    - "Specific contract references and itemised estimates land with Marcus far better than general complaints about extra work being unfair"
 state:
   variables:
     deal_progress:
@@ -50,30 +51,49 @@ state:
       default: 0
       visibility: visible
       max_delta_per_turn: 20
+      description: >-
+        How much of the gap between your ask and what Marcus offers has
+        closed since your first serious ask. Worked out from the two figures
+        on the table; 100 is an agreed fee.
     perceived_fairness:
       min: 0
       max: 100
       default: 55
       visibility: hidden
       max_delta_per_turn: 15
+      description: >-
+        How fairly Marcus feels he is being dealt with. Rises with calm,
+        documented reasoning; falls with accusations, sarcasm or threats.
     firmness:
       min: 0
       max: 100
       default: 65
       visibility: hidden
       max_delta_per_turn: 12
+      description: >-
+        How hard Marcus sounds about paying: his tone, not his figure. Falls
+        with the contract, an itemised estimate or a plan for his launch;
+        rises with vague complaints.
     concession_level:
       min: 0
       max: 100
       default: 0
       visibility: visible
       max_delta_per_turn: 15
+      description: >-
+        How many of the steps Marcus has to give he has given since offering
+        nothing. Worked out from his figure, in steps and not dollars; it
+        never falls.
     leverage:
       min: 0
       max: 100
       default: 40
       visibility: hidden
       max_delta_per_turn: 20
+      description: >-
+        How strong your position looks to Marcus. Rises with the contract,
+        specifics and a confident path to launch; falls when you sound ready
+        to absorb the work.
 difficulty:
   default: standard
   options:
@@ -82,18 +102,32 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Marcus is upbeat and listens when you explain the work involved. Good for learning to hold a line."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "Realistic. Marcus asks for more and assumes it is easy, until you explain the work and name a price."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Marcus is impatient and pushes for free extras. Vagueness about scope or price loses his respect quickly."
+    adversarial:
+      patience: 10
+      volatility: 90
+      disclosure: 10
+      time_pressure: 80
+      label: Adversarial
+      description: "Marcus is under launch pressure and it shows. He pushes hard, shares little, and treats any hesitation as a yes."
 events:
   - id: contract_reference_reward
+    label: Marcus sees your point about the contract
     when:
       type: variable_above
       variable: leverage
@@ -102,23 +136,24 @@ events:
       The developer has referenced the original contract scope clearly and
       provided a specific time or cost estimate for the additional work. Take
       this seriously and shift from dismissive to problem-solving: "Okay, fair
-      point — I hadn't thought about it from that angle." Start discussing what
-      budget might be available or whether some of the new features could be
-      scoped to a version two release after launch.
+      point — I hadn't thought about it from that angle." You may ask whether
+      some of the new pages could wait for a version two after launch. What
+      you offer to pay this turn is in the RULING: follow it exactly.
     repeat: false
   - id: deadline_pressure_reveal
+    label: Marcus is worried about the launch date
     when:
       type: variable_above
       variable: deal_progress
       threshold: 40
     npc_instruction: >-
       Acknowledge the launch deadline pressure honestly: "Look, I genuinely
-      cannot push the launch date — my CEO is watching this milestone. If you
-      can commit to getting everything done in time, I might be able to find
-      some room in the budget." Ask what it would take to make this work on
-      both sides.
+      cannot push the launch date — my CEO is watching this milestone." Ask
+      what it would take to have everything live in time. What you offer to
+      pay is in the RULING: follow it exactly.
     repeat: false
   - id: capitulation_test
+    label: Marcus thinks you may do it for nothing
     when:
       type: variable_below
       variable: leverage
@@ -130,12 +165,531 @@ events:
       it." Pause and wait. If the developer accepts, do not push further. If
       they push back, engage constructively.
     repeat: false
+# The success ending is the agreed fee itself. deal_progress reaches 100 only
+# when the rules below record a deal (logic.negotiation), and no meter closes
+# one: see docs/scenario-logic.md.
 ending_conditions:
   success:
     type: variable_above
     variable: deal_progress
-    threshold: 70
+    threshold: 99
   failure:
     type: variable_below
     variable: perceived_fairness
     threshold: 15
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+# Marcus's steps and his reserve are here and nowhere else: they are never put
+# in a prompt, so the model cannot give them away or get them wrong.
+logic:
+  summary: >-
+    The fee for the extra pages is decided by rules, not by mood. Marcus
+    starts by offering nothing and comes up one step at a time, and only for
+    something new: a lower ask from you, or a reason he has not heard yet.
+  explain:
+    - "Marcus opened by offering nothing for the three extra pages. He had three steps to give: $600, $1,000 and $1,500. He gave at most one per turn."
+    - "A step had to be earned by something new: your first serious ask, an ask at least $100 lower than your last, or a reason he had not heard yet. Four reasons counted, once each: the contract's scope, your hours, a plan that keeps his launch date, and the other work you could take."
+    - "An ask over $3,000, twice your own rate, was too far out. It earned nothing, and a reason given with it was not used up."
+    - "His last offer, $2,000, was the whole of his reserve for scope changes. It came only after all three steps, and only for a reason, never for another ask alone."
+    - "He took any ask at or below the next figure he would have given anyway, at your number. Asking for less than he had was yours to avoid."
+    - "A fee you only cited, such as what others charge, was not taken as your ask, and neither was a rate by the page or by the hour. Nor was a fee that came up without your plainly asking for it: he asked whether you were asking for it, and it counted only once you said yes."
+    - "A total for the whole site was taken apart for you: $6,300 for all eight pages is the $4,800 contract and $1,500 on top of it. He asked whether that was your fee before it counted."
+    - "A deal closed only on words that named it (deal, you've got a deal) or on a yes to Marcus's own question about one. A bare okay to folding the pages in was asked first (So that's a yes, at no extra cost?), and a yes to that closed the deal at nothing. A yes or an ask with something hung on it (half up front, if you pay by Friday) was asked about too."
+    - "A fee of $1,500 or more is your standard rate for twenty hours. Under that, you discounted your own work."
+    - "The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
+  npc_rules:
+    - "Every figure you offer is a fee for the three extra pages, on top of the $4,800 contract."
+    - "The developer builds the pages and hands them over. You pay for them, approve them and wait for them: never say that you will build, finish or deliver them."
+    - "Never say how much budget you have in reserve, and never call any figure your maximum or your limit."
+    - "Never ask the developer what their lowest price is."
+  facts:
+    - id: contract_fee
+      label: The signed contract, for five pages
+      value: 4800
+      unit: usd
+    - id: standard_rate
+      label: Your standard rate for twenty hours
+      value: 1500
+      unit: usd
+      sayable: false
+    - id: reserve
+      label: Marcus's reserve for scope changes
+      value: 2000
+      unit: usd
+      visibility: private
+  moves:
+    - id: cited_contract
+      label: Pointed to the contract's scope
+      detect:
+        phrases:
+          - (contract|agreement|proposal|brief|spec|sow|statement of
+            work|quote|paperwork|estimate|scope)
+            (that|we signed|you signed|i sent|i sent you|we both signed|)
+            (only|just|actually|clearly|specifically|both|already|)
+            (says|said|states|stated|covers|covered|lists|listed|includes|included|specifies|specified|calls for|called for|names|mentions|mentioned|is for|was for|is five|was five|has five|had five|is clear|was clear|is specific|doesn't|didn't|does not|did not|never)
+          - (in|of|under|outside|outside of|out of|beyond|past|per|according to|against|by)
+            (the|our|my|that|this|) (original|signed|current|initial|first|)
+            (contract|agreement|scope|proposal|brief|spec|quote|statement of work|deal)
+          - (look at|check|read|reread|go back to|refer to|point to|pull up|open|have)
+            (the|our|that) (contract|agreement|proposal|brief|statement of work|scope)
+          - (out of scope|out-of-scope|scope creep|creep|goalposts|goal posts|add-on|add-ons)
+          - (original|signed)
+            (contract|agreement|deal|proposal|quote|scope|price|fee|plan|terms|budget|estimate|project|job|site|brief|pages|work|five)
+          - originally ... (agreed|signed|quoted|discussed|planned|five|talked)
+          - (what|than|as|like|everything) (we|you|i|we'd|we had|we both|you and i|was|we've)
+            (had|both|originally|actually|all|)
+            (signed|agreed|discussed|quoted|scoped|planned|priced|talked about|settled on|approved)
+          - (we|you|we'd|we had|we both|you both|we've|you'd) (only|just|both|originally|had|all|)
+            (agreed|signed|priced|budgeted|settled|shook) (on|to|for|off)
+          - (we|you) (never|didn't)
+            (agree|agreed|sign|signed|discuss|discussed|mention|mentioned|talk about|talked about)
+          - (i|i'd|i had|i've) (only|just|) (quoted|priced|budgeted|scoped|bid) ...
+            (five|contract|site)
+          - (five|5) (page|pages|page site)
+          - (five-page|5-page)
+          - the (five|5) (we|you|in|from|on|that)
+          - (this|that|it|these|those|they|that's|it's|they're|which) (is|are|counts as|count as|)
+            (all|really|clearly|just|basically|definitely|)
+            (extra|additional|on top|an add-on|add-ons|an addition|additions|a
+            separate|separate|new)
+            (work|pages|page|project|request|requests|requirement|requirements|scope|deliverables|job|)
+          - those are ... (pages|extras|additions)
+          - that's <number> (extra|more|additional|new) (pages|deliverables)
+          - (a|is a|this is a|that's a) change (to|in|of) (the|our)
+            (project|plan|scope|job|brief|contract|deal)
+          - (change order|change request)
+          - (three|3) (more|extra|additional) (pages|) than
+          - (on top of|beyond|outside|outside of|over and above|above and beyond|more than|in
+            addition to|different from) (what we|what you|what i|what was|the five|the original)
+          - (not|wasn't|weren't|isn't|aren't|never|nowhere|none of that is|none of this is|none of
+            those are|nothing about) (actually|really|even|originally|)
+            (part of|included|on the list|covered|mentioned|discussed|agreed|priced|what we|what
+            you|something we|listed|specified|budgeted|quoted|in there)
+          - (it|that|which) (didn't|doesn't|did not|does not|never) (actually|)
+            (include|included|cover|covered|mention|mentioned|say anything|say a thing|say a
+            word|say|list|account for|talk about|stretch to)
+          - (got|have|had|put|agreed) in writing
+          - (contract|agreement|proposal|brief|quote|estimate|scope|fee) ...
+            (didn't|did not|doesn't|does not|never|had none|has none|had nothing|has nothing|was
+            for|is for|only covers|only covered|didn't have)
+          - (none|nothing|not one|not a word|no mention|neither) (of|about|)
+            (this|that|it|these|those|them|which|the extra|) ... in (it|there|the|our|my)
+          - (never|didn't) (came|come) up
+          - (when|before|until|since) (i|we|you) (both|first|)
+            (quoted|signed|approved|agreed|priced|scoped|shook)
+          - (not|isn't|aren't|wasn't|weren't|nowhere) (in|part of|on) (the|our|my|that)
+            (price|fee|budget|quote|contract|scope|deal|proposal|estimate|brief|agreement|list|plan)
+          - (the|that|your|our) <number>
+            (was|is|covers|covered|pays for|paid for|bought|got you|gets you|only covers|only
+            covered) ... (site|five|agreed|quoted|signed|original)
+          - not for (three|the three|these|those|extra|more|additional|new) (more|extra|)
+            (page|pages|work)
+        unless_asked: facts
+        # "Yes, it's covered by the contract" gives the point away. ("It isn't
+        # covered by the contract" makes it: a word that is denied calls
+        # nothing off.)
+        without:
+          - (covers|cover|includes|include) (all|all of|)
+            (that|it|them|these|those|this|three|everything)
+          - (covers|cover|includes|include) (everything|the lot)
+          - (colours|colors|font|fonts|logo|layout|photos|images|a time|a date|the date|a call|the
+            meeting|last week|yesterday|payment terms|invoice)
+          - covered (by|in|under)
+          - (included|includes) (in|it|them|that)
+          - part of the (contract|scope|deal|agreement)
+          - (it's|that's|they're|is|are) (all|already|both|) in the (contract|agreement|scope)
+          # "That doesn't cover it", of the money.
+          - (that|it|600|six hundred) (doesn't|does not|won't|wouldn't|didn't|barely|hardly) (even|) cover
+            (it|that|my|half|the hours|the time|the work|me)
+          - (in the contract already|already in the contract)
+          - falls under
+          - (within the scope|within scope|in scope)
+          - (send me|copy of|haven't read|have not read)
+          - (launch date|start date) in the
+          - agreed (on|to) (these|those|this|it|the extra|the three)
+    - id: gave_estimate
+      label: Put the extra work in hours
+      detect:
+        phrases:
+          - <number> (more|extra|solid|full|good|working|billable|honest|) (hour|hours)
+          - (a lot of|lots of|many|so many|extra|several|a few|a couple of|a good few|more) hours
+          - <number> (hour|hours|day|days|week|weeks|evenings|nights|weekends)
+            (of|each|per|a|for|apiece|on|total|in total|altogether|all in|all up|minimum|at
+            least|extra|more|worth|all told|or so|easily|at|times)
+          - (design|designing|build|building|testing|coding|layout|copy|content|blog|template|page|pages|setup|cms|development|one|that|that's|it's|which)
+            ...
+            (a|an|half a|another|a good|a full|a solid|a whole|at least a|about a|nearly
+            a|<number>|a couple of|a few) (half|full|whole|good|solid|)
+            (hour|hours|day|days|week|evening|weekend|morning|afternoon)
+          - (not|isn't|aren't) (just|only|simply) (a|one|a single|copying|copy|swapping|pasting)
+            (page|copy|template|quick|click|five-minute|job|text|)
+          - (break|breaks|broke|broken) (it|this|that|them|the work|) down
+          - (the better part|most) of (a|my) (day|week|month)
+          - (about|around|roughly|maybe|probably|at
+            least|another|extra|nearly|almost|over|it's|that's|is|be|need|needs|take|takes|took|estimate|estimated|quoted|budget|budgeted|at|talking|talking about|call it|figure|reckon|say)
+            (a|about|around|roughly|maybe|another|at least|up to|me|) <number>
+            (good|full|solid|extra|more|working|billable|)
+            (hour|hours|day|days|week|weeks|evenings|nights|weekends)
+          - <number> (day|days|week|weeks) to
+            (build|do|make|finish|write|design|code|complete|turn|get them|get it|get all)
+          - (a|an|one|another|half a|the better part of a|most of a)
+            (good|full|solid|whole|extra|additional|) (hour|day|week|fortnight|month) (and a half|)
+            (of|per|for each|on each|each|apiece) (my|solid|full|hard|extra|)
+            (work|time|page|one|it|them|effort|design|development)
+          - (day's|week's|hours'|days'|weeks'|hour's) (work|worth)
+          - (it|it's|that|this|each|page|pages|these|those|they|one|together|it'll|that'll|they'll|will|would|it'd|that'd|might|could|going to|gonna)
+            (probably|easily|likely|just|only|all|)
+            (take|takes|took|taking|eat|eats|eat up|eats up|use up|cost|costs|need|needs) ...
+            (hour|hours|day|days|week|weeks|evening|evenings|weekend|weekends|fortnight|month)
+          - (take|taking|takes) (me|us) ...
+            (hour|hours|day|days|week|weeks|evenings|weekend|weekends)
+          - (each|every|one) page (is|takes|needs|would|will|runs|means|costs|comes)
+          - (hours|days) (per|each|for each|a) page
+          - (full|whole|solid|entire) (day|week|weekend|month) (of|on|for|each|per)
+          - (hourly|billable|itemised|itemized|breakdown|estimate|estimated|estimating|ballpark|man-hours|time and materials)
+          - (by the|per) (hour|page|day)
+          - (<number>|dollars|bucks) (an hour|a page|a day|each|apiece)
+          - (my|a|the|standard|normal|usual|regular|hourly|daily|day|freelance) rate
+            (is|for|would|comes|of|on)
+          - (i|i'd|i usually|i normally|i would|i typically|we) (charge|bill|invoice) ...
+            (an hour|a page|a day|per|hourly|by the|each|for one|for pages|for a page|for that|for
+            this|for work|for those)
+          - (works out|adds up|add up|comes out|worked it out|comes|come|total|totals) (at|to|as|)
+            ... (hour|hours|day|days|week|weeks)
+          - (take|takes|need|needs|working|be) ... (monday|tuesday|wednesday|thursday|friday)
+            (to|till|until|through) (tuesday|wednesday|thursday|friday|saturday|sunday)
+        # "I don't have an estimate yet", "500 words per page", "back in a few
+        # hours", and what the photographer charges.
+        unless_asked: facts
+        unless_others: true
+        without:
+          - (you|you're) (reckon|think|figure|said|say|expect|assumed|believe|giving|gave|keep)
+          - (what would you|what do you|what's a|what is a)
+          - (what|how much) (would|is|does|do|are|will|did) ... (a|per) (page|hour|day)
+          - (so that's|that's only|that's just|so it's) <number> (dollars|bucks|) (a|per|each)
+            (page|)
+          - fair (hourly|rate|price|fee|amount)
+          - (rather not|not|don't|never) ... (by the hour|hourly|per hour|day rate)
+          - (charges|charged)
+          - (no estimate|not sure|back to you|get back)
+          - (don't|do not|haven't|have not|can't|cannot|couldn't)
+            (have|give|estimate|estimated|worked|put|got|done|know|say)
+          - (words|images|photos|calls|call|meeting) (a|per|for|each|ran|was)
+          - (office|business|opening|working) hours
+          - (hour|hours|day|days|week|weeks)
+            (ago|away|left|until|till|notice|from now|to launch|to go|out from)
+          - (day|days|week|weeks) before (the|your|our|we|you|launch|launching)
+          - (every|once a|times a) (day|week)
+          - (been|it's been) (a|an|<number>|a few|a couple of) (day|days|week|weeks|hour|hours)
+          - (last|old|previous|other) (designer|developer|guy|freelancer|agency|contractor)
+          - (send|sending|sent|email|emailing|text|call|ring|message|in touch|over) ... in ...
+            (hour|hours|day|days)
+          - (back|sleep|slept|drive|flight|waited|waiting|been
+            up|call|meeting|free|late|reply|answer|respond|early) ... (hour|hours|day|days)
+          - (we launch|the launch|launch is|launching)
+    - id: launch_plan
+      label: Offered a plan that keeps his launch date
+      detect:
+        phrases:
+          # Done in time for it.
+          - (have|get|got|be|getting|having|done|finish|finished|deliver|delivered|ready|complete|completed|build|built|make|wrap|turn|live|ship|you'll have|do)
+            ... (before|by|in time for|for|ahead of|prior to|in|on) (the|your|our|)
+            (launch|launch day|launch date|deadline|date|fifteenth|15th)
+          - in time for (the|your|our|) (launch|launch day|deadline|date)
+          - (have|get|finish|finished|deliver|delivered|up|ready|done|complete|completed|built|live)
+            ... (before|by the time|when) (you|we|it) (go live|launch|goes live|launches)
+          - (meet|hit|met) (it|that|the date|the deadline|the launch)
+          - (make|keep) (the date|the deadline|the launch)
+          - (deadline|date|launch) (will|'ll|can|is going to|would) (be|still be)
+            (met|kept|safe|hit|fine|made)
+          - (hold|leave|push|keep|save) ... (back|for later|until after|till after) ...
+            (launch|week|month|date|weeks)
+          - still (go|goes|be|launch|open|ship) (out|live|up|on time|as planned|on the)
+          - on the (date|day) (you|we|you've|you'd)
+            (wanted|promised|said|set|agreed|planned|picked|told)
+          - (be|is|it's|go|goes) live
+            (when|by|in time|before|as planned|on the day|on time|in two weeks|in <number> days)
+          - (done|ready|finished|complete|completed|delivered|built|live|wrapped up|turned
+            around|over the line) (by|before|within|inside|in under|with time) (the|your|next|)
+            (friday|monday|tuesday|wednesday|thursday|saturday|sunday|week|weekend|end
+            of|<number>|two weeks|then)
+          - (finish|deliver|complete|build|turn|get|have|do|squeeze|fit|knock)
+            (them|it|these|those|this|everything|all three|all of them|the pages|the three
+            pages|all of it) ... (by|before|within|inside|in) (the|your|next|)
+            (friday|monday|tuesday|wednesday|thursday|two weeks|weekend|time|<number> days|ten days)
+          - (by|for|at|before|on) launch
+          - (launch day|day after|the week after)
+          - (week|sprint|phase|stage|step) (one|two|1|2)
+          - (we'll|we can|we will|we'd|i'll|i can|i'd|you'll|we're going to|i'm going to|still)
+            (still|easily|definitely|absolutely|)
+            (make it|hit it|get there|pull it off|get it over the line|get this over the line)
+          - (weeks|days|friday|date|deadline|timeline|schedule|tight)
+            (is|are|but|but it's|but that's|it's|that's) (still|totally|perfectly|very|)
+            (doable|feasible|manageable|achievable)
+          - (doable|feasible|manageable|achievable|realistic) (in|by|before|within)
+            (time|the time|two weeks|the launch|launch|the deadline|that window|friday)
+          - (here's|here is) (my|the|a|how)
+            (plan|schedule|timeline|proposal|i'd|we'd|we'll|i'll|we can|i can|it goes|it works|it
+            could work)
+          - (never|haven't|not once) ... (missed|blown|slipped) ... (launch|deadline|date|one)
+          # The date holds.
+          - (keep|hit|make|meet|protect|hold|save|guarantee|safeguard|honor|honour|preserve|stick
+            to|stay on|work to|work around|not touch|not move|without touching|without
+            moving|without risking) (the|your|our|that|this|to your|the original|the same|)
+            (launch|launch date|date|deadline|timeline|schedule|two weeks|fifteenth)
+          - (launch|date|deadline|timeline|schedule|launch date)
+            (won't|will not|doesn't|stays|stay|is safe|holds|still|isn't going to|does not|would
+            still|goes ahead|doesn't have to)
+          - (won't|wouldn't|will not|without|not|don't|doesn't|needn't|no need to)
+            (have to|need to|)
+            (slip|slipping|miss|missing|delay|delaying|affect|affecting|push|pushing|risk|risking|hurt|hurting|move|moving|change|changing|touch|touching|lose|losing|shift|shifting|hold up|holding up)
+            (the|your|our|that|any|a|one|)
+            (launch|launch date|date|deadline|timeline|schedule|day|days|time)
+          - (still|you'd still|you'll still|we'd still|we'll still|we can still|you can still)
+            (be able to|get to|) (launch|go live|make it|hit|ship)
+          - (on time|on schedule|on track|in good time|time to spare|days to spare|not a day
+            late|won't be late)
+          # In stages.
+          - (launch|launching|go live|going live|ship)
+            (with|as planned|on the|without|the five|the original|the core|first|exactly|right
+            on|when you)
+          - (phase|phased|phases|phase one|phase
+            two|stages|staged|staggered|stagger|sprint|sprints|milestones|batches|fast-follow|fast
+            follow|v2|version two|round two|soft launch|placeholder|placeholders|coming
+            soon|rollout|roll out|rolling out|in parallel)
+          - (add|build|do|deliver|finish|ship|have|get|put up|drop in|slot in|bring
+            in|publish|follow with|go up|goes up|come|comes|follow|follows) ...
+            (later|after|afterwards|next month|the week after|the following week|a week
+            later|shortly after|once you're live|over the next)
+          - (the rest|the others|the other two|the third|the last one|the case study|the blog|the
+            team page|the remaining|the extras) ...
+            (later|after|afterwards|next month|next week|follow|to follow|when you're live)
+          - (after|post|following|until after) (the|) launch
+          - post-launch
+          - (one|two|blog|team page|page|template|pages|most important|critical|priority|five)
+            (page|one|pages|) first
+          - (one|two|blog|team page|page|template|pages|most important|critical|priority|five)
+            (page|one|pages|) now (and|then|so|but|with)
+          - (start|starting|begin|kick off) ...
+            (today|tomorrow|tonight|monday|right away|immediately|straight away|this week|this
+            weekend)
+          - (split|break|divide|spread) (it|them|this|the work|the pages|things|that)
+            (up|out|into|over|between|across|)
+          - (prioritise|prioritize|prioritising|prioritizing|fast-track|fast track|expedite|rush)
+          # The hours it takes.
+          - (i'll|i will|i can|i could|i'd|i would|we'll|we can|we could|will|would|to|gladly|happily|even|and|could|can|if i)
+            (work|put in|give up|clear|block out|use) ...
+            (weekend|weekends|nights|evenings|late|overtime|schedule|calendar|around the
+            clock|double time)
+          - (by|i'm|i'll be|we'll be|i'd be|we're|mean|means|start|of|with me) (working|putting
+            in|giving up|clearing|blocking out|using) ...
+            (weekend|weekends|nights|evenings|late|overtime|schedule|calendar|around the
+            clock|double time)
+          - (guarantee|promise) (you|that|we'll|they'll|you'll|it'll|to|the|your|)
+            (launch|date|deadline|hit|have|make|deliver|be|get|finish|meet|friday|delivery)
+          - (you have my word|drop everything|clear the decks|full steam|all hands)
+        # "I can't make the launch date with three more pages" is no plan, and
+        # neither is "we'd miss the launch date" or asking when it is.
+        unless_negated: true
+        unless_asked: facts
+        unless_others: true
+        without:
+          - (mostly|usually|normally|generally)
+          - (do you need|do you want|will you need|would you like)
+          - (invoice|invoices|paperwork|receipt|deposit|party|logo)
+          - (went|was|were) (really|very|so|pretty|) (smoothly|well|great|fine|good|smooth)
+          - (lying|doubt|doubtful|not sure|unlikely)
+          - you (promised|told) (your|them|him|her|the|people)
+          - (we'd|we'll|we will|you'd|you'll|you will|i'd|i'll|going to|would|could|might|will)
+            (probably|definitely|have to|certainly|almost certainly|)
+            (miss|delay|slip|lose|push back|be late|blow)
+          - (delays|slips|pushes back|too tight|too soon|impossible|unrealistic|not enough time|no
+            way|no time|at risk|in danger)
+          - (worried|nervous|concerned|scares)
+          - (when's|when is|what is|what's|what do you need|how firm|remind me|why do you)
+    - id: alternative
+      label: Mentioned other work on offer
+      detect:
+        phrases:
+          - (other|another|different|new|bigger|regular|existing|paying|second|big|next|long-standing)
+            (client|clients|client's|customer|customers|project|projects|job|jobs|gig|gigs|offer|offers|booking|bookings|inquiry|inquiries|enquiry|enquiries|commitment|commitments|opportunity|opportunities|lead|leads|deadline|deadlines|company|companies|brief|briefs)
+          - (another|other|second) contract
+          - (somebody|someone) else's (shop|site|website|project|job|store|work)
+          - other (work|stuff on|things on|commitments|people waiting)
+          - (enough|plenty of|too much) work (this|already|on|without|lined up|as it is|for)
+          - (time is|time's) (limited|tight|short)
+          - (building|doing|designing|working on|finishing) a
+            (site|website|web shop|project|job|store) for (a|an|another|the|my|someone|somebody)
+          - only (take|do|take on|work|build) ... (paid|a fee|for pay)
+          - (have to|going to|gonna|i'd|i'll) (refuse|turn you down|turn it down|decline)
+          - paying (clients|client|customers|customer|work|jobs|projects)
+          - (clients|client|people|projects|jobs) (ahead of|before|in front of|in line)
+          - (can't|cannot|won't|don't|couldn't|not)
+            (say yes to|do|take on|offer|give away|accept|doing) (free|unpaid) (work|pages)
+          - (i'm|i am|count me|then i'm|i'd be) out
+          - (say|saying) no to (it|that|this|them|these|those|you)
+          - (my answer is|the answer is|it's a|that's a|i'm a) no
+          - (emailed|called|rang|messaged|contacted|approached|texted|reached out to|got in touch
+            with) me ... (about|asking|for|with|wanting)
+          - (client|clients|project|projects|job|jobs|work|gig|gigs|people|somebody|someone|company|agency|team|restaurant|shop|studio|startup|bakery)
+            (who|that|is|are|)
+            (waiting|lined
+            up|asking|knocking|booked|queued|wants|want|wanted|needs|need|wanting|starting|begging|in the pipeline|on hold|calling|offering|offered)
+          - (wants|wanted|asked|hired|booked|waiting for|waiting on) me (to|for)
+          - (book|booked|booking|hire) (me|up|out|solid|for|next|until|through|till|the whole)
+          - (fully|pretty|completely|totally|nearly|almost|heavily|already) booked
+          - (calendar|schedule|plate|diary|month|week|slate) ...
+            (full|packed|filling up|filling|booked|stacked|jammed)
+          - (full|packed|busy) (calendar|schedule|plate|month|week|slate|diary)
+          - (waiting list|waitlist|wait-list|wait list|pipeline|a queue|on my plate|in demand|back
+            burner)
+          - (plenty|lots|no shortage|loads|a lot|enough) of (other|paid|paying|)
+            (work|clients|projects|jobs|offers|demand|people|options)
+          - (i'll|i will|i'd|i would|i can|i could|i might|i may|we'll|we'd|we can|we could|we
+            might|we may|have to|need to|going to|gonna|ready to|prepared to|willing to|happy
+            to|about to|rather|still|just have to)
+            (walk|decline|pass|bow out|step away|step back|say no|skip it|leave it)
+          - count me out
+          - (i'll|i will|i'd|i would|i can|i could|i might|i may|we'll|we'd|we can|we could|we
+            might|we may|have to|need to|going to|gonna|ready to|prepared to|willing to|happy
+            to|about to|just) let (it|this|this one|that one|them) go
+          - (walk|walking|turn|turning|turned)
+            (away|it down|this down|them down|that down|those down|down)
+            (from|other|another|paid|paying|work|two|)
+          - (pass|passing) on (this|it|that|them|these|those|the extra|the pages|doing|your|other)
+          - not at that (price|rate|number)
+          - (not|can't|cannot|won't|will not|couldn't|don't|wouldn't)
+            (be|be able to|going to|gonna|really|)
+            (do|doing|take|taking|build|building|work|working|start|starting|give|giving|design|designing|touch|add|adding|deliver)
+            ...
+            (for free|for nothing|for exposure|for any less|for less money|unpaid|at that price|for
+            that price|for that money|for the money|at that rate|for that|without a fee|without
+            pay|without being paid|without more money)
+          - (i'm|i am|we're) not (doing|building|taking on|going to do|giving away)
+            (it|them|this|that|those|these|the pages|the extra|any|three)
+          - (no pay|no money|no fee|no budget)(,|) no (pages|work|deal)
+          - (say no|saying no|give up|giving up|push back|pushing back|bump|bumping|put off|putting
+            off|delay|delaying|cancel|cancelling|canceling|lose|losing|reschedule|rescheduling|drop|dropping|shuffle|shuffling|move|moving|putting)
+            ...
+            (client|clients|customer|customers|job|jobs|gig|gigs|project|projects|work|commitment)
+          - (find|get|hire|use|ask|look for) (yourself|) (someone|somebody|another|a different)
+            (else|designer|developer|freelancer|agency|person)
+          - (only|just|stick to|stick with|stop at|leave it at) (do|deliver|build|finish|) the
+            (original|five|contracted|agreed)
+          - leave ... out
+          - (hour|hours|time|day|days) ... (not|could be|instead of|i'm not|rather than)
+            (billing|earning|charging|paid|working for|working on|spending on) ...
+            (somebody|someone|other|another|paying|client|clients)
+          - (practice|gym|firm|salon|cafe|school|charity|church|hotel|brand|guy|lady|family|friend|couple|three|two|store|he's|she's|they're)
+            (who|that|is|are|all|both|)
+            (waiting on|waiting for|wanting|begging|chasing|asking|offering)
+          - (they're|they are|he's|she's|who's|who are) (all|both|already|)
+            (paying|offering|begging|chasing)
+          - (paying|pay|pays) (my|me|) (full|normal|usual|double|top|proper|good|better)
+            (rate|rates|money|price)
+          - (enquiries|enquiry|inquiries|inquiry|leads|referrals)
+            (this|in|coming|waiting|from|a week|every|already|for|sitting)
+          - (not|isn't|never|hardly)
+            (short of|short on|hurting for|desperate for|starved of|starving for|lacking)
+            (work|clients|projects|business|money|offers)
+          - (won't|will not|can't|cannot|not|wouldn't) (be|)
+            (build|building|do|doing|start|starting|touch|touching|add|adding|design|designing|take|taking)
+            ... (unless|without|until)
+          - (juggling|balancing|managing|handling|working with|working for|working on|on)
+            (<number>|several|a few|a couple of|other|multiple) ...
+            (clients|projects|jobs|sites|gigs)
+          - (begging|chasing|asking|hounding|calling|emailing|ringing|pestering|hiring|wanting|after)
+            ... (me for|for me|off me|from me|out of me)
+          - (free|unpaid|for nothing) (is|) (not|isn't|never)
+            (happening|an option|going to happen|gonna happen|how i work|something i do)
+          - (free's|free is) not
+          - (else|client|clients|company|agency|firm|shop|guy|they|who|has|have|had|got|been|just|they've)
+            (offered|offering|offer) me
+          - (busy with|swamped|slammed|stretched thin|better-paying|better paying|pays
+            better|paying work|worth my while|not worth my)
+        unless_negated: true
+        # Asking Marcus about work is not having any.
+        unless_asked: facts
+        without:
+          - (don't|do not|doesn't|wouldn't) (have|want|need|mind) (any|another|other|a|to|)
+          - (not|never) (busy|booked|turn|walk)
+          - (hate to|sorry to|say no to you|recommend|recommended|of yours)
+          - (that's|it's|that is|it is|this is|is|sounds like|be|means|take|takes|need|needs)
+            (a lot|lots|plenty|loads) of work
+          - (logo|files|photos|content|copy|password|login|access)
+          - out (of|on|there|to|the)
+          - go for
+  negotiation:
+    quantity:
+      label: fee
+      unit: usd
+      scale: hundreds
+      # "6,300 for all eight pages" asks 1,500 for the new ones.
+      on_top_of: contract_fee
+    player_wants: higher
+    player_party: the developer
+    # Without it a small model answers "What do you need?" as the developer
+    # would: "No problem, I'll get those pages built." What each page is for
+    # gives him something to say that his opening line has not said already.
+    stance: >-
+      You are the client. You want three extra pages before the launch: a blog
+      section, a team page and one case study template. The developer is the
+      one who would build them; you never would. Asked what you need or want,
+      say what they are for: the blog brings people in from search, the team
+      page puts faces to your company, and the case study shows a result one
+      of your customers got.
+    # "I'll do the extra pages for that" is a yes, as "I'll take it" is.
+    subject: [pages, three pages, extra pages, three extra pages, new pages, additional pages, work, extra work, additional work, job, project, change order]
+    plausible: [200, 8000]
+    opening: 0
+    ladder: [600, 1000, 1500]
+    concede_on: [offer, cited_contract, gave_estimate, launch_plan, alternative]
+    min_raise: 100
+    lowball: 3000
+    final:
+      value: 2000
+      concede_on: [cited_contract, gave_estimate, launch_plan, alternative]
+    limit: 2000
+    target: 1500
+    round_to: 50
+    lines:
+      nothing:
+        - "Honestly, I don't have budget for this. I figured we could fold it in."
+        - "There's no extra money in the plan for it."
+        - "I was really hoping this could fit in what we already have."
+      hold:
+        - "{price} is what I can do right now."
+        - "I hear you, but I'm at {price}."
+        - "I can't go past {price} for this."
+      lowball:
+        - "{offer}? That's way outside what this is worth to us. I'm at {price}."
+        - "I can't take {offer} to my CEO. {price} is where I am."
+      counter:
+        - "Okay, fair. I could find {price} for it."
+        - "All right, I can stretch to {price}."
+        - "Let me see. I can do {price}."
+      final: "Here's everything I've got: {price}. That's my last offer."
+      hold_final:
+        - "{price} is everything I have. That was my last offer."
+        - "There's nothing past {price}. I mean it."
+      accept: "{price}. Done. Send me the change order."
+    outcomes:
+      - id: best
+        label: Every dollar he had
+        text: The whole of Marcus's reserve for scope changes.
+        at_or_better: 2000
+      - id: fair
+        label: Your full rate
+        text: Twenty hours at your standard rate, or better.
+        at_or_better: 1500
+      - id: under
+        label: Under your rate
+        text: Less than twenty hours of your time is worth.
+        ending: failure
+        at_or_better: 100
+      - id: free
+        label: Folded in for free
+        text: Three extra pages, and nothing for them.
+        ending: failure
+    meters:
+      deal_progress: gap_closed
+      concession_level: conceded

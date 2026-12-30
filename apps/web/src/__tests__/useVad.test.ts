@@ -381,3 +381,170 @@ describe('useVad — threshold range', () => {
     expect(result.current.settings.threshold).toBe(1)
   })
 })
+
+// ---------------------------------------------------------------------------
+// Level monitor (the hands-free loop reads loudness and decides for itself)
+// ---------------------------------------------------------------------------
+
+describe('useVad — level monitor', () => {
+  /** Mount the hook and let its health check on mount settle. */
+  async function mountVad() {
+    const hook = renderHook(() => useVad())
+    await act(async () => {})
+    return hook
+  }
+
+  it('reads nothing before it is started', async () => {
+    const { result } = await mountVad()
+    expect(result.current.readLevel()).toBeNull()
+  })
+
+  it('reads the loudness of the stream once started', async () => {
+    stubAudioContext(0.12)
+    const { result } = await mountVad()
+
+    let started = false
+    act(() => {
+      started = result.current.startLevelMonitor(makeStream())
+    })
+
+    expect(started).toBe(true)
+    expect(result.current.readLevel()).toBeCloseTo(0.12, 5)
+  })
+
+  it('follows the loudness as it changes', async () => {
+    const { audioState } = stubMutableAudio()
+    const { result } = await mountVad()
+    act(() => {
+      result.current.startLevelMonitor(makeStream())
+    })
+
+    audioState.rms = 0.3
+    expect(result.current.readLevel()).toBeCloseTo(0.3, 5)
+    audioState.rms = 0
+    expect(result.current.readLevel()).toBe(0)
+  })
+
+  it('stops measuring and closes its audio context when stopped', async () => {
+    const { mockCtx } = stubAudioContext(0.12)
+    const { result } = await mountVad()
+    act(() => {
+      result.current.startLevelMonitor(makeStream())
+    })
+
+    act(() => {
+      result.current.stopLevelMonitor()
+    })
+
+    expect(mockCtx.close).toHaveBeenCalledOnce()
+    expect(result.current.readLevel()).toBeNull()
+  })
+
+  it('closes the old audio context when started again', async () => {
+    const { mockCtx } = stubAudioContext(0.12)
+    const { result } = await mountVad()
+
+    act(() => {
+      result.current.startLevelMonitor(makeStream())
+      result.current.startLevelMonitor(makeStream())
+    })
+
+    expect(mockCtx.close).toHaveBeenCalledOnce()
+    expect(result.current.readLevel()).toBeCloseTo(0.12, 5)
+  })
+
+  it('reports that it cannot measure when there is no AudioContext', async () => {
+    vi.stubGlobal('AudioContext', undefined)
+    const { result } = await mountVad()
+
+    let started = true
+    act(() => {
+      started = result.current.startLevelMonitor(makeStream())
+    })
+
+    expect(started).toBe(false)
+    expect(result.current.readLevel()).toBeNull()
+  })
+
+  it('reports that it cannot measure when the stream cannot be connected', async () => {
+    const close = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(() => ({
+        createAnalyser: () => makeAnalyser(0.1),
+        createMediaStreamSource: () => {
+          throw new Error('no audio track')
+        },
+        close,
+      })),
+    )
+    const { result } = await mountVad()
+
+    let started = true
+    act(() => {
+      started = result.current.startLevelMonitor(makeStream())
+    })
+
+    expect(started).toBe(false)
+    expect(close).toHaveBeenCalledOnce()
+    expect(result.current.readLevel()).toBeNull()
+  })
+
+  it('wakes a suspended audio context, which would otherwise read as silence', async () => {
+    const resume = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn(() => ({
+        state: 'suspended',
+        resume,
+        createAnalyser: () => makeAnalyser(0.1),
+        createMediaStreamSource: () => ({ connect: vi.fn() }),
+        close: vi.fn().mockResolvedValue(undefined),
+      })),
+    )
+    const { result } = await mountVad()
+    act(() => {
+      result.current.startLevelMonitor(makeStream())
+    })
+
+    result.current.readLevel()
+
+    expect(resume).toHaveBeenCalled()
+  })
+
+  it('leaves silence detection alone: neither stops the other', async () => {
+    const { audioState, flushFrame } = stubMutableAudio()
+    const { result } = await mountVad()
+    const onSilence = vi.fn()
+
+    act(() => {
+      result.current.startSilenceDetection(makeStream(), onSilence)
+      result.current.startLevelMonitor(makeStream())
+    })
+    act(() => {
+      result.current.stopLevelMonitor()
+    })
+
+    // Silence detection is still running: speech, then quiet, still ends it.
+    audioState.rms = 0.5
+    act(() => flushFrame())
+    audioState.rms = 0
+    act(() => flushFrame())
+    act(() => {
+      vi.advanceTimersByTime(2_000)
+    })
+    expect(onSilence).toHaveBeenCalledOnce()
+  })
+
+  it('closes its audio context on unmount', async () => {
+    const { mockCtx } = stubAudioContext(0.12)
+    const { result, unmount } = await mountVad()
+    act(() => {
+      result.current.startLevelMonitor(makeStream())
+    })
+
+    unmount()
+
+    expect(mockCtx.close).toHaveBeenCalled()
+  })
+})

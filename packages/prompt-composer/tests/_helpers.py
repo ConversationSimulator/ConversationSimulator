@@ -12,9 +12,13 @@ from convsim_prompt import (
     NpcPublicPersona,
     PromptComposerInput,
     ResponseStyleOverrides,
+    RubricDimension,
     SafetyPolicy,
     ScenarioData,
+    ScenarioRubric,
     SessionState,
+    StateVariable,
+    StateVariableCue,
     TranscriptEntry,
 )
 
@@ -111,3 +115,96 @@ def make_interview_input(
         max_transcript_turns=6,
         token_budget=4096,
     )
+
+
+def make_interview_rubric() -> ScenarioRubric:
+    """A two-dimension rubric shaped like packs/official/job-interview-basic's."""
+    return ScenarioRubric(
+        rubric_id="interview_rubric",
+        title="Interview Performance Rubric",
+        dimensions=[
+            RubricDimension(
+                id="specificity",
+                name="Specificity",
+                description="Uses concrete examples instead of generic claims.",
+                low="Mostly generic claims.",
+                medium="Some examples but thin details.",
+                high="Specific examples with context, action, and result.",
+                weight=0.6,
+            ),
+            RubricDimension(
+                id="self_awareness",
+                name="Self-awareness",
+                description="Shows reflection and learning.",
+                low="Blames others or avoids weakness.",
+                medium="Acknowledges lessons in simple terms.",
+                high="Owns mistakes and explains growth.",
+                weight=0.4,
+            ),
+        ],
+    )
+
+
+def make_rubric_interview_input(**kwargs) -> PromptComposerInput:
+    """make_interview_input with the scenario's rubric loaded, as a pack scenario has."""
+    inp = make_interview_input(**kwargs)
+    inp.scenario.rubric = make_interview_rubric()
+    return inp
+
+
+def make_interview_state_variables() -> list:
+    """State variables shaped like behavioral_interview's: two authored, one baseline it declares."""
+    return [
+        StateVariable(
+            name="impression", min=0, max=100, max_delta_per_turn=6,
+            description="Maya's overall read of the candidate as a hire.",
+        ),
+        StateVariable(
+            name="specificity_score", min=0, max=100, max_delta_per_turn=15,
+            cues=[StateVariableCue(
+                direction="above", threshold=75,
+                text="The candidate just gave a specific answer. Follow up on it.",
+            )],
+        ),
+        StateVariable(name="rapport", min=0, max=100, max_delta_per_turn=10),
+    ]
+
+
+def make_stateful_interview_input(**kwargs) -> PromptComposerInput:
+    """make_interview_input with state variables of the scenario's own (issue #580)."""
+    inp = make_interview_input(**kwargs)
+    inp.scenario.state_variables = make_interview_state_variables()
+    inp.session_state.variables.update({"impression": 50, "specificity_score": 50})
+    return inp
+
+
+#: A scenario's logic as the prompt carries it: the brief, where things stand
+#: and one turn's ruling, shaped as convsim_core.scenario_logic writes them.
+LOGIC_BRIEF = [
+    "Facts of this conversation. They are fixed: never contradict or change them.",
+    "- Salary band for the role: $120,000",
+    "The salary is being negotiated, and the simulator keeps the numbers, not you.",
+    "- Agree to a deal only when the RULING says ACCEPT.",
+    "In player_moves, mark each of these true only if the player's LATEST line does it.",
+    "- asked_question: The player asks a question about the role or the team.",
+]
+LOGIC_MOVES = ["asked_question", "gave_example"]
+LOGIC_STATE = ["Your salary on the table: $120,000.", "The candidate's last offer: $135,000."]
+LOGIC_RULING = [
+    "In the line below, the candidate offers $130,000. $130,000 is $10,000 HIGHER than your "
+    "salary of $120,000: it is more than you will agree to, so you do NOT accept it.",
+    "Your move: come up from $120,000 to $124,000. Say the figure $124,000 in your reply.",
+]
+
+
+def make_full_interview_input(**kwargs) -> PromptComposerInput:
+    """An input with every optional layer filled: a rubric, state, a fired event, logic."""
+    inp = make_stateful_interview_input(**kwargs)
+    inp.scenario.rubric = make_interview_rubric()
+    inp.scenario_event_instructions = ["Maya is losing confidence. Begin wrapping up."]
+    inp.scenario.logic_brief = list(LOGIC_BRIEF)
+    inp.scenario.logic_moves = list(LOGIC_MOVES)
+    inp.scenario.logic_rules_each_turn = True
+    inp.logic_state = list(LOGIC_STATE)
+    inp.logic_ruling = list(LOGIC_RULING)
+    return inp

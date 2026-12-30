@@ -52,8 +52,10 @@ class DemoScenario:
     scenario_id: str
 
 
-# Display order is the order players see on the demo Home screen: the most
-# universally relatable conversation first, the language-practice showcase last.
+# Display order is the order players see on Home: the most universally relatable
+# conversation first, the language-practice showcase last. The full app's Home
+# opens on the same five (``featured_scenario_ids`` in ``GET /api/health``), with
+# the rest of its library one click away.
 DEMO_SCENARIOS: tuple[DemoScenario, ...] = (
     DemoScenario("official.job_interview_basic", "behavioral_interview"),
     DemoScenario("official.everyday_negotiation", "used_car_negotiation"),
@@ -133,8 +135,8 @@ def resolve_demo_model_id(conn: sqlite3.Connection, config: Any) -> Optional[str
 
     ``CONVSIM_DEMO_MODEL_ID`` pins it explicitly — that is how a demo build
     ships on the registry's smaller ``role: lightweight`` tier
-    (``qwen3-1.7b-instruct-q8_0``) instead; a demo build carries the pin from
-    release.yml's ``demo_model_id`` input. Otherwise the registry's
+    (``qwen3-1.7b-instruct-q8_0``) instead; a packaged demo has the pin
+    compiled into its desktop shell. Otherwise the registry's
     ``role: starter`` entry is used, which is deliberately still the default:
     the lightweight tier has not been played through the five demo
     conversations, and an incoherent NPC is a worse demo than a longer
@@ -160,10 +162,9 @@ def resolve_demo_model_id(conn: sqlite3.Connection, config: Any) -> Optional[str
             # In the registry, but not downloadable: `user-supplied-gguf` stands
             # for a file the player brings, so it carries no URL and no
             # checksum. The demo offers no second model, so every install would
-            # fail at the download stage with nothing to fall back to. The build
-            # gates (build.rs, release.yml) refuse this too, but they only cover
-            # a packaged build and a CI dispatch — this is the one place every
-            # way of setting the variable passes through.
+            # fail at the download stage with nothing to fall back to. build.rs
+            # refuses this too, but that only covers a packaged build — this is
+            # the one place every way of setting the variable passes through.
             logger.error(
                 "CONVSIM_DEMO_MODEL_ID=%r has no download URL in the model registry "
                 "(it is the user-supplied placeholder, not a downloadable tier); "
@@ -238,10 +239,14 @@ def edition_info(conn: sqlite3.Connection, config: Any) -> dict[str, Any]:
     """
     if not is_demo(config):
         return {"edition": FULL_EDITION, "demo": None}
+    from convsim_core.services.bundled_model_service import demo_model_bundled
+
     return {
         "edition": DEMO_EDITION,
         "demo": {
             "model_id": resolve_demo_model_id(conn, config),
+            # True when the model came with the install: the UI then offers no download.
+            "model_bundled": demo_model_bundled(conn, config),
             "scenario_ids": list(DEMO_SCENARIO_IDS),
             "pack_ids": list(DEMO_PACK_IDS),
         },

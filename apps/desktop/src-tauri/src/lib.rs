@@ -52,11 +52,8 @@ fn build_demo_model_id() -> Option<&'static str> {
 /// compiled with a pinned model.
 ///
 /// Returned as pairs rather than set on the `Command` inline so a test can prove
-/// the pin actually reaches the child. It did not on this feature's first pass:
-/// `build.rs` baked the value in, `build_demo_model_id` read it back, and
-/// nothing passed it on — a demo built with `demo_model_id:
-/// qwen3-1.7b-instruct-q8_0` compiled clean, passed Validate, and installed the
-/// registry starter anyway.
+/// the pin actually reaches the child: a pin that is baked in but not passed on
+/// builds cleanly and installs the registry starter anyway.
 fn core_edition_env(
     edition: Option<&'static str>,
     demo_model_id: Option<&'static str>,
@@ -779,8 +776,7 @@ fn resolve_core_executable(
     // 2. Bundled runtime dir (Steam / packaged builds).
     if let Some(dir) = bundled_runtime_dir {
         for name in CORE_BINARY_NAMES {
-            let p = Path::new(dir).join(name);
-            if p.exists() {
+            if let Some(p) = core_at(&Path::new(dir).join(name)) {
                 return Ok(p);
             }
         }
@@ -789,8 +785,7 @@ fn resolve_core_executable(
     // 3. Tauri resource directory (adjacent to the app bundle).
     if let Some(res) = resource_dir {
         for rel in CORE_RESOURCE_RELATIVE_PATHS {
-            let p = res.join(rel);
-            if p.exists() {
+            if let Some(p) = core_at(&res.join(rel)) {
                 return Ok(p);
             }
         }
@@ -802,6 +797,20 @@ fn resolve_core_executable(
     }
 
     Err(CORE_NOT_FOUND_MESSAGE.to_string())
+}
+
+/// The core at `path`: the executable itself, or, for a PyInstaller one-folder
+/// build (`convsim-core/convsim-core` plus its `_internal/` libraries, which
+/// the Mac App Store edition ships because a one-file build unpacks unsigned
+/// code at launch and the App Sandbox will not load it), the executable inside.
+fn core_at(path: &Path) -> Option<PathBuf> {
+    if path.is_dir() {
+        return CORE_BINARY_NAMES
+            .iter()
+            .map(|name| path.join(name))
+            .find(|inner| inner.is_file());
+    }
+    path.exists().then(|| path.to_path_buf())
 }
 
 /// `which convsim-core` / `where convsim-core`, for dev builds run from a venv.
@@ -1007,6 +1016,42 @@ fn restart_backoff(attempt: u32) -> Duration {
     Duration::from_secs(1u64 << attempt.saturating_sub(1).min(3))
 }
 
+/// Folder a store build carries beside the app or in its package, holding the model.
+const BUNDLED_MODEL_DIR: &str = "bundled-model";
+/// Folder a store build carries beside the app or in its package, holding voice.
+const BUNDLED_VOICE_DIR: &str = "bundled-voice";
+
+/// The folder with the model that shipped in this install, when there is one.
+///
+/// Steam puts it at the root of the install, outside anything code-signed: next
+/// to the executable on Windows (where the resource directory is that folder,
+/// as in the Microsoft Store package), next to the `.app` on macOS, and next to
+/// the AppImage on Linux, whose resource directory is inside the read-only
+/// mount and whose own path the AppImage runtime puts in `APPIMAGE`. The Mac
+/// App Store app carries it in its own `Contents/Resources`.
+fn bundled_model_dir(resource_dir: Option<&Path>, appimage: Option<&str>) -> Option<PathBuf> {
+    bundled_dir(BUNDLED_MODEL_DIR, resource_dir, appimage)
+}
+
+/// A folder a store build ships in the install, looked for in the same places
+/// as the model's (see `bundled_model_dir`).
+fn bundled_dir(name: &str, resource_dir: Option<&Path>, appimage: Option<&str>) -> Option<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(image) = appimage.filter(|s| !s.is_empty()) {
+        roots.extend(Path::new(image).parent().map(Path::to_path_buf));
+    }
+    if let Some(res) = resource_dir {
+        if res.ends_with("Contents/Resources") {
+            roots.extend(res.ancestors().nth(3).map(Path::to_path_buf));
+        }
+        roots.push(res.to_path_buf());
+    }
+    roots
+        .into_iter()
+        .map(|root| root.join(name))
+        .find(|dir| dir.is_dir())
+}
+
 /// Spawn convsim-core with the environment the packaged engine needs.
 fn spawn_core(
     app: &AppHandle,
@@ -1059,7 +1104,22 @@ fn spawn_core(
         cmd.env(key, value);
     }
 
-    // The release version the player is running (issue #490). release.yml
+    // Store builds ship the recommended model in the install, so first launch
+    // has nothing to download. The engine verifies the file before using it.
+    let appimage = std::env::var("APPIMAGE").ok();
+    if let Some(dir) = bundled_model_dir(resource_dir.map(|p| p.as_path()), appimage.as_deref()) {
+        cmd.env("CONVSIM_BUNDLED_MODEL_DIR", dir);
+    }
+    // And voice (speech engine, Whisper, Kokoro), so speaking needs no download either.
+    if let Some(dir) = bundled_dir(
+        BUNDLED_VOICE_DIR,
+        resource_dir.map(|p| p.as_path()),
+        appimage.as_deref(),
+    ) {
+        cmd.env("CONVSIM_BUNDLED_VOICE_DIR", dir);
+    }
+
+    // The release version the player is running (issue #490). The release build
     // stamps tauri.conf.json's `version` from the release tag, but the
     // PyInstaller-built core only knows its own package version, so its
     // diagnostics reported `app: 0.1.0` for every build. Hand it the real
@@ -1734,7 +1794,8 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init());
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_clipboard_manager::init());
     if updater_enabled {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
@@ -2051,9 +2112,8 @@ mod tests {
         // The pin is only worth anything if it arrives. build.rs bakes
         // CONVSIM_DEMO_MODEL_ID into the binary and the engine reads it from its
         // own environment, so a demo that spawns convsim-core without it installs
-        // the registry's starter instead — silently, with every build-time check
-        // green and the store copy still quoting the pinned tier's size. That is
-        // exactly what happened on this feature's first pass.
+        // the registry's starter instead, silently, with every build-time check
+        // green.
         let env = core_edition_env(Some("demo"), Some("qwen3-1.7b-instruct-q8_0"));
         assert_eq!(
             env,
@@ -2270,6 +2330,41 @@ mod tests {
     }
 
     #[test]
+    fn the_bundled_model_is_found_beside_the_app_on_every_platform() {
+        let dir = scratch_dir("bundled-model");
+        let model = dir.join(BUNDLED_MODEL_DIR);
+        let contents = dir.join("Demo.app").join("Contents").join("Resources");
+        let image = dir.join("ConversationSimulator.AppImage");
+        std::fs::create_dir_all(&contents).expect("create bundle");
+
+        // No model in the install: nothing is handed to the engine.
+        assert_eq!(bundled_model_dir(Some(dir.as_path()), None), None);
+
+        std::fs::create_dir_all(&model).expect("create model dir");
+        // Windows: the resource directory is the install root.
+        assert_eq!(bundled_model_dir(Some(dir.as_path()), None), Some(model.clone()));
+        // macOS: beside the .app.
+        assert_eq!(bundled_model_dir(Some(&contents), None), Some(model.clone()));
+        // Linux: beside the AppImage.
+        assert_eq!(
+            bundled_model_dir(Some(Path::new("/tmp/.mount_x/usr")), image.to_str()),
+            Some(model)
+        );
+    }
+
+    #[test]
+    fn the_voice_folder_is_found_where_the_model_folder_is() {
+        let dir = scratch_dir("bundled-voice");
+        let contents = dir.join("Demo.app").join("Contents").join("Resources");
+        std::fs::create_dir_all(&contents).expect("create bundle");
+        assert_eq!(bundled_dir(BUNDLED_VOICE_DIR, Some(&contents), None), None);
+        let voice = dir.join(BUNDLED_VOICE_DIR);
+        std::fs::create_dir_all(&voice).expect("create voice dir");
+        assert_eq!(bundled_dir(BUNDLED_VOICE_DIR, Some(dir.as_path()), None), Some(voice.clone()));
+        assert_eq!(bundled_dir(BUNDLED_VOICE_DIR, Some(&contents), None), Some(voice));
+    }
+
+    #[test]
     fn the_bundled_runtime_dir_is_preferred_over_the_resource_dir() {
         let dir = scratch_dir("bundled");
         let runtimes = dir.join("runtimes");
@@ -2285,6 +2380,32 @@ mod tests {
         )
         .expect("resolved");
         assert_eq!(found, runtimes.join("convsim-core"));
+    }
+
+    #[test]
+    fn a_one_folder_core_is_found_inside_its_folder() {
+        // PyInstaller one-folder output, as the Mac App Store edition ships it.
+        let dir = scratch_dir("resource-onedir");
+        let resources = dir.join("resources");
+        let folder = resources.join("bin").join("convsim-core");
+        let expected = folder.join("convsim-core");
+        touch(&expected);
+        touch(&folder.join("_internal").join("libpython3.11.dylib"));
+
+        let found =
+            resolve_core_executable(None, None, Some(&resources), || None).expect("resolved");
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn an_empty_core_folder_is_not_mistaken_for_the_core() {
+        let dir = scratch_dir("resource-empty-onedir");
+        let resources = dir.join("resources");
+        std::fs::create_dir_all(resources.join("bin").join("convsim-core")).expect("mkdir");
+
+        let err = resolve_core_executable(None, None, Some(&resources), || None)
+            .expect_err("a folder without the executable is not the core");
+        assert_eq!(err, CORE_NOT_FOUND_MESSAGE);
     }
 
     #[test]

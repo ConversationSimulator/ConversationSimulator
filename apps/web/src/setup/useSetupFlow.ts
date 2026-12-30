@@ -28,6 +28,12 @@ export type SetupFlowStep =
   | 'gguf-path'
   | 'load-error'
 
+/** What the player asked for before the 'loading' step looks at the machine. */
+export type SetupIntent = 'set-me-up' | 'ollama' | 'gguf'
+
+/** Link state for "get the model that came with the app ready": pressing the link is the choice. */
+export const GET_INCLUDED_MODEL_READY = { getIncludedModelReady: true }
+
 /**
  * Check IDs that represent genuine blockers requiring a human decision.
  * Auto-fixable checks (engine, model, packs) are resolved silently by the
@@ -109,6 +115,8 @@ export function pickRecommendedModel(models: ModelsResponse, isDemo: boolean): M
 export function useSetupFlow(
   initialStep: SetupFlowStep,
   initialInstallId?: number,
+  /** What the player already chose on the page before, for a flow that opens on 'loading'. */
+  initialIntent: SetupIntent | null = null,
 ): UseSetupFlowReturn {
   const navigate = useNavigate()
   // Demo edition (issue #495): the engine serves exactly one registry model
@@ -149,7 +157,7 @@ export function useSetupFlow(
 
   // Tracks what the user chose on the welcome screen so the loading step can
   // route to the right destination without exposing the detail as UI state.
-  const intentRef = useRef<'set-me-up' | 'ollama' | 'gguf' | null>(null)
+  const intentRef = useRef<SetupIntent | null>(initialIntent)
 
   const stepHeadingRef = useRef<HTMLHeadingElement>(null)
   const isInitialStep = useRef(true)
@@ -174,7 +182,12 @@ export function useSetupFlow(
   // Fetch models + preflight when entering loading step, then route based on intent
   useEffect(() => {
     if (step !== 'loading') return
+    // Set once the player has left the page: an install nobody is looking at
+    // must not start then. It also keeps one answer per visit where React
+    // mounts a page twice (the dev server), so the choice is used up once.
+    let left = false
     void Promise.all([api.getModels(), api.preflight()]).then(async ([modelsResult, preflightRes]) => {
+      if (left) return
       if (!modelsResult.ok) {
         setLoadError(modelsResult.error)
         setStep('load-error')
@@ -235,9 +248,11 @@ export function useSetupFlow(
 
       setStep('choose')
     }).catch((err: unknown) => {
+      if (left) return
       setLoadError({ kind: 'network', message: err instanceof Error ? err.message : 'Failed to load model information.' })
       setStep('load-error')
     })
+    return () => { left = true }
   }, [step])
 
   // Resume path: the wizard can open straight on 'installing' with a job id
@@ -268,19 +283,22 @@ export function useSetupFlow(
     if (step !== 'installing' || setupInstallJob == null) return
     const { status } = setupInstallJob
     if (status === 'complete') {
-      // The real model is live. Land the player in the library — one click from
-      // their first real conversation (issue #473: no tutorial gate in between).
-      // The demo's five conversations live on Home instead.
+      // The real model is live. Land the player on Home, which opens on
+      // conversations to start: one click from their first real one (issue
+      // #473: no tutorial gate in between), in either edition.
       void markFirstRunComplete().then(() => {
-        navigate(isDemo ? '/' : '/library')
+        navigate('/')
       })
     } else if (status === 'failed' || status === 'cancelled') {
+      // Carry the engine's error_code with the message: InstallingStep decides
+      // which recovery panel to show from the code, not from the prose.
       setActionError({
         kind: 'http-error',
         message: setupInstallJob.error_message ?? 'Install failed. Please try again.',
+        code: setupInstallJob.error_code ?? undefined,
       })
     }
-  }, [step, setupInstallJob, navigate, isDemo])
+  }, [step, setupInstallJob, navigate])
 
   // Auto-run benchmark once on entering the 'benchmark' step
   useEffect(() => {
@@ -363,13 +381,13 @@ export function useSetupFlow(
     setActionError(null)
     const reg = await api.registerGguf({ path: trimmed })
     if (!reg.ok) { setActionError(reg.error); setActionLoading(false); return }
-    // AWAIT the engine start (it returns once the model is loaded) so the
-    // benchmark step never races a half-started engine. "Already running"
-    // (409) is success for our purposes; any other failure is surfaced here
-    // instead of as a confusing benchmark error one screen later.
-    const sidecar = await api.startSidecar(trimmed)
-    if (!sidecar.ok && sidecar.error.status !== 409) {
-      setActionError(sidecar.error)
+    // Selecting it loads it, in place of the model the engine has, and
+    // answers once it is loaded: the benchmark never races a half-started
+    // engine or measures the model from before, and a file the engine cannot
+    // run is said to be one here and not one screen later.
+    const used = await api.useModel({ runtime_id: 'llama_cpp', model_id: reg.data.file_path })
+    if (!used.ok) {
+      setActionError(used.error)
       setActionLoading(false)
       return
     }

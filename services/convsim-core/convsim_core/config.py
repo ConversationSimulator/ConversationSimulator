@@ -91,6 +91,11 @@ class ServiceConfig(BaseSettings):
     cache_dir: str = _DEFAULT_CACHE_DIR
     crash_bundles_dir: str = _DEFAULT_CRASH_BUNDLES_DIR
     models_dir: str = str(_DATA_ROOT / "models" / "llm")
+    # Where a one-click voice install puts the speech engine and its Whisper
+    # and Kokoro models (convsim_core/voice). Unset = a `voice` folder beside
+    # the LLM models folder, so voice follows a player who keeps their models
+    # on another drive. Set CONVSIM_VOICE_DIR to put it somewhere else.
+    voice_dir: Optional[str] = None
     lan_access_enabled: bool = False
     runtime_id: str = "fake"
     stt_worker_id: str = "whisper_cpp"
@@ -109,13 +114,19 @@ class ServiceConfig(BaseSettings):
     # itself lives in convsim_core/edition.py.
     edition: Literal["full", "demo"] = "full"
     # Registry id of the model the demo edition installs. Unset = the registry's
-    # `role: starter` entry (Qwen3 4B today). Set CONVSIM_DEMO_MODEL_ID to point
-    # the demo at the smaller `role: lightweight` tier (qwen3-1.7b-instruct-q8_0)
-    # once it clears the demo quality bar — no code change required. A packaged
-    # demo build carries the value from release.yml's `demo_model_id` input,
-    # baked into the Tauri shell and handed over at launch. Ignored outside the
-    # demo edition.
+    # `role: starter` entry (Qwen3 4B Instruct 2507 today). Set
+    # CONVSIM_DEMO_MODEL_ID to point the demo at the smaller `role: lightweight`
+    # tier once it clears the demo quality bar — no code change required. A
+    # packaged demo build has the value compiled into the desktop shell, which
+    # hands it over at launch. Ignored outside the demo edition.
     demo_model_id: Optional[str] = None
+    # Folder in a store build that holds the recommended model as
+    # <registry id>.gguf. Set by the Tauri shell when the folder exists.
+    # Read-only to this app. See convsim_core/services/bundled_model_service.py.
+    bundled_model_dir: Optional[str] = None
+    # CONVSIM_BUNDLED_VOICE_DIR (the voice install a store build ships) is read
+    # from the environment by convsim_core.voice.catalog.bundled_voice_root,
+    # as CONVSIM_BUNDLED_RUNTIME_DIR is for the engine; it is not a setting.
 
     @model_validator(mode="after")
     def _reject_wildcard_bind(self) -> "ServiceConfig":
@@ -125,6 +136,12 @@ class ServiceConfig(BaseSettings):
                 "Set CONVSIM_LAN_ACCESS_ENABLED=true to enable LAN access "
                 "and specify an explicit LAN IP address."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _default_voice_dir(self) -> "ServiceConfig":
+        if not self.voice_dir:
+            self.voice_dir = str(Path(self.models_dir).parent / "voice")
         return self
 
     @property

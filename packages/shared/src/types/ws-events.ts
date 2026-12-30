@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { SessionState, EndingType } from './session.js';
+import type { TurnStage, TurnTiming } from './metrics.js';
+import type { LogicView } from './logic.js';
 
 /** Base fields present on every WebSocket event. */
 export interface WsEventBase {
@@ -18,10 +20,34 @@ export interface WsSessionStateEvent extends WsEventBase {
     state: SessionState;
     state_vars?: Record<string, number>;
     ending_type?: EndingType | null;
+    /** Where the scenario's rules stand; null or absent without rules. */
+    logic?: LogicView | null;
   };
 }
 
-/** A single streamed token from the NPC text generation. */
+/**
+ * Which stage a running turn is in (issue #538), and how far the engine has
+ * read the prompt when it says so. Sent on every stage change and on every
+ * prompt-reading progress report. `elapsed_ms` is measured from the moment
+ * the turn request reached the core.
+ */
+export interface WsTurnProgressEvent extends WsEventBase {
+  type: 'turn.progress';
+  payload: {
+    stage: TurnStage;
+    /** Prompt tokens processed of total, and how many came from cache; null when the engine gave no count. */
+    prompt: { processed: number | null; total: number | null; cached: number | null } | null;
+    output_tokens: number;
+    elapsed_ms: number;
+  };
+}
+
+/**
+ * One checked sentence of the NPC's line (issue #538). Each `text` is an exact
+ * slice of the line, released only once the line so far has passed the output
+ * check; concatenating every `npc.token` of a turn reproduces the committed
+ * line, and nothing shown is ever withdrawn.
+ */
 export interface WsNpcTokenEvent extends WsEventBase {
   type: 'npc.token';
   payload: {
@@ -29,23 +55,40 @@ export interface WsNpcTokenEvent extends WsEventBase {
   };
 }
 
-/** The NPC has finished generating its response. */
+/**
+ * The NPC's spoken line is complete. The turn is still being written — its
+ * state change, emotion and flags arrive on `scenario.state_delta` at commit —
+ * but the player can read (and reply to) the whole line now.
+ */
 export interface WsNpcFinalEvent extends WsEventBase {
   type: 'npc.final';
   payload: {
     content: string;
-    emotion: string;
-    state_delta: Record<string, number>;
-    event_flags: string[];
+    /** Not known when the line closes; present only on events from older servers. */
+    emotion?: string;
+    state_delta?: Record<string, number>;
+    event_flags?: string[];
   };
 }
 
-/** Scenario state variables changed as a result of the turn. */
+/** The turn committed: the state change the reply produced, and the rest of the turn's bookkeeping. */
 export interface WsScenarioStateDeltaEvent extends WsEventBase {
   type: 'scenario.state_delta';
   payload: {
     delta: Record<string, number>;
     state_vars: Record<string, number>;
+    turn_number?: number;
+    emotion?: string;
+    event_flags?: string[];
+    triggered_scenario_events?: string[];
+    /** What each of those changed, in the scenario author's words, by event id. */
+    scenario_event_labels?: Record<string, string>;
+    ending_type?: EndingType | null;
+    /** True when the turn was built from released words plus whatever bookkeeping completed (#538). */
+    salvaged?: boolean;
+    timing?: TurnTiming | null;
+    /** Where the scenario's rules stand after this turn; null or absent without rules. */
+    logic?: LogicView | null;
   };
 }
 
@@ -92,14 +135,29 @@ export interface WsSttFinalEvent extends WsEventBase {
   payload: { text: string; confidence: number };
 }
 
-/** A synthesized sentence chunk from the local TTS cache. */
+/**
+ * One sentence of the character's reply, to be spoken.
+ *
+ * With voice on, the core sends one of these as each sentence of a reply is
+ * released, while the rest of the turn is still being written (issue #544).
+ * `audio_path` says where the sentence's audio will be served from; a request
+ * there waits until it is synthesised. The turn's REST response lists the same
+ * sentences at the same addresses, so a client plays each address once,
+ * whichever delivers it first.
+ */
 export interface WsTtsAudioChunkEvent extends WsEventBase {
   type: 'tts.audio_chunk';
   payload: {
     /** Zero-based position of this chunk within the utterance. */
     chunk_index: number;
-    /** Total number of chunks for this utterance. */
-    total_chunks: number;
+    /** Total number of chunks for this utterance; absent while it is still being written. */
+    total_chunks?: number;
+    /** The turn the sentence belongs to (0 is the opening line). */
+    turn_number?: number;
+    /** Where the sentence's audio is served from, relative to `/api`. */
+    audio_path?: string;
+    /** True while the sentence is still being synthesised. */
+    pending?: boolean;
     /** Sentence text (always present; use as fallback when cache_path is null). */
     text: string;
     /** Voice used for synthesis. */
@@ -121,6 +179,7 @@ export interface WsTtsAudioChunkEvent extends WsEventBase {
 /** Union of all WebSocket event shapes. */
 export type WsEvent =
   | WsSessionStateEvent
+  | WsTurnProgressEvent
   | WsNpcTokenEvent
   | WsNpcFinalEvent
   | WsScenarioStateDeltaEvent

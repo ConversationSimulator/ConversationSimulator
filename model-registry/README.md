@@ -3,7 +3,8 @@
 
 Curated registry of local LLM models that Conversation Simulator supports.
 
-Models are **not bundled** in this repository. The registry provides metadata
+Models are **not kept** in this repository; store builds ship the starter entry
+(see `docs/model-download-policy.md`). The registry provides metadata
 so the in-app model manager can display download options, license disclosures,
 hardware requirements, and checksum verification before the user downloads.
 
@@ -17,6 +18,18 @@ The primary registry file. Each entry includes:
 - Download provider, URL pinned to a specific repo revision, and SHA-256 checksum
 - Runtime configuration defaults (context length, temperature, top-p)
 
+The `runtime.llama_cpp` defaults are all used. `context_length` sizes the
+engine's context when the app launches it. `temperature_default` and
+`top_p_default` are the sampling a conversation on that model is sent with:
+each NPC turn, its repair and retry calls, and the debrief. The model is the
+file the app starts the engine on, matched to its entry the same way as for
+`context_length`, whether or not a selection is saved. A model whose entry
+leaves one out, a GGUF you registered yourself, and a llama-server you
+started on a data directory with no install record of its file are sent at
+temperature 0.8 and the llama.cpp adapter's top-p (0.95 unless
+`CONVSIM_LLAMA_CPP_TOP_P` sets it); `docs/runtime-adapters.md` has the
+details. The model benchmark keeps its fixed temperature of 0.
+
 All registry-managed models have a verified 64-character lowercase SHA-256
 hex digest and a Hugging Face URL pinned to a specific commit SHA.  The app
 refuses to start a download if either field is missing or equals `PENDING`.
@@ -26,40 +39,29 @@ refuses to start a download if either field is missing or equals `PENDING`.
 | Tier         | Model                              | Size    | Min VRAM |
 | ------------ | ---------------------------------- | ------- | -------- |
 | Lightweight  | Qwen3 1.7B Instruct Q8\_0          | 1.8 GB  | 3 GB     |
-| Starter      | Qwen3 4B Instruct Q4\_K\_M         | 2.5 GB  | 4 GB     |
+| Starter      | Qwen3 4B Instruct 2507 Q4\_K\_M    | 2.5 GB  | 4 GB     |
 | Standard     | Qwen3 8B Instruct Q4\_K\_M         | 5.0 GB  | 6 GB     |
 | High-quality | Qwen3 14B Instruct Q4\_K\_M        | 9.0 GB  | 10 GB    |
 | High-quality | Mistral Small 3.1 24B Q4\_K\_M     | 14.3 GB | 16 GB    |
 | User-supplied | Any GGUF                          | varies  | varies   |
 
-**Starter** is the recommendation: it is what the first-run wizard installs and
-what the demo edition ships, and exactly one entry may carry `role: starter` —
-both of those resolve "the starter tier", so a second one would make the pick
-depend on file order (`test_exactly_one_starter_tier` enforces it).
+**Starter** is the recommendation: setup installs it, store builds ship it and the
+demo plays it. Exactly one entry may carry `role: starter`, because each of
+those looks up "the starter" (`test_exactly_one_starter_tier` enforces it).
 
-**Lightweight** is the tier below it: the shortest download, and the only entry
-that fits in VRAM on a 3 GB-VRAM or integrated-graphics machine (nothing
-refuses such a machine the starter — llama.cpp offloads what fits and runs the
-rest on the CPU — but that is minute-long turns) — at a cost in NPC coherence,
-because a 1.7B model is less consistent than the 4B at the structured output an
-NPC turn and a scored debrief need. Never a recommendation: the setup flow
-offers the starter, and the other tiers are reached deliberately (a demo
-build's `CONVSIM_DEMO_MODEL_ID`, `POST /api/setup/install`, or downloading the
-pinned file and registering it with **Use a GGUF file**). Qwen publishes the
-1.7B as Q8_0 only, which is also the quantisation to want for a model this
-small: Q8_0 is near-lossless, so the trade is purely 1.7B-versus-4B.
+**Lightweight** is the smallest download and the only entry that fits a 3 GB
+graphics card. A 1.7B model is less reliable than the 4B at the structured
+output an NPC turn and a scored debrief need, so no screen offers it. A player
+can download the pinned file and select it as a local GGUF file.
 
 ### Demo edition
 
 The free Steam Next Fest demo installs exactly one model: the `role: starter`
 entry above, unless `CONVSIM_DEMO_MODEL_ID` names another registry id. A demo
-build takes that value from `release.yml`'s `demo_model_id` input, which checks
-it against this registry before anything is compiled.
-
-Pointing it at the lightweight tier is how the demo would ship on a smaller,
-faster model — no code change, but the candidate has to clear the play-test in
-[`docs/steam-next-fest-demo.md`](../docs/steam-next-fest-demo.md) first. Until
-it does, the demo ships the starter.
+build takes that variable at compile time and refuses an id that is not a
+downloadable entry here. See
+[`docs/steam-next-fest-demo.md`](../docs/steam-next-fest-demo.md) for the
+quality gate a candidate must clear first.
 
 ## Mirror and fallback policy
 

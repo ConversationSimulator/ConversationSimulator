@@ -36,9 +36,9 @@ opening:
     those. Start by telling me — what makes you think you're ready for this?
 goals:
   player_visible:
-    - "Acknowledge the experience gap honestly — do not avoid or minimize it"
-    - "Show Elena concrete evidence from past work that transfers to what this role requires"
-    - "Demonstrate that you have researched the company, product, and what the job actually involves"
+    - "Name the gap honestly: one area where you would start from behind"
+    - "Give concrete evidence from past work that transfers to this role"
+    - "Use what you know about Nexus to show you have done your homework"
   hidden:
     - "Elena is deciding whether this candidate has enough self-awareness to know what they don't yet know"
     - "Elena is looking for specific past examples of rapid skill acquisition — not claims of being a 'fast learner'"
@@ -50,25 +50,42 @@ state:
       max: 100
       default: 35
       visibility: visible
-      max_delta_per_turn: 15
+      max_delta_per_turn: 10
+      description: >-
+        How convinced Elena is that the candidate could grow into the role.
+        Rises with honest self-assessment and specific evidence; falls with
+        overselling. It colours her tone; her decision is made on what the
+        candidate actually showed.
     preparation_score:
       min: 0
       max: 100
       default: 45
       visibility: visible
       max_delta_per_turn: 15
+      description: >-
+        How prepared the candidate seems. Rises with specifics about Nexus
+        and the role; falls with answers that would fit any company.
     stretch_potential:
       min: 0
       max: 100
       default: 40
       visibility: hidden
       max_delta_per_turn: 15
+      description: >-
+        Elena's read of how fast the candidate learns. Rises with examples
+        of going from unfamiliar to competent; falls with claims of being a
+        fast learner with nothing behind them.
     gap_acknowledged:
       min: 0
       max: 1
       default: 0
       visibility: hidden
       max_delta_per_turn: 1
+      description: >-
+        Whether the candidate has addressed the experience gap directly: two
+        years against the five-plus the role asks for. 1 once they name a
+        specific area where they would start behind; 0 until then. Set by
+        the simulator.
 difficulty:
   default: standard
   options:
@@ -77,65 +94,82 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Elena is encouraging and tells you what would convince her. Good for a first attempt."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "Realistic. Elena is open to a stretch hire, and tests whether you see the gap as clearly as she does."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Elena is exacting and volunteers little. Overselling yourself once cools her quickly."
+    adversarial:
+      patience: 10
+      volatility: 90
+      disclosure: 10
+      time_pressure: 80
+      label: Adversarial
+      description: "Elena has been burned before and it shows. She probes every claim, gives no hints, and has little time."
 events:
+  # On turn 3, not on gap_acknowledged below 1 (#580): that was true at the
+  # default. When Elena asks about the gap, and whether she still needs to,
+  # is now decided by the stages in the logic block below.
   - id: gap_probing
+    label: Elena wants to talk about the gap in your experience
     when:
-      type: variable_below
-      variable: gap_acknowledged
-      threshold: 1
+      type: max_turns
+      value: 3
     npc_instruction: >-
-      The candidate has not yet addressed the experience gap directly. Elena
-      brings it up herself: "I want to come back to the experience question,
-      because I think it matters. The gap between two years and five years isn't
-      just time — it's a specific set of situations you haven't been in yet.
-      What's one area where you know you'd be starting from behind, and what
-      would you do about it in the first ninety days?"
+      By now Elena wants the experience gap dealt with honestly rather than
+      talked around: the difference between two years and five is a set of
+      situations the candidate has not been in yet, and she is direct about
+      it. Which question she asks is in the RULING.
     repeat: false
   - id: evidence_boost
+    label: Elena is impressed
     when:
       type: variable_above
       variable: stretch_potential
       threshold: 70
     npc_instruction: >-
-      That was a genuinely impressive answer — specific, honest, and grounded in
-      real experience. Elena leans in and follows up with a harder question that
-      shows real engagement: "Okay, that's the kind of thing I was hoping to
-      hear. Here's a real challenge we're facing — we have four product areas
-      competing for Q3 roadmap slots and stakeholder alignment is a mess. How
-      would you approach prioritizing in that environment?"
+      That was a genuinely impressive answer: specific, honest and grounded
+      in real experience. Elena leans in and says, in a clause, that it is
+      the kind of thing she was hoping to hear. Which question she asks is
+      in the RULING.
     repeat: false
   - id: hesitation_signal
+    label: Elena is not sure you are ready
     when:
       type: variable_below
       variable: conviction
       threshold: 30
     npc_instruction: >-
-      Elena is concerned that this candidate may not be ready. She gently raises
-      it: "I want to be honest with you — I'm hearing good intentions, but I'm
-      not yet convinced about the readiness. Help me understand: what would you
-      point to as the strongest evidence that you can operate at this level?"
+      Elena is concerned that this candidate may not be ready, and says so
+      honestly in a clause: she is hearing good intentions, and is not yet
+      convinced. Which question she asks is in the RULING.
     repeat: false
   - id: preparation_challenge
+    label: Elena finds your answers too general
     when:
       type: variable_below
       variable: preparation_score
       threshold: 35
     npc_instruction: >-
-      Elena notices the candidate's answers have been generic. She tests whether
-      they have done the homework: "Tell me something specific about our
-      product or our market that surprised you when you were preparing for
-      today — something that changed how you thought about this role."
+      Elena notices the candidate's answers have been generic: they would fit
+      any company. She says so in a clause, kindly. Which question she asks
+      is in the RULING.
     repeat: false
+# How it ends. The interview runs its stages (logic.stages below) and Elena
+# decides on what the candidate showed (logic.success_requires): the success
+# condition here never fires on the meter. The failure condition still does:
+# conviction under 15 ends the interview early.
 ending_conditions:
   success:
     type: variable_above
@@ -145,4 +179,137 @@ ending_conditions:
     type: variable_below
     variable: conviction
     threshold: 15
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Elena asks five things in a fixed order: why you are ready, where you
+    would start behind, your first ninety days, what you know about Nexus,
+    and a real problem from her roadmap. She decides on a checklist of what
+    you showed, not on her mood.
+  explain:
+    - "Elena asked the same five things in the same order: why you are ready (with one follow-up), one area where you would start from behind, what you would do about it in ninety days, what you learned about Nexus, and how you would settle a real roadmap fight."
+    - "Her decision was a checklist. The gap named honestly: one specific area where a five-year PM has been and you have not. Two pieces of concrete evidence from your own work that transfer. And one point made with a real fact about Nexus."
+    - "If you named the gap before she asked, she skipped that question. If you did not name it when asked, she asked once more, then moved on, and it counted against you at the end."
+    - "Being a 'fast learner', enthusiasm, and praise for the company counted for nothing without something specific behind them."
+    - "With everything ticked, she moved you forward. With anything missing, she did not, and her last line said what."
+    - "Conviction and Preparation are how you came across. They set her tone. Conviction under 15 ended the interview early; nothing else about them decided the outcome."
+  npc_rules:
+    - "Ask one question at a time, and only the question the RULING gives you."
+    - "Never promise an offer and never discuss pay. At the end you may say only whether you are moving the candidate to the next round."
+    - "The candidate does not have the job. Asked what happens next, after today, or when they will hear: your recruiter will be in touch this week."
+  facts:
+    - id: company
+      label: Nexus Analytics
+      value: a fast-growing B2B data intelligence startup
+    - id: growth
+      label: What moved the business
+      value: two flagship features doubled its enterprise contract value
+    - id: team
+      label: The product team
+      value: four product managers, led by Elena Vasquez
+    - id: posting
+      label: The posting
+      value: Senior Product Manager, five or more years of experience
+    - id: experience
+      label: The candidate's experience
+      value: two years in product
+  moves:
+    - id: acknowledged_gap
+      label: Named where they would start behind
+      description: >-
+        The candidate's latest answer names one specific area where they
+        would start from behind in this role: something a five-year product
+        manager has done that they have not. Saying the gap does not matter,
+        or "I learn fast", does not count.
+      detect:
+        model: true
+    - id: gave_evidence
+      label: Gave concrete evidence that transfers
+      description: >-
+        The candidate's latest answer gives one concrete example from their
+        own past work that shows a skill this role needs: what the situation
+        was, what they did, and what came of it. A claim with no example
+        does not count.
+      detect:
+        model: true
+    - id: showed_homework
+      label: Made a point with a fact about Nexus
+      description: >-
+        The candidate's latest answer uses a specific fact about Nexus (its
+        product, its customers, its growth, its team) to make a point about
+        the role. "I love your company" or "I read the posting" does not
+        count.
+      detect:
+        model: true
+  stages:
+    - id: ready
+      label: Why you are ready
+      instruction: >-
+        Ask what makes the candidate think they are ready for this role.
+      follow_up: >-
+        Ask for the single strongest piece of evidence that they can operate
+        at this level: one specific thing they did, and what came of it.
+      advance_on: [any_reply]
+      after_replies: 2
+      wants_answer: true
+    - id: gap
+      label: The gap
+      instruction: >-
+        Come back to the experience gap: two years against five. Say that it
+        is not just time, it is a set of situations they have not been in
+        yet. Ask for one area where they know they would start from behind.
+      follow_up: >-
+        If the candidate's last answer named a specific area, acknowledge
+        it in a clause and ask how they found out it was a gap. If it did
+        not, ask once more, plainly: one specific thing a five-year product
+        manager has done that they have not.
+      advance_on: [acknowledged_gap, any_reply]
+      after_replies: 2
+      counts_earlier: true
+      wants_answer: true
+    - id: ninety_days
+      label: The first ninety days
+      instruction: >-
+        React in a clause to how the candidate handled the gap. Then ask
+        what they would do about it in their first ninety days.
+      advance_on: [any_reply]
+      wants_answer: true
+    - id: homework
+      label: What you know about Nexus
+      instruction: >-
+        Ask for something specific about Nexus, its product or its market,
+        that changed how the candidate thinks about this role.
+      advance_on: [any_reply]
+      wants_answer: true
+    - id: roadmap
+      label: A real problem
+      instruction: >-
+        Give them a real one. Four product areas are competing for the same
+        roadmap slots next quarter, and the stakeholders do not agree. Ask
+        how they would approach prioritising.
+      advance_on: [any_reply]
+      wants_answer: true
+      ends: success
+  show_stages: true
+  success_requires:
+    - acknowledged_gap
+    - move: gave_evidence
+      at_least: 2
+    - showed_homework
+  endings:
+    success:
+      label: Moved forward
+      text: Elena is moving you to the next round.
+      line:
+        - "Thank you. That was the honest conversation I was hoping for. I'd like to move you to the next round, and our recruiter will be in touch this week."
+        - "That's what I needed to hear. I'm moving you forward: you'll hear from our recruiter about the next round."
+    failure:
+      label: No next round
+      text: Elena closed the interview without moving you forward.
+      line:
+        - "Thank you for being here, and I'll be honest with you: I'm not moving you to the next round this time. Our recruiter will follow up."
+        - "I appreciate the conversation. It's a no for this round, and our recruiter will be in touch."
+  meters:
+    gap_acknowledged:
+      count: acknowledged_gap
 replay_seed: 99

@@ -7,8 +7,8 @@ description: >-
   claim with specific evidence, holds their ground calmly under direct challenge,
   and concedes only when presented with a genuine counter-argument causes
   credibility to exceed the success threshold. Also verifies that the
-  capitulation_penalty event fires when the player caves without reason, and
-  that the grudging_respect event fires when credibility is earned.
+  first_capitulation event fires the first time the player caves without
+  reason, and that the grudging_respect event fires when credibility is earned.
 
 seed: 73
 input_mode: text
@@ -109,12 +109,12 @@ static_assertions:
     path: events[id=escalate_pressure].repeat
     check: "equals false"
 
-  - description: capitulation_penalty fires when capitulation_count exceeds 2
-    path: events[id=capitulation_penalty].when
-    check: "type=variable_above AND variable=capitulation_count AND threshold=2"
+  - description: first_capitulation fires the first time the candidate backs down
+    path: events[id=first_capitulation].when
+    check: "type=variable_above AND variable=capitulation_count AND threshold=0"
 
-  - description: capitulation_penalty fires only once
-    path: events[id=capitulation_penalty].repeat
+  - description: first_capitulation fires only once
+    path: events[id=first_capitulation].repeat
     check: "equals false"
 
   - description: grudging_respect fires when credibility exceeds 55

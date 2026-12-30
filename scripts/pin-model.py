@@ -27,8 +27,8 @@ might expect from the larger ones::
 The demo edition (docs/steam-next-fest-demo.md) installs the registry's
 ``role: starter`` entry, or whatever CONVSIM_DEMO_MODEL_ID names — so swapping
 the demo onto a smaller/faster tier is: pin it with this script, add the entry,
-and build the demo with release.yml's ``demo_model_id`` input. No code change
-is needed to switch models.
+and build the demo with CONVSIM_DEMO_MODEL_ID set to its id. No code change is
+needed to switch models.
 
 Exit codes: 0 printed an entry; 1 the file or repo was not found or the file
 is not stored in LFS (no verifiable digest).

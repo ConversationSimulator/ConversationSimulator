@@ -5,38 +5,15 @@ const MODEL_REGISTRY_REL: &str = "../../../model-registry/registry.yaml";
 
 /// Refuse a `CONVSIM_DEMO_MODEL_ID` that names nothing the demo could install.
 ///
-/// The shape check above only proves the value *could* be a registry id.
-/// `qwen3-1.7b-instruct-q8-0` (hyphen for the underscore) is perfectly shaped
-/// and is in no registry, and at run time that costs nothing visible:
-/// `edition.resolve_demo_model_id` logs an error and falls back to
-/// `role: starter`. The build succeeds, the demo ships, and the store copy
-/// quotes a download size for a model nobody gets — the exact silent swap the
-/// release.yml gate exists to prevent.
-///
-/// release.yml runs these same two checks on its `demo_model_id` input, and
-/// keeps doing so: there it fails in Validate, before three platform builds
-/// spin up. But only a CI dispatch goes through release.yml, and
-/// `apps/desktop/README.md` documents setting this variable on a local
-/// `tauri build` — the one place that covers *every* demo build is here.
-///
-/// Scanned line by line rather than parsed: build.rs has no YAML dependency,
-/// and every entry is a `  - id: <id>` line followed by its `    role:` —
-/// exactly how the workflow matches it. A registry we cannot read (a build
-/// from outside a full checkout) warns rather than failing the build; the
-/// shape check still applies.
+/// At run time a bad id costs nothing visible: `edition.resolve_demo_model_id`
+/// logs an error and falls back to `role: starter`, so the demo would ship on a
+/// model nobody chose. Scanned line by line because build.rs has no YAML
+/// dependency: every entry is a `  - id: <id>` line followed by its `    role:`.
 fn check_demo_model_is_installable(id: &str) {
     println!("cargo:rerun-if-changed={MODEL_REGISTRY_REL}");
-    let registry = match std::fs::read_to_string(MODEL_REGISTRY_REL) {
-        Ok(text) => text,
-        Err(err) => {
-            println!(
-                "cargo:warning=CONVSIM_DEMO_MODEL_ID={id} could not be checked against \
-                 {MODEL_REGISTRY_REL} ({err}). If it is not a real registry entry the demo \
-                 will silently install the starter model instead."
-            );
-            return;
-        }
-    };
+    let registry = std::fs::read_to_string(MODEL_REGISTRY_REL).unwrap_or_else(|err| {
+        panic!("CONVSIM_DEMO_MODEL_ID={id:?} cannot be checked: {MODEL_REGISTRY_REL}: {err}")
+    });
 
     let mut ids: Vec<&str> = Vec::new();
     let mut pinned_role: Option<&str> = None;
@@ -149,19 +126,6 @@ fn main() {
                     "CONVSIM_DEMO_MODEL_ID={id:?} is set but CONVSIM_EDITION is not \"demo\" \
                      (got {edition:?}). Only a demo build installs a pinned model. \
                      See docs/steam-next-fest-demo.md."
-                );
-            }
-            // Same shape the registry schema requires of an `id`. A value that
-            // cannot be a registry id can only ever log an error at runtime and
-            // fall back to the starter — catch the typo at build time instead.
-            let is_id_char =
-                |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-');
-            let starts_alnum = id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit());
-            if !(starts_alnum && id.chars().all(is_id_char)) {
-                panic!(
-                    "CONVSIM_DEMO_MODEL_ID={id:?} is not a model-registry id \
-                     (lowercase letters, digits, '.', '_' and '-'; must start with a letter \
-                     or digit). See model-registry/registry.yaml."
                 );
             }
             check_demo_model_is_installable(id);

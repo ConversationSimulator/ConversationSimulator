@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # Set up the Conversation Simulator development environment (Windows PowerShell).
 # Checks dependencies, installs frontend packages, creates a Python virtual
 # environment for convsim-core, and creates local data directories.
@@ -86,7 +86,11 @@ Write-Host "Installing frontend dependencies..."
 Write-Host ""
 Push-Location $RepoRoot
 & $pkgManagerPath install
+$installExit = $LASTEXITCODE
 Pop-Location
+if ($installExit -ne 0) {
+    Fail "$pkgManager install failed (exit code $installExit). See its output above."
+}
 Write-Host ""
 Write-Host "  Frontend dependencies installed."
 
@@ -96,15 +100,28 @@ Write-Host "Setting up Python environment (services\convsim-core)..."
 Write-Host ""
 
 $VenvDir    = Join-Path $CoreDir ".venv"
-$VenvPip    = Join-Path $VenvDir "Scripts\pip.exe"
+$VenvPython = Join-Path $VenvDir "Scripts\python.exe"
 
 if (-not (Test-Path $VenvDir)) {
     Write-Host "  Creating virtual environment..."
     & $pythonCmd.Source -m venv $VenvDir
+    if ($LASTEXITCODE -ne 0) {
+        Fail "Could not create the virtual environment at $VenvDir (exit code $LASTEXITCODE)."
+    }
 }
 
-& $VenvPip install -q --upgrade pip
-& $VenvPip install -q -e "${CoreDir}[dev]"
+function Install-PythonPackage([string[]]$PipArguments) {
+    # Through python.exe: pip.exe cannot replace itself while it runs.
+    & $VenvPython -m pip install -q @PipArguments
+    if ($LASTEXITCODE -ne 0) {
+        Fail "pip install $PipArguments failed (exit code $LASTEXITCODE). See its output above."
+    }
+}
+
+# convsim-core needs the prompt composer, which is not on PyPI, so it goes first.
+Install-PythonPackage "--upgrade", "pip"
+Install-PythonPackage "-e", (Join-Path $RepoRoot "packages\prompt-composer")
+Install-PythonPackage "-e", "${CoreDir}[dev]"
 Write-Host "  Python packages installed."
 
 # --- Local data directories ---

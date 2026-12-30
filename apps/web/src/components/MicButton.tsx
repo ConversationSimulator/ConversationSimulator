@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { MicPermission } from '../hooks/useMicCapture'
 import { MAX_RECORDING_SECONDS } from '../hooks/useMicCapture'
+import { useTranslation } from '../i18n'
 
 interface MicButtonProps {
   permission: MicPermission
@@ -8,7 +9,11 @@ interface MicButtonProps {
   recordingSeconds: number
   isSubmitting: boolean
   disabled?: boolean
-  /** When true, button triggers start only; VAD drives the stop. */
+  /**
+   * When true, button triggers start only and something else drives the stop.
+   * The composer no longer records this way: in hands-free it shows this
+   * button only to switch the microphone on, and HandsFreeStatus after that.
+   */
   isHandsFree?: boolean
   onRequestPermission: () => void
   onRecordStart: () => void
@@ -44,6 +49,7 @@ export default function MicButton({
   onRecordStart,
   onRecordStop,
 }: MicButtonProps) {
+  const { t } = useTranslation()
   if (permission === 'unsupported' || permission === 'denied') return null
 
   if (permission === 'idle') {
@@ -51,7 +57,11 @@ export default function MicButton({
       <button
         type="button"
         onClick={onRequestPermission}
-        aria-label="Enable microphone access for push-to-talk"
+        aria-label={
+          isHandsFree
+            ? t('handsFree.controls.enableLabel')
+            : 'Enable microphone access for push-to-talk'
+        }
         style={idleStyle}
       >
         Enable mic

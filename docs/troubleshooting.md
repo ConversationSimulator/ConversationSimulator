@@ -292,7 +292,7 @@ What helps, easiest first:
 
 - **Check the graphics card** (Windows and Linux). Open **Settings → Graphics card**. If it says your processor is writing the replies because the graphics card stopped working with the app, update the graphics driver — the app tries the card again by itself after a driver update — or press **Try the graphics card again**. If it says the app found no separate graphics card, **Graphics card** makes it use built-in graphics, which can speed up reading the conversation on some machines but not reliably writing the reply. See [Graphics card](local-models.md#graphics-card).
 - **Choose Quick replies.** Open **Settings → Reply speed** and choose **Quick replies**. The model writes its reply one piece at a time, so a shorter reply arrives sooner. It takes effect on your next message with nothing to restart, so you can change it mid-conversation. It does not shorten the reading before the reply starts. **Balanced** is the default and matches how the app behaved before this setting existed; **Fuller replies** trades speed for length.
-- **Use a smaller model** (full version). The starter model, Qwen3 4B Instruct 2507 Q4_K_M (2.5 GB, 4 GB of video memory minimum), is the most practical choice for processor-only or low-memory machines and the smallest the app installs. Anything smaller is a GGUF file you choose yourself (**Settings → AI engine → Open model manager →**, then **Use a local GGUF file**). See [Using a custom GGUF model](local-models.md#using-a-custom-gguf-model).
+- **Use a smaller model** (full version). The starter model, Qwen3 4B Instruct 2507 Q4_K_M (2.5 GB, 4 GB of video memory minimum), is the most practical choice for processor-only or low-memory machines and the smallest the app installs. Anything smaller, such as the registry's lightweight Qwen3 1.7B Instruct Q8_0 (1.8 GB, 3 GB of video memory minimum), is a GGUF file you download and choose yourself (**Settings → AI engine → Open model manager →**, then **Use a local GGUF file**). See [Using a custom GGUF model](local-models.md#using-a-custom-gguf-model).
 - **Close other applications**, so the engine has the processor and memory to itself. The demo's panel suggests this, because its model is fixed.
 - **Leave GPU layers blank.** With the field blank the app passes no `--n-gpu-layers`, and the engine fits as many layers onto the graphics card as its free memory holds; a number turns that fit off and applies from the engine's next start. **Context length** is not used by the engine the app starts at this release: the context size comes from the model registry. For finer control over offload, use [Ollama](local-models.md#using-ollama).
 
@@ -310,13 +310,13 @@ The engine starts each model with one conversation slot, the context size the mo
 
 | Available VRAM / RAM | Recommendation |
 |---|---|
-| < 4 GB VRAM, ≥ 8 GB RAM | Qwen3 4B (starter); expect slow turns |
+| < 4 GB VRAM, ≥ 8 GB RAM | Qwen3 4B (starter); expect slow turns. Qwen3 1.7B (lightweight) fits in 3 GB, with less consistent characters |
 | 4–6 GB VRAM | Qwen3 4B (starter) |
 | 6–8 GB VRAM | Qwen3 8B (standard) |
 | 10–12 GB VRAM | Qwen3 14B (high-quality) |
 | 16+ GB VRAM | Mistral Small 3.1 24B or Qwen3 14B |
 
-The app's screens install only the starter model. The larger ones are files you download yourself and choose as a GGUF file; see [local-models.md](local-models.md#recommended-models).
+The app's screens install only the starter model. The others are files you download yourself and choose as a GGUF file; see [local-models.md](local-models.md#recommended-models).
 
 For Apple Silicon, unified memory acts as VRAM: treat the total RAM figure as available VRAM.
 

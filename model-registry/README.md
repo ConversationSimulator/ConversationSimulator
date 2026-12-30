@@ -38,19 +38,30 @@ refuses to start a download if either field is missing or equals `PENDING`.
 
 | Tier         | Model                              | Size    | Min VRAM |
 | ------------ | ---------------------------------- | ------- | -------- |
+| Lightweight  | Qwen3 1.7B Instruct Q8\_0          | 1.8 GB  | 3 GB     |
 | Starter      | Qwen3 4B Instruct 2507 Q4\_K\_M    | 2.5 GB  | 4 GB     |
 | Standard     | Qwen3 8B Instruct Q4\_K\_M         | 5.0 GB  | 6 GB     |
 | High-quality | Qwen3 14B Instruct Q4\_K\_M        | 9.0 GB  | 10 GB    |
 | High-quality | Mistral Small 3.1 24B Q4\_K\_M     | 14.3 GB | 16 GB    |
 | User-supplied | Any GGUF                          | varies  | varies   |
 
+**Starter** is the recommendation: setup installs it, store builds ship it and the
+demo plays it. Exactly one entry may carry `role: starter`, because each of
+those looks up "the starter" (`test_exactly_one_starter_tier` enforces it).
+
+**Lightweight** is the smallest download and the only entry that fits a 3 GB
+graphics card. A 1.7B model is less reliable than the 4B at the structured
+output an NPC turn and a scored debrief need, so no screen offers it. A player
+can download the pinned file and select it as a local GGUF file.
+
 ### Demo edition
 
 The free Steam Next Fest demo installs exactly one model: the `role: starter`
-entry above, unless `CONVSIM_DEMO_MODEL_ID` names another registry id. That is
-the hook for evaluating a smaller/faster tier for the demo without a code
-change — see [`docs/steam-next-fest-demo.md`](../docs/steam-next-fest-demo.md)
-for the quality gate a candidate must clear.
+entry above, unless `CONVSIM_DEMO_MODEL_ID` names another registry id. A demo
+build takes that variable at compile time and refuses an id that is not a
+downloadable entry here. See
+[`docs/steam-next-fest-demo.md`](../docs/steam-next-fest-demo.md) for the
+quality gate a candidate must clear first.
 
 ## Mirror and fallback policy
 
@@ -96,15 +107,19 @@ deleted, the URL will return 404.  In that case:
 
 ### Adding a new model
 
-1. Add the entry to `registry.yaml` with the real download URL (pinned to a
+1. Confirm which quantisations the repo actually publishes — Qwen's own GGUF
+   repos for the small models ship a single Q8_0 file, not the Q4_K_M the
+   larger ones carry:
+   `curl -s https://huggingface.co/api/models/<org>/<repo>/tree/main`.
+2. Add the entry to `registry.yaml` with the real download URL (pinned to a
    commit SHA), verified SHA-256, and accurate `size_gb`. For a Hugging Face
    GGUF, `python scripts/pin-model.py <org/repo> <file.gguf> --id … --role …
    --min-vram … --recommended-vram …` prints a policy-compliant entry: the
    Hub's Git-LFS object id is the file's SHA-256 and the repo's current commit
    pins the URL, so nothing has to be downloaded to hash it.
-2. Do **not** use `PENDING` — the per-PR CI (`test_actual_registry_no_pending_values`)
+3. Do **not** use `PENDING` — the per-PR CI (`test_actual_registry_no_pending_values`)
    will reject the PR until real values are present.
-3. Run `python scripts/validate-registry.py --url-check` locally to confirm
+4. Run `python scripts/validate-registry.py --url-check` locally to confirm
    the URL is reachable before opening a PR.
 
 ## Policy

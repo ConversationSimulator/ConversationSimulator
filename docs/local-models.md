@@ -60,6 +60,7 @@ reads **File name** and shows the file name alone.
 
 | Tier | Model | Size | Download at 50 Mbps | Min VRAM | CPU fallback |
 |---|---|---|---|---|---|
+| Lightweight | Qwen3 1.7B Instruct Q8_0 | 1.8 GB | ~5 min | 3 GB | Yes (slow) |
 | Starter | Qwen3 4B Instruct 2507 Q4_K_M | 2.5 GB | ~7 min | 4 GB | Yes (slow) |
 | Standard | Qwen3 8B Instruct Q4_K_M | 5.0 GB | ~13 min | 6 GB | Yes (very slow) |
 | High-quality | Qwen3 14B Instruct Q4_K_M | 9.0 GB | ~24 min | 10 GB | Not practical |
@@ -68,7 +69,7 @@ reads **File name** and shows the file name alone.
 
 **Apple Silicon:** Metal acceleration works out of the box through llama.cpp. Use the VRAM column as a guide for unified memory (M1/M2/M3/M4 chips share CPU and GPU memory).
 
-**CPU fallback:** any model can run on CPU without a GPU, but inference is significantly slower — expect anywhere from 30 seconds to a few minutes per turn instead of 1–5 seconds, most of it spent reading the prompt back in. The app waits for a slow turn rather than failing it; see [performance](performance.md#timeout-errors). The Qwen3 4B starter model is the only practical choice for CPU-only machines.
+**CPU fallback:** any model can run on CPU without a GPU, but inference is significantly slower — expect anywhere from 30 seconds to a few minutes per turn instead of 1–5 seconds, most of it spent reading the prompt back in. The app waits for a slow turn rather than failing it; see [performance](performance.md#timeout-errors). The Qwen3 4B starter model is the practical choice for CPU-only machines. The Qwen3 1.7B lightweight model is less work for the processor, but expect its characters to lose the thread more often.
 
 **Partial VRAM fit:** if you have less VRAM than the minimum, llama.cpp can still run the model with some of its layers on the graphics card and the rest on the processor. Inference will be slower but may be acceptable. The app passes no `--n-gpu-layers` to the engine it starts, so the engine fits the layers to the card's free memory itself, sized for the explicit context the app passes. A number in the **GPU layers** field (**Settings → AI engine**, under **Show advanced engine settings**) is passed the next time the engine starts and turns that fit off. See [troubleshooting](troubleshooting.md#low-vram-or-slow-inference).
 
@@ -94,7 +95,15 @@ On this project's reference laptop (RTX 4080 Laptop GPU, Core i9-14900HX), the s
 
 ## Recommended models
 
-The app's screens install only the starter model. The other three are in the registry, but to use one at this release you download its file yourself (the registry lists the pinned URL and SHA-256) and select it as a [custom GGUF model](#using-a-custom-gguf-model). A file selected that way is not matched to its registry entry, so the engine starts it with the default 8 192-token context, not the context length listed below, and its conversations are sent at temperature 0.8 and top-p 0.95 instead of the entry's `temperature_default` and `top_p_default`, which a model the app installed is sent at. If the engine is already running, as it is after **Set me up**, the new file is used after you quit and reopen the app (see [How the model manager works](#how-the-model-manager-works)).
+The app's screens install only the starter model. The other four are in the registry, but to use one at this release you download its file yourself (the registry lists the pinned URL and SHA-256) and select it as a [custom GGUF model](#using-a-custom-gguf-model). A file selected that way is not matched to its registry entry, so the engine starts it with the default 8 192-token context, not the context length listed below, and its conversations are sent at temperature 0.8 and top-p 0.95 instead of the entry's `temperature_default` and `top_p_default`, which a model the app installed is sent at. If the engine is already running, as it is after **Set me up**, the new file is used after you quit and reopen the app (see [How the model manager works](#how-the-model-manager-works)).
+
+### Qwen3 1.7B Instruct Q8_0 — lightweight
+
+- **License:** Apache-2.0
+- **Size:** 1.8 GB — about 5 minutes on a 50 Mbps connection
+- **Best for:** machines where the starter model is too slow or does not fit, such as a graphics card with 3 GB of memory
+- **Context length:** 8 192 tokens
+- **Notes:** Smallest model in the registry. It has not been played through or timed on this project's hardware. A model this small is less reliable at the structured replies the app asks for, so expect less consistent characters and rougher debriefs than on the starter model. Qwen publishes this GGUF as Q8_0 only.
 
 ### Qwen3 4B Instruct 2507 Q4_K_M — starter
 
@@ -102,7 +111,7 @@ The app's screens install only the starter model. The other three are in the reg
 - **Size:** 2.5 GB — about 7 minutes on a 50 Mbps connection
 - **Best for:** machines with 4–6 GB VRAM, or CPU-only installs
 - **Context length:** 8 192 tokens
-- **Notes:** Fastest model in the registry. Suitable for all text-only scenarios. NPC responses may be shorter and less contextually rich than larger models. This is the non-thinking instruct release of Qwen3 4B; it replaced the hybrid Qwen3 4B as the starter in v0.4, after the demo-gate replays found it more coherent in all five demo conversations (issue #580). An install of the earlier starter keeps working.
+- **Notes:** The recommended model, and the one the app installs. Suitable for all text-only scenarios. NPC responses may be shorter and less contextually rich than larger models. This is the non-thinking instruct release of Qwen3 4B; it replaced the hybrid Qwen3 4B as the starter in v0.4, after the demo-gate replays found it more coherent in all five demo conversations (issue #580). An install of the earlier starter keeps working.
 
 ### Qwen3 8B Instruct Q4_K_M — standard
 

@@ -313,7 +313,8 @@ the app shows its license and size first.
 
 | Model | Size | VRAM | License | Role |
 | ----- | ---- | ---- | ------- | ---- |
-| Qwen3 4B Instruct 2507 Q4\_K\_M | 2.5 GB | 4 GB+ | Apache-2.0 | Starter (lower-spec machines) |
+| Qwen3 1.7B Instruct Q8\_0 | 1.8 GB | 3 GB+ | Apache-2.0 | Lightweight (smallest; expect less consistent characters) |
+| Qwen3 4B Instruct 2507 Q4\_K\_M | 2.5 GB | 4 GB+ | Apache-2.0 | Starter (what **Set me up** installs) |
 | Qwen3 8B Instruct Q4\_K\_M | 5.0 GB | 6 GB+ | Apache-2.0 | Standard (recommended for most) |
 | Qwen3 14B Instruct Q4\_K\_M | 9.0 GB | 10 GB+ | Apache-2.0 | High quality |
 | Mistral Small 3.1 24B Q4\_K\_M | 14.3 GB | 16 GB+ | Apache-2.0 | High quality, long context |

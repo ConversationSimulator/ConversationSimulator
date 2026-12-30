@@ -4,7 +4,8 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import FirstRunWizard from '../screens/FirstRunWizard'
 import { SETUP_KEYS } from '../privacyPrefs'
-import type { ModelsResponse, BenchmarkResponse, PreflightCheck } from '@convsim/shared'
+import type { ModelsResponse, BenchmarkResponse, PreflightCheck, SetupInstallJob } from '@convsim/shared'
+import { readyPlan, voiceJob, voicePlan } from './voiceFixtures'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -22,7 +23,12 @@ vi.mock('../api/client', () => ({
     startSetupInstall: vi.fn(),
     getSetupInstallStatus: vi.fn(),
     cancelSetupInstall: vi.fn(),
+    getFolders: vi.fn().mockResolvedValue({ ok: true, data: { data: '/srv/convsim', logs: '/srv/convsim/logs', models: '/srv/convsim/models/llm', packs: '/srv/convsim/packs', exports: '/srv/convsim/exports', cache: '/srv/convsim/cache', crash_bundles: '/srv/convsim/crashes' } }),
     listScenarios: vi.fn(),
+    getVoiceSetup: vi.fn(),
+    startVoiceInstall: vi.fn(),
+    getVoiceInstallJob: vi.fn(),
+    cancelVoiceInstall: vi.fn(),
     createSession: vi.fn().mockResolvedValue({ ok: true, data: { session_id: 'sess-tutorial-1', scenario_id: 'first_words_tutorial', state: 'NotStarted', created_at: '', setup: { scenario_id: 'first_words_tutorial', difficulty: 'standard', player_role_name: 'New Player', language: 'en', input_mode: 'text-only', tts_enabled: false, show_state_meters: true, save_transcript: true, seed: null } } }),
   },
 }))
@@ -140,6 +146,7 @@ beforeEach(() => {
   mockApi.startSetupInstall.mockResolvedValue({ ok: true, data: RUNNING_JOB })
   mockApi.getSetupInstallStatus.mockResolvedValue({ ok: true, data: RUNNING_JOB })
   mockApi.cancelSetupInstall.mockResolvedValue({ ok: true, data: undefined })
+  mockApi.getFolders.mockResolvedValue({ ok: true, data: { data: '/srv/convsim', logs: '/srv/convsim/logs', models: '/srv/convsim/models/llm', packs: '/srv/convsim/packs', exports: '/srv/convsim/exports', cache: '/srv/convsim/cache', crash_bundles: '/srv/convsim/crashes' } })
   mockApi.registerGguf.mockResolvedValue({ ok: true, data: {
     profile_id: 1,
     file_path: '/home/user/models/my-model.gguf',
@@ -509,7 +516,7 @@ describe('FirstRunWizard — issue-378: preflight fix actions never loop back to
             message: 'Some voice features are unavailable.',
             severity: 'informational' as const,
             autofix: false,
-            fix_action: { kind: 'navigate' as const, href: '/voice-setup', label: 'Set up voice' },
+            fix_action: { kind: 'navigate' as const, href: '/settings', label: 'Voice Settings' },
           },
         ],
       },
@@ -614,7 +621,7 @@ describe('FirstRunWizard — successful install', () => {
       } })
       await vi.advanceTimersByTimeAsync(2000)
 
-      await waitFor(() => expect(screen.getByTestId('library-page')).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByTestId('home-page')).toBeInTheDocument())
     } finally {
       vi.useRealTimers()
     }
@@ -640,7 +647,7 @@ describe('FirstRunWizard — successful install', () => {
         updated_at: '2026-01-01T00:00:00Z',
       } })
       await vi.advanceTimersByTimeAsync(2000)
-      await waitFor(() => expect(screen.getByTestId('library-page')).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByTestId('home-page')).toBeInTheDocument())
 
       expect(localStorage.getItem(SETUP_KEYS.firstRunComplete)).toBe('true')
     } finally {
@@ -1167,7 +1174,7 @@ describe('FirstRunWizard — load error state', () => {
 describe('FirstRunWizard — demo edition', () => {
   // In the demo the engine serves exactly one registry model and the wizard
   // offers exactly one road: Set me up. No Ollama, no GGUF, and a finished
-  // install lands on the demo Home (there is no library).
+  // install lands on Home, as in the full app.
   beforeEach(() => {
     vi.stubEnv('VITE_CONVSIM_EDITION', 'demo')
   })
@@ -1290,5 +1297,181 @@ describe('FirstRunWizard — demo edition', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+// ── Install failure codes ─────────────────────────────────────────────────────
+// The engine records a machine-readable error_code with each failed job. The
+// network panel (with Retry) must follow that code: the messages the HTTP
+// library renders for a lost connection match no wording ("All connection
+// attempts failed", or nothing at all for a read timeout), so a text match
+// alone never offered Retry to a player whose connection dropped. The text
+// match stays as the fallback for a job that failed before codes existed.
+
+describe('FirstRunWizard install failure codes', () => {
+  type FailureCode = NonNullable<SetupInstallJob['error_code']>
+
+  function failedJob(errorMessage: string, errorCode?: FailureCode): SetupInstallJob {
+    return {
+      ...RUNNING_JOB,
+      status: 'failed' as const,
+      stages: RUNNING_JOB.stages.map((s) =>
+        s.id === 'model' ? { ...s, state: 'failed' as const, error: errorMessage } : s,
+      ),
+      error_message: errorMessage,
+      ...(errorCode !== undefined ? { error_code: errorCode } : {}),
+    }
+  }
+
+  async function failInstallWith(job: SetupInstallJob) {
+    renderWizard()
+    fireEvent.click(screen.getByRole('button', { name: /set me up/i }))
+    await screen.findByRole('heading', { name: /setting up your ai/i })
+    mockApi.getSetupInstallStatus.mockResolvedValue({ ok: true, data: job })
+    await vi.advanceTimersByTimeAsync(2000)
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('offers the network panel with Retry when the engine reports NETWORK, whatever the message says', async () => {
+    await failInstallWith(failedJob('All connection attempts failed', 'NETWORK'))
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert', { name: /network error/i })).toBeInTheDocument(),
+    )
+    expect(screen.getByText(/network connection lost/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^retry$/i })).toBeInTheDocument()
+
+    // Retry works as it always has: back to the confirm screen for the same
+    // model, and Confirm & install starts a fresh install job for it.
+    fireEvent.click(screen.getByRole('button', { name: /^retry$/i }))
+    expect(await screen.findByRole('heading', { name: /confirm model install/i })).toBeInTheDocument()
+    mockApi.getSetupInstallStatus.mockResolvedValue({ ok: true, data: RUNNING_JOB })
+    fireEvent.click(screen.getByRole('button', { name: /confirm & install/i }))
+    await screen.findByRole('heading', { name: /setting up your ai/i })
+    expect(mockApi.startSetupInstall).toHaveBeenCalledTimes(2)
+    expect(mockApi.startSetupInstall).toHaveBeenLastCalledWith('qwen3-4b-instruct-q4_k_m')
+  })
+
+  it('offers Retry for a NETWORK failure whose message names no network problem', async () => {
+    await failInstallWith(failedJob('Download failed.', 'NETWORK'))
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert', { name: /network error/i })).toBeInTheDocument(),
+    )
+    expect(screen.getByRole('button', { name: /^retry$/i })).toBeInTheDocument()
+  })
+
+  it('does not offer the network panel for a CHECKSUM failure', async () => {
+    await failInstallWith(failedJob('SHA-256 checksum mismatch after two attempts.', 'CHECKSUM'))
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
+    expect(screen.queryByRole('alert', { name: /network error/i })).not.toBeInTheDocument()
+    expect(screen.queryByText(/network connection lost/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(/checksum mismatch/i)
+    expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument()
+  })
+
+  it('lets the code win over a message that happens to mention the connection', async () => {
+    await failInstallWith(failedJob('Server error 503: connection refused by upstream', 'HTTP'))
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
+    expect(screen.queryByRole('alert', { name: /network error/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(/503/)
+  })
+
+  // A job that failed before the engine recorded codes reads error_code null
+  // (the migrated row); an engine that predates the field omits it.
+  it.each([
+    ['null, as on a migrated row', null],
+    ['absent, as from an older engine', undefined],
+  ])('still recognises an old-style record by its text when the code is %s', async (_label, code) => {
+    const job = failedJob('network error: connection refused')
+    await failInstallWith(code === null ? { ...job, error_code: null } : job)
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert', { name: /network error/i })).toBeInTheDocument(),
+    )
+    expect(screen.getByRole('button', { name: /^retry$/i })).toBeInTheDocument()
+  })
+
+  it('does not offer the network panel for an old-style record whose text names no network problem', async () => {
+    await failInstallWith({ ...failedJob('SHA-256 checksum mismatch after two attempts.'), error_code: null })
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
+    expect(screen.queryByRole('alert', { name: /network error/i })).not.toBeInTheDocument()
+  })
+})
+
+
+// Voice with the first download (issue #464): talking out loud is the point of
+// the thing, so the Welcome offers it pre-ticked and it downloads alongside.
+describe('FirstRunWizard — voice with the first download', () => {
+  beforeEach(() => {
+    mockApi.getVoiceSetup.mockResolvedValue({ ok: true, data: voicePlan() })
+    mockApi.startVoiceInstall.mockResolvedValue({ ok: true, data: voiceJob() })
+    mockApi.getVoiceInstallJob.mockResolvedValue({ ok: true, data: voiceJob() })
+  })
+
+  it('offers voice, ticked, with its size', async () => {
+    renderWizard()
+    const offer = await screen.findByTestId('welcome-voice-offer')
+    expect(offer).toHaveTextContent(/include voice: talk out loud and hear the replies/i)
+    expect(offer).toHaveTextContent('+559 MB')
+    expect(screen.getByRole('checkbox', { name: /include voice/i })).toBeChecked()
+  })
+
+  it('starts the voice download with the model, and shows it on the install screen', async () => {
+    mockApi.getVoiceSetup
+      .mockResolvedValueOnce({ ok: true, data: voicePlan() })
+      .mockResolvedValue({ ok: true, data: voicePlan({ job: voiceJob() }) })
+    renderWizard()
+    await screen.findByTestId('welcome-voice-offer')
+    fireEvent.click(screen.getByRole('button', { name: /set me up/i }))
+    await screen.findByRole('heading', { name: /setting up your ai/i })
+    expect(mockApi.startVoiceInstall).toHaveBeenCalledTimes(1)
+    expect(mockApi.startSetupInstall).toHaveBeenCalledWith('qwen3-4b-instruct-q4_k_m')
+    const row = await screen.findByTestId('voice-alongside')
+    await waitFor(() => expect(row).toHaveTextContent(/downloading: .* of .*MB/i))
+  })
+
+  it('leaves voice out when the player unticks it, and offers it again while they wait', async () => {
+    renderWizard()
+    fireEvent.click(await screen.findByRole('checkbox', { name: /include voice/i }))
+    fireEvent.click(screen.getByRole('button', { name: /set me up/i }))
+    await screen.findByRole('heading', { name: /setting up your ai/i })
+    expect(mockApi.startVoiceInstall).not.toHaveBeenCalled()
+    const row = await screen.findByTestId('voice-alongside')
+    expect(row).toHaveTextContent(/want to talk out loud\? add voice \(559 MB\)/i)
+    fireEvent.click(screen.getByRole('button', { name: /add voice/i }))
+    await waitFor(() => expect(mockApi.startVoiceInstall).toHaveBeenCalledTimes(1))
+  })
+
+  it('does not offer voice that is already installed', async () => {
+    mockApi.getVoiceSetup.mockResolvedValue({ ok: true, data: readyPlan() })
+    renderWizard()
+    await waitFor(() => expect(mockApi.getVoiceSetup).toHaveBeenCalled())
+    await Promise.resolve()
+    expect(screen.queryByTestId('welcome-voice-offer')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /set me up/i }))
+    await screen.findByRole('heading', { name: /setting up your ai/i })
+    expect(mockApi.startVoiceInstall).not.toHaveBeenCalled()
+  })
+
+  it('does not offer voice where this computer cannot run it', async () => {
+    mockApi.getVoiceSetup.mockResolvedValue({
+      ok: true,
+      data: voicePlan({ supported: false, unsupported_reason: 'Voice is not available for this kind of computer yet.' }),
+    })
+    renderWizard()
+    await waitFor(() => expect(mockApi.getVoiceSetup).toHaveBeenCalled())
+    await Promise.resolve()
+    expect(screen.queryByTestId('welcome-voice-offer')).not.toBeInTheDocument()
   })
 })

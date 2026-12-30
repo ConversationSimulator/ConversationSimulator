@@ -1,18 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
 import VoiceSettingsPanel from '../components/VoiceSettingsPanel'
-
-// The panel links to the guided voice setup flow (issue #487), so it needs a
-// router in scope exactly as it has one in the app.
-function renderPanel() {
-  return render(
-    <MemoryRouter>
-      <VoiceSettingsPanel />
-    </MemoryRouter>,
-  )
-}
+import TalkingSettings from '../components/TalkingSettings'
+import { I18nProvider, LOCALE_KEY } from '../i18n'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -114,39 +105,39 @@ afterEach(() => {
 
 describe('voice readiness cards', () => {
   it('shows the voice readiness section', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => expect(screen.getByTestId('voice-readiness')).toBeInTheDocument())
   })
 
   it('shows STT as ready when health reports stt_ready', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => expect(screen.getByTestId('readiness-stt')).toHaveTextContent('model loaded'))
   })
 
   it('shows TTS as ready when health reports tts_ready', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => expect(screen.getByTestId('readiness-tts')).toHaveTextContent('model loaded'))
   })
 
   it('shows VAD as ready when vadHealth returns ready', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => expect(screen.getByTestId('readiness-vad')).toHaveTextContent('ready'))
   })
 
   it('shows Microphone as ready when permission is granted', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => expect(screen.getByTestId('readiness-mic')).toHaveTextContent('permission granted'))
   })
 
   it('shows STT as unavailable when health reports stt_ready=false', async () => {
     mockApi.health.mockResolvedValue({ ok: true, data: STUB_HEALTH_NO_VOICE })
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => expect(screen.getByTestId('readiness-stt')).toHaveTextContent('no model loaded'))
   })
 
   it('shows TTS as unavailable when health reports tts_ready=false', async () => {
     mockApi.health.mockResolvedValue({ ok: true, data: STUB_HEALTH_NO_VOICE })
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => expect(screen.getByTestId('readiness-tts')).toHaveTextContent('no model loaded'))
     // Should show setup/fallback guidance
     expect(screen.getByText(/Install a text-to-speech model/i)).toBeInTheDocument()
@@ -154,8 +145,21 @@ describe('voice readiness cards', () => {
 
   it('shows VAD as unavailable when vadHealth returns unavailable', async () => {
     mockApi.vadHealth.mockResolvedValue({ ok: true, data: STUB_VAD_UNAVAILABLE })
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => expect(screen.getByTestId('readiness-vad')).toHaveTextContent('not available'))
+  })
+
+  it('does not say hands-free needs the voice-activity model, because it does not', async () => {
+    // Hands-free listens by loudness in the web view. The built-in voice
+    // install does not include this model, so the row reads "not available"
+    // on most machines, where hands-free works.
+    mockApi.vadHealth.mockResolvedValue({ ok: true, data: STUB_VAD_UNAVAILABLE })
+    render(<VoiceSettingsPanel />)
+    await waitFor(() => expect(screen.getByTestId('readiness-vad')).toHaveTextContent('not available'))
+    expect(screen.getByTestId('readiness-vad')).toHaveTextContent(
+      'Not needed. A hands-free conversation listens by loudness, and the noise calibration of the microphone works without it.',
+    )
+    expect(screen.queryByText(/hands-free mode uses voice activity detection/i)).not.toBeInTheDocument()
   })
 
   it('shows mic denied guidance when permission is denied', async () => {
@@ -166,53 +170,9 @@ describe('voice readiness cards', () => {
       writable: true,
       configurable: true,
     })
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => expect(screen.getByTestId('readiness-mic')).toHaveTextContent('permission denied'))
     expect(screen.getByText(/Allow microphone access/i)).toBeInTheDocument()
-  })
-})
-
-// ---------------------------------------------------------------------------
-// Route into the guided setup flow (issue #487)
-// ---------------------------------------------------------------------------
-
-describe('voice setup call to action', () => {
-  it('offers to set voice up when nothing is installed', async () => {
-    mockApi.health.mockResolvedValue({ ok: true, data: STUB_HEALTH_NO_VOICE })
-    mockApi.vadHealth.mockResolvedValue({ ok: true, data: STUB_VAD_UNAVAILABLE })
-    renderPanel()
-
-    const cta = await screen.findByTestId('voice-setup-cta')
-    expect(cta).toHaveTextContent('Set up voice')
-    expect(cta).toHaveAttribute('href', '/voice-setup')
-  })
-
-  it('offers to manage the setup once everything is installed', async () => {
-    renderPanel()
-    await waitFor(() =>
-      expect(screen.getByTestId('voice-setup-cta')).toHaveTextContent('Manage voice setup'),
-    )
-  })
-
-  // The dead end this issue is about: a readiness card that reports a missing
-  // component must also offer the way to install it.
-  it('puts an install link on each component that is not ready', async () => {
-    mockApi.health.mockResolvedValue({ ok: true, data: STUB_HEALTH_NO_VOICE })
-    mockApi.vadHealth.mockResolvedValue({ ok: true, data: STUB_VAD_UNAVAILABLE })
-    renderPanel()
-
-    for (const testId of ['fix-stt', 'fix-tts', 'fix-vad']) {
-      expect(await screen.findByTestId(testId)).toHaveAttribute('href', '/voice-setup')
-    }
-  })
-
-  it('hides the per-component install links once they are ready', async () => {
-    renderPanel()
-    await waitFor(() => expect(screen.getByTestId('readiness-stt')).toHaveTextContent('model loaded'))
-
-    expect(screen.queryByTestId('fix-stt')).toBeNull()
-    expect(screen.queryByTestId('fix-tts')).toBeNull()
-    expect(screen.queryByTestId('fix-vad')).toBeNull()
   })
 })
 
@@ -222,14 +182,14 @@ describe('voice setup call to action', () => {
 
 describe('voice selection', () => {
   it('shows the voice selection dropdown', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() =>
       expect(screen.getByRole('combobox', { name: /default npc voice/i })).toBeInTheDocument(),
     )
   })
 
   it('populates dropdown with voices from the API', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => screen.getByRole('combobox', { name: /default npc voice/i }))
     expect(screen.getByRole('option', { name: /Heart \(US female\)/i })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: /Adam \(US male\)/i })).toBeInTheDocument()
@@ -237,7 +197,7 @@ describe('voice selection', () => {
   })
 
   it('defaults to the first voice when no preference is stored', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => screen.getByRole('combobox', { name: /default npc voice/i }))
     const select = screen.getByRole('combobox', { name: /default npc voice/i }) as HTMLSelectElement
     expect(select.value).toBe('af_heart')
@@ -245,14 +205,14 @@ describe('voice selection', () => {
 
   it('restores stored preference when a valid voice_id is in localStorage', async () => {
     localStorage.setItem('convsim.voice.preferredVoiceId', 'am_adam')
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => screen.getByRole('combobox', { name: /default npc voice/i }))
     const select = screen.getByRole('combobox', { name: /default npc voice/i }) as HTMLSelectElement
     expect(select.value).toBe('am_adam')
   })
 
   it('updates localStorage when the user changes the voice selection', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => screen.getByRole('combobox', { name: /default npc voice/i }))
     fireEvent.change(screen.getByRole('combobox', { name: /default npc voice/i }), {
       target: { value: 'bf_emma' },
@@ -262,14 +222,14 @@ describe('voice selection', () => {
 
   it('shows an error when voice list fails to load', async () => {
     mockApi.listVoices.mockResolvedValue({ ok: false, error: { kind: 'network', message: 'network error' } })
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() =>
       expect(screen.getByText(/Connection failed/i)).toBeInTheDocument(),
     )
   })
 
   it('shows a note that voice selection is limited to approved voices', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => screen.getByRole('combobox', { name: /default npc voice/i }))
     expect(screen.getByText(/approved built-in voices/i)).toBeInTheDocument()
   })
@@ -281,7 +241,7 @@ describe('voice selection', () => {
 
 describe('TTS cache', () => {
   it('displays the current cache size', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() =>
       expect(screen.getByTestId('cache-size-label')).toHaveTextContent('4 files · 8.0 KB'),
     )
@@ -289,7 +249,7 @@ describe('TTS cache', () => {
 
   it('shows "Empty" when cache has zero files', async () => {
     mockApi.getTtsCacheSize.mockResolvedValue({ ok: true, data: STUB_CACHE_EMPTY })
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() =>
       expect(screen.getByTestId('cache-size-label')).toHaveTextContent('Empty'),
     )
@@ -297,26 +257,26 @@ describe('TTS cache', () => {
 
   it('disables clear button when cache is empty', async () => {
     mockApi.getTtsCacheSize.mockResolvedValue({ ok: true, data: STUB_CACHE_EMPTY })
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => screen.getByRole('button', { name: /clear tts cache/i }))
     expect(screen.getByRole('button', { name: /clear tts cache/i })).toBeDisabled()
   })
 
   it('clear button is enabled when cache has files', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => screen.getByRole('button', { name: /clear tts cache/i }))
     expect(screen.getByRole('button', { name: /clear tts cache/i })).not.toBeDisabled()
   })
 
   it('calls clearTtsCache API when clear button is clicked', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => screen.getByRole('button', { name: /clear tts cache/i }))
     fireEvent.click(screen.getByRole('button', { name: /clear tts cache/i }))
     await waitFor(() => expect(mockApi.clearTtsCache).toHaveBeenCalledOnce())
   })
 
   it('updates cache size display to empty after clearing', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => screen.getByRole('button', { name: /clear tts cache/i }))
     fireEvent.click(screen.getByRole('button', { name: /clear tts cache/i }))
     await waitFor(() =>
@@ -325,7 +285,7 @@ describe('TTS cache', () => {
   })
 
   it('shows success message after clearing', async () => {
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => screen.getByRole('button', { name: /clear tts cache/i }))
     fireEvent.click(screen.getByRole('button', { name: /clear tts cache/i }))
     await waitFor(() =>
@@ -335,11 +295,147 @@ describe('TTS cache', () => {
 
   it('shows error message when clear fails', async () => {
     mockApi.clearTtsCache.mockResolvedValue({ ok: false, error: { kind: 'network', message: 'disk full' } })
-    renderPanel()
+    render(<VoiceSettingsPanel />)
     await waitFor(() => screen.getByRole('button', { name: /clear tts cache/i }))
     fireEvent.click(screen.getByRole('button', { name: /clear tts cache/i }))
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent(/Connection failed/i),
     )
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Talking: the hands-free wait, and checking the words before they are sent
+// ---------------------------------------------------------------------------
+
+describe('talking settings', () => {
+  const WAIT_KEY = 'convsim.voice.handsFreeWaitMs'
+  const REVIEW_KEY = 'convsim.voice.reviewBeforeSend'
+
+  it('offers the hands-free wait, three seconds unless the player chose another', async () => {
+    render(<VoiceSettingsPanel />)
+    const select = await screen.findByRole('combobox', { name: /quiet time before your words are sent/i })
+
+    expect(select).toHaveValue('3000')
+    expect(Array.from((select as HTMLSelectElement).options).map((o) => o.value)).toEqual([
+      '2000',
+      '3000',
+      '4000',
+      '5000',
+    ])
+    expect(screen.getByRole('option', { name: '3 seconds (recommended)' })).toBeInTheDocument()
+    // Nothing is written until the player chooses.
+    expect(localStorage.getItem(WAIT_KEY)).toBeNull()
+  })
+
+  it('keeps the wait the player chooses', async () => {
+    render(<VoiceSettingsPanel />)
+    const select = await screen.findByTestId('select-hands-free-wait')
+
+    fireEvent.change(select, { target: { value: '5000' } })
+
+    expect(select).toHaveValue('5000')
+    expect(localStorage.getItem(WAIT_KEY)).toBe('5000')
+  })
+
+  it('shows a wait chosen earlier', async () => {
+    localStorage.setItem(WAIT_KEY, '2000')
+    render(<VoiceSettingsPanel />)
+    expect(await screen.findByTestId('select-hands-free-wait')).toHaveValue('2000')
+  })
+
+  it('falls back to three seconds when the stored wait is not one of the choices', async () => {
+    // The old auto-stop delay was 1.5 s. It must never come back as the wait.
+    localStorage.setItem(WAIT_KEY, '1500')
+    render(<VoiceSettingsPanel />)
+    expect(await screen.findByTestId('select-hands-free-wait')).toHaveValue('3000')
+  })
+
+  it('leaves checking the words before sending off by default', async () => {
+    render(<VoiceSettingsPanel />)
+    const toggle = await screen.findByRole('checkbox', { name: /check my words before sending/i })
+
+    expect(toggle).not.toBeChecked()
+    expect(localStorage.getItem(REVIEW_KEY)).toBeNull()
+  })
+
+  it('keeps the choice to check the words before sending', async () => {
+    render(<VoiceSettingsPanel />)
+    const toggle = await screen.findByTestId('toggle-review-before-send')
+
+    fireEvent.click(toggle)
+    expect(toggle).toBeChecked()
+    expect(localStorage.getItem(REVIEW_KEY)).toBe('true')
+
+    fireEvent.click(toggle)
+    expect(toggle).not.toBeChecked()
+    expect(localStorage.getItem(REVIEW_KEY)).toBe('false')
+  })
+
+  it('shows the check as on when it was switched on earlier', async () => {
+    localStorage.setItem(REVIEW_KEY, 'true')
+    render(<VoiceSettingsPanel />)
+    expect(await screen.findByTestId('toggle-review-before-send')).toBeChecked()
+  })
+
+  it('are the same two controls on their own, as the demo shows them, with nothing to load', () => {
+    render(<TalkingSettings />)
+    // No waiting for voices or health: the controls are there at once.
+    const select = screen.getByRole('combobox', { name: /quiet time before your words are sent/i })
+    expect(select).toHaveValue('3000')
+    fireEvent.change(select, { target: { value: '4000' } })
+    expect(localStorage.getItem(WAIT_KEY)).toBe('4000')
+    fireEvent.click(screen.getByRole('checkbox', { name: /check my words before sending/i }))
+    expect(localStorage.getItem(REVIEW_KEY)).toBe('true')
+    expect(mockApi.listVoices).not.toHaveBeenCalled()
+  })
+
+  it('are in German when the app is', () => {
+    localStorage.setItem(LOCALE_KEY, 'de')
+    try {
+      render(
+        <I18nProvider>
+          <TalkingSettings />
+        </I18nProvider>,
+      )
+    } finally {
+      localStorage.removeItem(LOCALE_KEY)
+    }
+    expect(
+      screen.getByRole('combobox', { name: 'Stille, bevor Ihre Worte gesendet werden' }),
+    ).toHaveValue('3000')
+    expect(screen.getByRole('option', { name: '3 Sekunden (empfohlen)' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: '5 Sekunden' })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: /Meine Worte vor dem Senden prüfen/ })).not.toBeChecked()
+  })
+
+  it('says barge-in is a push-to-talk thing: hands-free keeps the mic off', async () => {
+    render(<VoiceSettingsPanel />)
+    const bargeIn = await screen.findByRole('checkbox', { name: /barge-in/i })
+    expect(bargeIn).toHaveAccessibleName(/push-to-talk only/i)
+    expect(bargeIn).toHaveAccessibleName(/hands-free conversation your mic stays off/i)
+  })
+})
+
+describe('microphone test', () => {
+  beforeEach(() => {
+    vi.stubGlobal('MediaRecorder', class {})
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn() }, configurable: true })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true })
+  })
+
+  it('is offered once speech-to-text is ready', async () => {
+    render(<VoiceSettingsPanel />)
+    expect(await screen.findByTestId('microphone-test')).toBeInTheDocument()
+  })
+
+  it('is not offered while there is nothing to turn speech into words', async () => {
+    mockApi.health.mockResolvedValue({ ok: true, data: STUB_HEALTH_NO_VOICE })
+    render(<VoiceSettingsPanel />)
+    await waitFor(() => expect(screen.getByTestId('readiness-stt')).toHaveTextContent('no model loaded'))
+    expect(screen.queryByTestId('microphone-test')).not.toBeInTheDocument()
   })
 })

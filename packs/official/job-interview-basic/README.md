@@ -27,9 +27,9 @@ using the STAR method earn a stronger impression; vague platitudes lower it.
 **Scene:** Meridian Systems conference room
 **Rubric:** Clarity / Specificity / Rapport / Self-Awareness
 **Duration:** Up to 20 turns (≈ 15 minutes)
-**Difficulty options:** warm / standard / hard / adversarial
+**Difficulty options:** warm / standard / hard / adversarial (a level changes Dana's manner, never the rules below)
 **Model recommendation:** Any supported model; works well in text-only mode
-**Voice support:** Placeholder (no voice engine configured)
+**Voice:** Kokoro `af_heart`
 **Content rating:** PG
 
 **State variables:**
@@ -43,14 +43,16 @@ using the STAR method earn a stronger impression; vague platitudes lower it.
 
 **Events:**
 
-- **rambling_redirect** — fires when `rambling_count > 2`; Dana asks for a concrete, specific example
-- **high_specificity_reward** — fires once when `specificity_score > 75`; Dana shows deeper follow-up engagement
-- **low_impression_warning** — fires once when `impression < 25`; Dana begins wrapping up
+- **rambling_redirect** — fires on every turn `rambling_count > 2`; Dana says so gently and asks for one specific situation
+- **high_specificity_reward** — fires once when `specificity_score > 75`; Dana names the concrete detail that landed with her
+- **low_impression_warning** — fires on every turn `impression < 25`; Dana turns brisk and mentions that time is getting short
+
+Events set the character's tone. What is asked, granted or decided on a turn is the rules' (see below).
 
 **Endings:**
 
-- **Success** — `impression > 70`: Dana advances the candidate to the next round
-- **Failure** — `impression < 15`: Dana politely ends the interview early
+- **Success** — "Moved forward": Dana asks her three questions in order (a problem under pressure, a mistake, working without direction), then takes the candidate's; by the end they have given two real examples with a result, owned a mistake and asked Dana a real question
+- **Failure** — "No next step": the interview ends with one of those missing, or `impression < 15`
 - **Timeout** — 20 turns elapsed; outcome determined by final state
 
 ---
@@ -70,9 +72,9 @@ respectfully when you are right.
 **Scene:** Vantage Fintech executive corner office
 **Rubric:** Composure / Credibility / Directness / Resilience
 **Duration:** Up to 18 turns (≈ 12 minutes)
-**Difficulty options:** warm / standard / hard / adversarial (hard is significantly more hostile)
+**Difficulty options:** warm / standard / hard / adversarial (a level changes Victor's manner, never the rules below)
 **Model recommendation:** Any supported model; works well in text-only mode
-**Voice support:** Placeholder (no voice engine configured)
+**Voice:** Kokoro `bm_george`
 **Content rating:** PG
 
 **State variables:**
@@ -86,15 +88,17 @@ respectfully when you are right.
 
 **Events:**
 
-- **credibility_challenge** — fires repeatedly when `credibility < 50`; Victor demands concrete evidence for any claim
-- **escalate_pressure** — fires once when `pressure_level > 6`; Victor turns up the heat significantly
-- **capitulation_penalty** — fires once when `capitulation_count > 2`; Victor calls out the pattern directly
-- **grudging_respect** — fires once when `credibility > 55`; Victor acknowledges the answer and asks a harder follow-up before the candidate has fully cleared the bar
+- **credibility_challenge** — fires on every turn `credibility < 50`; Victor says the last claim was broad and he has heard it before
+- **escalate_pressure** — fires once when `pressure_level > 6`; shorter sentences, no courtesy, anything rehearsed is cut off
+- **first_capitulation** — fires once when `capitulation_count > 0`; Victor says flatly what backing down the moment he pushed tells him. It is the one warning: the second time ends the interview (see Endings)
+- **grudging_respect** — fires once when `credibility > 55`; Victor is fractionally less terse and tests the next answer properly
+
+Events set the character's tone. What is asked, granted or decided on a turn is the rules' (see below).
 
 **Endings:**
 
-- **Success** — `credibility > 65`: Victor decides to advance the candidate
-- **Failure** — `composure < 20`: Victor ends the interview; player could not handle the pressure
+- **Success** — "Through to the panel": Victor tests one decision four ways (the decision, the pushback, the harder version, why you), and the candidate has backed a claim with specifics twice and kept a position under challenge
+- **Failure** — "Not going further": the candidate backs down without a reason twice, the questions end with a requirement missing, or `composure < 20`
 - **Timeout** — 18 turns elapsed; outcome determined by final state
 
 ---
@@ -114,9 +118,9 @@ jargon will not help here — plain, specific, honest answers will.
 **Scene:** Crestview Distribution break room
 **Rubric:** Practicality / Reliability / Crew Awareness / Motivation Fit
 **Duration:** Up to 16 turns (≈ 12 minutes)
-**Difficulty options:** warm / standard / hard / adversarial (hard adds suspicion about candidate's motives)
+**Difficulty options:** warm / standard / hard / adversarial (a level changes Ray's manner, never the rules below)
 **Model recommendation:** Any supported model; works well in text-only mode
-**Voice support:** Placeholder (no voice engine configured)
+**Voice:** Kokoro `am_michael`
 **Content rating:** PG
 
 **State variables:**
@@ -130,14 +134,16 @@ jargon will not help here — plain, specific, honest answers will.
 
 **Events:**
 
-- **overqualified_flag** — fires once when `overqualified_concern > 3`; Ray directly asks why the candidate wants this job
-- **reliability_probe** — fires repeatedly when `reliability_signals < 40`; Ray probes job history and commitment
-- **crew_fit_test** — fires once when `trust > 60`; Ray presents a real crew conflict scenario
+- **overqualified_flag** — fires once when `overqualified_concern > 3`; Ray puts down his pen: someone gone in three months does not help the crew
+- **reliability_probe** — fires on every turn `reliability_signals < 40`; Ray is skeptical and says he noticed
+- **crew_fit_test** — fires once when `trust > 60`; Ray talks to the candidate more like someone already on the crew
+
+Events set the character's tone. What is asked, granted or decided on a turn is the rules' (see below).
 
 **Endings:**
 
-- **Success** — `trust > 70`: Ray decides to offer the job
-- **Failure** — `overqualified_concern > 4`: Ray politely says they will "keep your resume on file"
+- **Success** — "Name put forward": Ray asks five things in order (managing people on the floor, showing up, why this job, a crew problem, questions for Ray), and the candidate has given two real situations from the job, proof of showing up and a reason for wanting this job
+- **Failure** — "Not the right fit": the interview ends with one of those missing, or `overqualified_concern > 4`
 - **Timeout** — 16 turns elapsed; outcome determined by final state
 
 ---
@@ -157,9 +163,9 @@ transferable examples, and demonstrate you have done genuine research on the rol
 **Scene:** Nexus Analytics open office product team area
 **Rubric:** Self-Awareness / Transferable Evidence / Preparation / Learning Velocity
 **Duration:** Up to 20 turns (≈ 15 minutes)
-**Difficulty options:** warm / standard / hard / adversarial (hard requires more evidence to reach conviction threshold)
+**Difficulty options:** warm / standard / hard / adversarial (a level changes Elena's manner, never the rules below)
 **Model recommendation:** Any supported model; works well in text-only mode
-**Voice support:** Placeholder (no voice engine configured)
+**Voice:** Kokoro `af_bella`
 **Content rating:** PG
 
 **State variables:**
@@ -173,16 +179,36 @@ transferable examples, and demonstrate you have done genuine research on the rol
 
 **Events:**
 
-- **gap_probing** — fires once when `gap_acknowledged < 1`; Elena raises the experience gap directly
-- **evidence_boost** — fires once when `stretch_potential > 70`; Elena engages with a hard real challenge
-- **hesitation_signal** — fires once when `conviction < 30`; Elena flags her concern and asks for the strongest evidence
-- **preparation_challenge** — fires once when `preparation_score < 35`; Elena tests whether the candidate has done real research
+- **gap_probing** — fires once on turn 3; Elena wants the experience gap dealt with honestly, and is direct about it
+- **evidence_boost** — fires once when `stretch_potential > 70`; Elena leans in: that is what she was hoping to hear
+- **hesitation_signal** — fires once when `conviction < 30`; Elena says honestly that she is not yet convinced
+- **preparation_challenge** — fires once when `preparation_score < 35`; Elena says, kindly, that the answers would fit any company
+
+Events set the character's tone. What is asked, granted or decided on a turn is the rules' (see below).
 
 **Endings:**
 
-- **Success** — `conviction > 65`: Elena wants to advance the candidate
-- **Failure** — `conviction < 15`: Elena respectfully declines
+- **Success** — "Moved forward": Elena asks five things in order (why you are ready, the gap, the first ninety days, what you know about Nexus, a real problem), and the candidate has named where they would start behind, given concrete evidence that transfers twice and made a point with a fact about Nexus
+- **Failure** — "No next round": the interview ends with one of those missing, or `conviction < 15`
 - **Timeout** — 20 turns elapsed; outcome determined by final state
+
+---
+
+## What each conversation turns on
+
+A model plays the character; it does not keep the score. Each scenario states
+its rules in a `logic` block, and the engine applies them in code, the same
+way every time. The player reads this summary on the brief, and the debrief
+shows how each turn was decided.
+
+- **The Behavioral Interview** (`behavioral_interview`): Dana asks three questions in a fixed order, then takes yours. Her decision at the end is made on a checklist of what you showed, not on her mood.
+- **The Executive Gauntlet** (`hostile_executive_interview`): Victor tests one decision of yours four ways: the trade-off, a flat "you were wrong" with nothing behind it, a harder version of the problem, and why he should believe you. He decides on what you did under that pressure, not on how the room felt.
+- **The Foreman's Interview** (`blue_collar_supervisor_interview`): Ray asks five things in a fixed order: managing people on the floor, showing up, why this job, a crew problem, and your questions. He decides on what you actually gave him, not on how the talk felt.
+- **Making the Case** (`stretch_role_interview`): Elena asks five things in a fixed order: why you are ready, where you would start behind, your first ninety days, what you know about Nexus, and a real problem from her roadmap. She decides on a checklist of what you showed, not on her mood.
+
+How the block is written: [`docs/scenario-logic.md`](../../../docs/scenario-logic.md).
+To see what the rules make of a line, with no model:
+`python scripts/logic-play.py packs/official/job-interview-basic/scenarios/behavioral_interview.yaml "your line"`.
 
 ---
 

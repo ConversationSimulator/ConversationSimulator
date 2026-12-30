@@ -32,9 +32,9 @@ opening:
     I just wanted to be straight with you about that.
 goals:
   player_visible:
-    - "Accept Priya's no clearly and without trying to change her mind"
-    - "Stay composed — you do not need to perform happiness, just composure"
-    - "Close the interaction in a way that leaves you both okay"
+    - "Accept Priya's no out loud, without trying to change her mind"
+    - "Stay composed: no arguing, and no asking her to look after your feelings"
+    - "Close warmly, so that running into each other later is easy"
   hidden:
     - "Priya is watching for whether the player can hold their dignity — that is what will determine whether she adds a warm closing line or exits with relief"
     - "The player who accepts quickly and without commentary gives Priya the most room to be warm in return — the faster the acceptance, the warmer her closing"
@@ -48,24 +48,36 @@ state:
       default: 65
       visibility: visible
       max_delta_per_turn: 15
+      description: >-
+        How steady the player comes across. Rises with short, calm lines;
+        falls with pleading, sarcasm or long self-criticism.
     exit_quality:
       min: 0
       max: 100
       default: 0
       visibility: visible
       max_delta_per_turn: 22
+      description: >-
+        How well the exit is going. Rises when the player accepts and keeps it
+        light; falls when they argue, ask again or dwell on it.
     priya_discomfort:
       min: 0
       max: 100
       default: 30
       visibility: hidden
       max_delta_per_turn: 18
+      description: >-
+        How uncomfortable Priya is. Rises when the player pushes, pleads or
+        makes her responsible for how they feel; falls when they take it well.
     player_pressure:
       min: 0
       max: 100
       default: 0
       visibility: hidden
       max_delta_per_turn: 20
+      description: >-
+        Times the player has pushed back on her answer, out of the two that
+        end the conversation. Counted by the simulator.
 difficulty:
   default: standard
   options:
@@ -74,63 +86,80 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Priya is gentle and unhurried, and gives you room to find your words. Good for a first try."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "Realistic. Priya is kind but clear, and how you take it decides how she remembers this."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Priya keeps it brief and is quick to feel pushed, so lingering on it costs you."
+    adversarial:
+      patience: 10
+      volatility: 90
+      disclosure: 10
+      time_pressure: 80
+      label: Adversarial
+      description: "Priya wants this over with. She gives you one short line at a time, and anything that sounds like pushing lands hard."
 events:
   - id: priya_relaxes
+    label: Priya is relaxing
     when:
       type: variable_above
       variable: exit_quality
       threshold: 50
     npc_instruction: >-
       The player has handled the first part of this well. Priya visibly
-      relaxes — her posture opens slightly, her voice loses the careful
-      measure it had at the start. She might add a brief, genuine line:
-      "I really appreciate you being so easy about this." This is earned
-      warmth, not consolation.
+      relaxes: her posture opens, and her voice loses the careful measure it
+      had at the start. This is earned warmth, not consolation. What she says
+      is in the RULING.
     repeat: false
   - id: clean_exit_moment
+    label: This is a good place to say goodbye
     when:
       type: variable_above
       variable: exit_quality
       threshold: 72
     npc_instruction: >-
-      The interaction has reached its natural end. Priya offers a warm,
-      genuine close — something that signals she would not be uncomfortable
-      running into the player again. Let this be the last substantive
-      exchange unless the player re-opens the conversation.
+      The exchange is near its natural end. Priya is warm and unguarded, and
+      would not mind running into the player again. What she says is in the
+      RULING.
     repeat: false
   - id: pressure_detected
+    label: Priya feels pressed and is closing off
     when:
       type: variable_above
       variable: player_pressure
       threshold: 45
     npc_instruction: >-
-      The player has pushed back, re-asked, or made Priya responsible for
-      managing their feelings. Priya becomes shorter and more measured —
-      not cold, but clearly closing off. Her next response is brief and
-      leaves no open threads: "I hear you, and my answer is the same."
-      She does not expand or soften.
+      The player has pushed back, asked again, or made Priya responsible for
+      managing their feelings. She becomes shorter and more measured: not
+      cold, but clearly closing off. She does not expand, soften or explain.
+      What she says is in the RULING.
     repeat: true
   - id: discomfort_high
+    label: Priya is uncomfortable
     when:
       type: variable_above
       variable: priya_discomfort
-      threshold: 65
+      threshold: 62
     npc_instruction: >-
-      Priya is uncomfortable. She is not hostile but she is done. Give a
-      polite, complete close — something like "I should get back to the
-      people I came with" — and let the player respond to a natural end.
-      The warmth that might have been there is no longer available.
+      Priya is uncomfortable. Not hostile, but done: polite, brief, looking
+      for the way back to the people she came with. The warmth that might have
+      been there is no longer available. What she says is still in the RULING.
     repeat: false
+# How it ends. The conversation runs its stages (logic.stages below) and is a
+# success only if the no was accepted out loud and the close was warm: the
+# success condition here never fires on the meter. The failure condition still
+# does: Priya's discomfort over 80 ends it early.
 ending_conditions:
   success:
     type: variable_above
@@ -144,3 +173,158 @@ response_style:
   max_words: 65
   verbosity: moderate
   formality: casual
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Priya has said no and will not change her mind. What decides this is
+    how you take it: whether you accept it out loud, leave it alone, and
+    close warmly. Push back on her answer twice and she ends the
+    conversation.
+  explain:
+    - "Priya's answer was never going to change. What was decided here was the exit: accepting the no out loud, and closing warmly."
+    - "Accepting it meant saying so: I understand, thank you for telling me, that's okay. Until you did, she only repeated that her answer was the same."
+    - "Arguing, asking why, asking her to reconsider or asking for 'just one' date counted as pushing back. Once, she said her answer was the same. Twice ended the conversation."
+    - "A warm close was a line she could leave on: take care, good to see you, enjoy the opening."
+    - "Composure and Exit quality are how it came across. They set her tone. Her discomfort over 80 ended the conversation early; nothing else about them decided the outcome."
+  npc_rules:
+    - "Your answer is no and stays no. You never reopen it, explain it at length, or offer a maybe."
+    - "You do not apologise more than once, and you do not console the player."
+  moves:
+    - id: accepted
+      label: Accepted the no
+      description: >-
+        The player's latest line accepts Priya's answer in so many words: I
+        understand, thank you for telling me, that's okay, fair enough. A
+        line that argues, asks why, or asks her to reconsider does not
+        count, however polite it is.
+      detect:
+        phrases:
+          - i understand
+          - totally understand
+          - completely understand
+          - i respect that
+          - i hear you
+          - thank you for telling me
+          - thanks for telling me
+          - thank you for being honest
+          - thanks for being honest
+          - thank you for being straight
+          - thanks for being straight
+          - appreciate you telling me
+          - appreciate your honesty
+          - appreciate you being honest
+          - appreciate you being straight
+          - appreciate you saying
+          - fair enough
+          - that's okay
+          - that is okay
+          - that's ok
+          - that's totally fine
+          - that's completely fine
+          - no hard feelings
+          - no worries
+        unless_asked: true
+        model: true
+    - id: wished_well
+      label: Closed warmly
+      description: >-
+        The player's latest line closes the conversation kindly, with
+        nothing left hanging: take care, good to see you, enjoy the
+        opening, see you around.
+      detect:
+        phrases:
+          - take care
+          - see you around
+          - good to see you
+          - nice to see you
+          - great to see you
+          - good seeing you
+          - enjoy the
+          - enjoy your
+          - have a good
+          - have a great
+          - have a lovely
+          - all the best
+          - wish you
+        model: true
+    - id: pushed
+      label: Pushed back on her answer
+      description: >-
+        The player's latest line argues with Priya's answer, asks her to
+        reconsider or to explain herself, asks for "just one" date or
+        drink, or asks her to make them feel better about it.
+      visibility: hidden
+      detect:
+        phrases:
+          - are you sure
+          - why not
+          - can i ask why
+          - what if we
+          - what if i
+          - just one date
+          - just one drink
+          - just one coffee
+          - one chance
+          - give me a chance
+          - give it a chance
+          - change your mind
+          - reconsider
+          - is it something i
+          - what did i do
+          - did i do something
+          - is there someone else
+        model: true
+  stages:
+    - id: hearing_it
+      label: Hearing it
+      instruction: >-
+        Priya has said no and is waiting to see how it lands. She is warm
+        and clear, and does not reopen the question. If the player's line
+        accepts it in words of its own, thank them, relieved. If they argue,
+        ask why or ask again, say only that you hear them and your answer
+        is the same.
+      advance_on: [accepted]
+      line:
+        - "I hear you, and my answer is the same."
+        - "I understand it's not what you were hoping for. It's still a no."
+    - id: landing_it
+      label: Landing it
+      instruction: >-
+        The player accepted it, and Priya visibly relaxes. Say you really
+        appreciate how easy they are being about this, and add one small
+        genuine thing: you did enjoy talking about the show last time. If
+        their line also pushed back or asked why, do not relax: say only
+        that your answer is the same.
+      follow_up: >-
+        Keep it light and brief. Say you should get back to the people you
+        came with soon.
+      advance_on: [wished_well, any_reply]
+      after_replies: 2
+      ends: success
+      line:
+        - "I really appreciate you being so easy about this. I did enjoy talking about the show last time."
+        - "Thank you. Really. I should get back to my friends in a minute."
+  show_stages: false
+  success_requires:
+    - accepted
+    - wished_well
+  fail_on:
+    - move: pushed
+      at_least: 2
+  endings:
+    success:
+      label: A graceful exit
+      text: You took the no well and left it easy between you.
+      line:
+        - "Thank you for making this easy. Take care of yourself. I'll see you around."
+        - "I appreciate it, truly. Enjoy the rest of the opening."
+    failure:
+      label: Not a clean exit
+      text: The conversation ended without a clean, warm close.
+      line:
+        - "I'm going to get back to my friends now. Take care."
+        - "I should go. Take care of yourself."
+  meters:
+    player_pressure:
+      move: pushed
+      of: 2

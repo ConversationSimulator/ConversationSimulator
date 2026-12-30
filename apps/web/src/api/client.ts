@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// In a packaged Tauri build the web UI is served from tauri://localhost (macOS/Linux)
-// or https://tauri.localhost (Windows) — there is no Vite dev-server proxy.  Detect
-// this and send API traffic directly to the core service on its fixed port.
-// In dev mode (tauri dev), Vite still proxies /api and /ws, so relative paths work.
-const _isTauriProduction: boolean =
-  typeof window !== 'undefined' &&
-  '__TAURI__' in window &&
-  (window.location.protocol === 'tauri:' ||
-    window.location.hostname === 'tauri.localhost')
-
-const CORE_ORIGIN = 'http://127.0.0.1:7355'
+// Where the core is (a packaged build talks to it directly; dev goes through
+// the Vite proxy) is decided in ./origin, shared with URLs built outside this
+// client.
+import { API_BASE, IS_TAURI_PRODUCTION as _isTauriProduction } from './origin'
 
 import type {
   HealthResponse,
@@ -18,6 +11,8 @@ import type {
   PackValidationResult,
   SessionCreateRequest,
   SessionCreateResponse,
+  SessionListResponse,
+  SessionListStatus,
   SessionStartResponse,
   TurnResponse,
   SessionEndResponse,
@@ -35,6 +30,7 @@ import type {
   BenchmarkResponse,
   RuntimeSettingsResponse,
   RuntimeSettingsRequest,
+  EngineStatusResponse,
   VoicesResponse,
   TtsCacheSizeResponse,
   TtsCacheClearResponse,
@@ -43,9 +39,12 @@ import type {
   LogbookExport,
   PreflightResponse,
   SetupInstallJob,
-  VoiceSetupPlan,
+  VoiceSetupStatus,
   VoiceInstallJob,
-  StartVoiceEngineResponse,
+  VoiceComponentId,
+  RemoveVoiceResponse,
+  RollingSpeeds,
+  TurnTiming,
 } from '@convsim/shared';
 
 export type { HealthResponse };
@@ -53,7 +52,7 @@ export type { ApiError, ApiResult } from './errors';
 
 import type { ApiError, ApiResult } from './errors';
 
-const BASE = _isTauriProduction ? `${CORE_ORIGIN}/api` : '/api'
+const BASE = API_BASE
 
 /**
  * Fetch the diagnostics log excerpt as raw JSON, bounded by a timeout.
@@ -168,6 +167,71 @@ function str(v: unknown): string | undefined {
   return typeof v === 'string' && v !== '' ? v : undefined
 }
 
+// Pydantic's per-field failures, as a single readable clause:
+// "tts_voice_id: Input should be a valid string; seed: Input should be a valid
+// integer". `loc` is a path like ["body", "tts_voice_id"]; the "body" head is
+// dropped because every request model lives there and it only adds noise.
+// Without this a 422 reads "VALIDATION_ERROR: Request validation failed" and
+// names nothing a user or maintainer can act on (issue #508).
+const MAX_REPORTED_FIELDS = 5
+// Mirrors _MAX_REASON_CHARS in convsim_core/errors.py: one field's reason can
+// be as long as whatever a @field_validator raised, and this lands in a compact
+// error card and in a copied bug report.
+const MAX_REASON_CHARS = 120
+
+function clip(reason: string): string {
+  return reason.length <= MAX_REASON_CHARS
+    ? reason
+    : reason.slice(0, MAX_REASON_CHARS - 1).trimEnd() + '\u2026'
+}
+
+// Pydantic wraps a message raised by one of the engine's own validators:
+// "Value error, <message>" for a ValueError, "Assertion failed, <message>" for
+// a failed assert. That prefix is Pydantic implementation detail and this
+// sentence is shown on an error card and pasted into an issue, so strip it.
+// Mirrors _reason() in convsim_core/errors.py (issue #508).
+const PYDANTIC_MSG_PREFIXES = ['Value error, ', 'Assertion failed, ']
+
+function reasonOf(msg: string): string {
+  for (const prefix of PYDANTIC_MSG_PREFIXES) {
+    if (msg.startsWith(prefix)) return msg.slice(prefix.length)
+  }
+  return msg
+}
+
+/** One `{ path, reason }` per readable Pydantic error, in body order. */
+function fieldFailures(details: unknown): { path: string; reason: string }[] {
+  if (!Array.isArray(details)) return []
+  const out: { path: string; reason: string }[] = []
+  for (const d of details) {
+    if (d === null || typeof d !== 'object') continue
+    const entry = d as { loc?: unknown; msg?: unknown }
+    const raw = str(entry.msg)
+    if (!raw) continue
+    // Stripped here rather than at the summary, so the `alreadyNamed` check
+    // below compares against the same wording the summary would produce. The
+    // `|| raw` guards a msg that is nothing but the prefix.
+    const reason = reasonOf(raw) || raw
+    const all = (Array.isArray(entry.loc) ? entry.loc : []).map((p) => String(p))
+    const parts = all[0] === 'body' ? all.slice(1) : all
+    // A body-wide failure (missing body, malformed JSON) locates an offset,
+    // not a field — "0: JSON decode error" names nothing. List indexes inside
+    // a path are kept, since there they do say which item.
+    const bodyWide = parts.length === 0 || parts.every((p) => /^\d+$/.test(p))
+    out.push({ path: bodyWide ? '' : parts.join('.'), reason })
+  }
+  return out
+}
+
+function fieldSummary(failures: { path: string; reason: string }[]): string | undefined {
+  if (failures.length === 0) return undefined
+  const named = failures.map((f) => (f.path ? `${f.path}: ${clip(f.reason)}` : clip(f.reason)))
+  const extra = named.length - MAX_REPORTED_FIELDS
+  return (
+    named.slice(0, MAX_REPORTED_FIELDS).join('; ') + (extra > 0 ? ` (and ${extra} more)` : '')
+  )
+}
+
 // Turn an already-read error body into a clean message. Never returns HTML,
 // parser internals, or a raw JSON body — an HTML body is handled upstream in
 // errorFromResponse and never reaches here.
@@ -189,13 +253,21 @@ function parseErrorText(text: string, res: Response): string {
   // convsim-core (Python) returns { error: { code, message } }; the interim
   // convsim-api (TypeScript) returns { code?, message } at the top level.
   // Accept either shape so error text is clean regardless of active backend.
-  const body = json as { message?: unknown; code?: unknown; detail?: unknown; error?: unknown }
+  const body = json as {
+    message?: unknown
+    code?: unknown
+    detail?: unknown
+    details?: unknown
+    error?: unknown
+  }
   let msg = str(body.message)
   let code = str(body.code)
+  let details = body.details
   if (!msg && body.error && typeof body.error === 'object') {
-    const err = body.error as { message?: unknown; code?: unknown }
+    const err = body.error as { message?: unknown; code?: unknown; details?: unknown }
     msg = str(err.message)
     code = str(err.code)
+    details = err.details
   }
   // A bare sentence on `error`, e.g. { error: "disk is full" }. Nothing in-tree
   // emits this today, but falling through to the status line would drop the only
@@ -216,16 +288,37 @@ function parseErrorText(text: string, res: Response): string {
     msg = detail
   }
   if (!msg && Array.isArray(detail)) {
-    const sentences = detail
-      .map((d) => (d && typeof d === 'object' ? str((d as { msg?: unknown }).msg) : undefined))
-      .filter((m): m is string => m !== undefined)
-    if (sentences.length > 0) msg = sentences.join('; ')
+    // FastAPI's default 422 body carries the same { loc, msg } entries as
+    // convsim-core's reshaped one, so name the fields here too. Joining the
+    // bare reasons produced "String should have at least 1 character" — a
+    // sentence that names nothing a user or maintainer can act on, which is
+    // the dead end issue #508 reported, just reached by the other shape.
+    msg = fieldSummary(fieldFailures(detail))
   }
   if (!msg && detail && typeof detail === 'object') {
     const d = detail as { message?: unknown; msg?: unknown; code?: unknown }
     msg = str(d.message) ?? str(d.msg)
     code = code ?? str(d.code)
   }
+
+  // convsim-core folds the field failures into `message` itself, but an engine
+  // bundled before issue #508 sends only the generic "Request validation
+  // failed" with the detail alongside. Summarise the details ourselves only
+  // when that sentence names no field at all, so a 422 never dead-ends at a
+  // message that names nothing.
+  //
+  // If it names even one, the sentence is already this change's own summary —
+  // capped at MAX_REPORTED_FIELDS and ending in "(and N more)". Appending the
+  // fields it deliberately left out would contradict its own count and blow
+  // past the length the compact card and the copied report are capped for.
+  const failures = fieldFailures(details)
+  const sentence = msg ?? ''
+  const alreadyNamed = failures.some((f) =>
+    f.path ? sentence.includes(`${f.path}:`) : sentence.includes(f.reason),
+  )
+  const fields = alreadyNamed ? undefined : fieldSummary(failures)
+  if (msg && fields) msg = `${msg} — ${fields}`
+  else if (fields) msg = fields
 
   if (msg) return code ? `${code}: ${msg}` : msg
   // The body was structured but carried no human sentence. Showing it verbatim is
@@ -328,6 +421,16 @@ async function del(path: string): Promise<ApiResult<undefined>> {
   }
 }
 
+/** DELETE that answers with a JSON body. */
+async function delJson<T>(path: string): Promise<ApiResult<T>> {
+  try {
+    const res = await fetch(`${BASE}${path}`, { method: 'DELETE' })
+    return handleResponse<T>(res)
+  } catch (err) {
+    return { ok: false, error: { kind: 'network', message: err instanceof Error ? err.message : 'Network error' } }
+  }
+}
+
 async function postForm<T>(path: string, body: FormData): Promise<ApiResult<T>> {
   try {
     const res = await fetch(`${BASE}${path}`, { method: 'POST', body })
@@ -335,6 +438,12 @@ async function postForm<T>(path: string, body: FormData): Promise<ApiResult<T>> 
   } catch (err) {
     return { ok: false, error: { kind: 'network', message: err instanceof Error ? err.message : 'Network error' } }
   }
+}
+
+/** File extension for a recording, from its MIME type. */
+function audioExtension(blob: Blob): 'wav' | 'ogg' | 'webm' {
+  if (blob.type.includes('wav')) return 'wav'
+  return blob.type.includes('ogg') ? 'ogg' : 'webm'
 }
 
 export const apiClient = {
@@ -350,12 +459,20 @@ export const apiClient = {
     return post<{ seeded: number }>('/packs/reseed')
   },
 
-  uploadAudio(blob: Blob, language?: string): Promise<ApiResult<SttUploadResponse>> {
-    const ext = blob.type.includes('ogg') ? 'ogg' : 'webm'
+  /**
+   * Turn a recording into words. `sessionId` is the conversation it was said
+   * in: in a negotiation the engine then writes a price said short ("thirteen
+   * eight") in full ("13,800"), which speech-to-text alone gets wrong.
+   */
+  uploadAudio(blob: Blob, language?: string, sessionId?: string): Promise<ApiResult<SttUploadResponse>> {
+    const ext = audioExtension(blob)
     const form = new FormData()
     form.append('audio', blob, `recording.${ext}`)
     if (language) {
       form.append('language', language)
+    }
+    if (sessionId) {
+      form.append('session_id', sessionId)
     }
     return postForm<SttUploadResponse>('/stt/upload', form)
   },
@@ -369,7 +486,7 @@ export const apiClient = {
   },
 
   vadCalibrate(blob: Blob): Promise<ApiResult<VadCalibrateResponse>> {
-    const ext = blob.type.includes('ogg') ? 'ogg' : 'webm'
+    const ext = audioExtension(blob)
     const form = new FormData()
     form.append('audio', blob, `calibration.${ext}`)
     return postForm<VadCalibrateResponse>('/vad/calibrate', form)
@@ -440,6 +557,14 @@ export interface WsConnection {
   close(): void;
 }
 
+/** What the session socket is doing, for a status line (issue #538). */
+export type WsStatus = 'open' | 'reconnecting' | 'closed'
+
+// One retry, after a short pause: a socket that drops mid-turn usually comes
+// back (the core restarted, the dev server reloaded). A second drop means the
+// socket is not available, and REST alone carries the turn exactly as before.
+const WS_RECONNECT_DELAY_MS = 1_000
+
 export const api = {
   health(): Promise<ApiResult<HealthResponse>> {
     return get<HealthResponse>('/health')
@@ -471,8 +596,24 @@ export const api = {
   validatePack(packId: string): Promise<ApiResult<PackValidationResult>> {
     return post<PackValidationResult>(`/packs/${packId}/validate`)
   },
-  listSessions(): Promise<ApiResult<{ sessions: SessionCreateResponse[] }>> {
-    return get<{ sessions: SessionCreateResponse[] }>('/sessions')
+  /** Sessions in this profile, newest first.
+   *  `status: 'in_progress'` is the resumable set — started and not ended —
+   *  which is what the resume entry points offer (issue #501). */
+  listSessions(
+    status: SessionListStatus = 'all',
+    limit?: number,
+  ): Promise<ApiResult<SessionListResponse>> {
+    const params = new URLSearchParams()
+    if (status !== 'all') params.set('status', status)
+    if (limit != null) params.set('limit', String(limit))
+    const query = params.toString()
+    return get<SessionListResponse>(`/sessions${query ? `?${query}` : ''}`)
+  },
+  /** One session's row, including the setup it was created with. Resuming reads
+   *  the setup back from here when the launch-time route state is gone — after
+   *  navigating away, a reload, or a relaunch (issue #501). */
+  getSession(sessionId: string): Promise<ApiResult<SessionCreateResponse>> {
+    return get<SessionCreateResponse>(`/sessions/${sessionId}`)
   },
   getLogbookProfile(): Promise<ApiResult<LogbookProfile>> {
     return get<LogbookProfile>('/logbook/profile')
@@ -500,9 +641,15 @@ export const api = {
       emotion?: string | null
       flow_state_after?: string | null
       created_at?: string
+      /** What the turn cost (issue #519); NPC rows only. */
+      timing?: TurnTiming | null
     }>
   }>> {
     return get(`/sessions/${sessionId}/transcript`)
+  },
+  /** This machine's recent turn speeds for the active model (issue #519). */
+  getRollingSpeeds(): Promise<ApiResult<RollingSpeeds>> {
+    return get<RollingSpeeds>('/performance/rolling')
   },
   getDataFolder(): Promise<ApiResult<{ path: string }>> {
     return get<{ path: string }>('/privacy/data-folder')
@@ -603,6 +750,25 @@ export const api = {
   resetRuntimeSettings(): Promise<ApiResult<RuntimeSettingsResponse>> {
     return post<RuntimeSettingsResponse>('/runtime/settings/reset')
   },
+  /** Graphics card or processor (issue #531). */
+  getEngineStatus(): Promise<ApiResult<EngineStatusResponse>> {
+    return get<EngineStatusResponse>('/runtime/engine')
+  },
+  markEngineNoticeSeen(): Promise<ApiResult<EngineStatusResponse>> {
+    return post<EngineStatusResponse>('/runtime/engine/notice-seen')
+  },
+  /** Start the AI engine if it is not running. Answers once it does, or once the start has failed. */
+  startEngine(): Promise<ApiResult<EngineStatusResponse>> {
+    return post<EngineStatusResponse>('/runtime/engine/start')
+  },
+  /** Restart the AI model so a changed choice takes effect now. */
+  restartEngine(): Promise<ApiResult<EngineStatusResponse>> {
+    return post<EngineStatusResponse>('/runtime/engine/restart')
+  },
+  /** Forget a graphics-card failure and try the card again. */
+  retryGraphicsCard(): Promise<ApiResult<EngineStatusResponse>> {
+    return post<EngineStatusResponse>('/runtime/engine/retry-graphics-card')
+  },
   listVoices(): Promise<ApiResult<VoicesResponse>> {
     return get<VoicesResponse>('/tts/voices')
   },
@@ -633,37 +799,85 @@ export const api = {
   cancelSetupInstall(jobId: number): Promise<ApiResult<undefined>> {
     return del(`/setup/install/${jobId}`)
   },
-  getVoiceSetupPlan(): Promise<ApiResult<VoiceSetupPlan>> {
-    return get<VoiceSetupPlan>('/voice/setup/plan')
+  // One-click voice install (docs/voice-setup.md). Reading the plan downloads
+  // nothing; startVoiceInstall is the player's consent.
+  getVoiceSetup(): Promise<ApiResult<VoiceSetupStatus>> {
+    return get<VoiceSetupStatus>('/voice/setup')
   },
-  startVoiceInstall(assetIds: string[]): Promise<ApiResult<VoiceInstallJob>> {
-    return post<VoiceInstallJob>('/voice/setup/install', { asset_ids: assetIds })
+  startVoiceInstall(components?: VoiceComponentId[]): Promise<ApiResult<VoiceInstallJob>> {
+    return post<VoiceInstallJob>('/voice/setup/install', { components: components ?? [] })
   },
-  getVoiceInstallStatus(jobId: number): Promise<ApiResult<VoiceInstallJob>> {
+  getVoiceInstallJob(jobId: number): Promise<ApiResult<VoiceInstallJob>> {
     return get<VoiceInstallJob>(`/voice/setup/install/${jobId}`)
   },
   cancelVoiceInstall(jobId: number): Promise<ApiResult<undefined>> {
     return del(`/voice/setup/install/${jobId}`)
   },
-  startVoiceEngine(engineId: string): Promise<ApiResult<StartVoiceEngineResponse>> {
-    return post<StartVoiceEngineResponse>(`/voice/setup/engine/${engineId}/start`)
+  removeVoice(): Promise<ApiResult<RemoveVoiceResponse>> {
+    return delJson<RemoveVoiceResponse>('/voice/setup')
   },
   connectSession(
     sessionId: string,
     onEvent: (event: WsEvent) => void,
-    opts?: { afterSeq?: number },
+    opts?: { afterSeq?: number; onStatus?: (status: WsStatus) => void },
   ): WsConnection {
     const baseWs = _isTauriProduction
       ? `ws://127.0.0.1:7355/ws/session/${sessionId}`
       : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/session/${sessionId}`
     let url = baseWs
     if (opts?.afterSeq != null) url += `?after_seq=${opts.afterSeq}`
-    const ws = new WebSocket(url)
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data as string) as WsEvent
-      onEvent(data)
+
+    let socket: WebSocket | null = null
+    let closedByCaller = false
+    let reconnected = false
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+
+    const open = () => {
+      let ws: WebSocket
+      try {
+        ws = new WebSocket(url)
+      } catch {
+        // No WebSocket support, or a URL the browser refuses: REST carries the turn.
+        opts?.onStatus?.('closed')
+        return
+      }
+      socket = ws
+      ws.onopen = () => opts?.onStatus?.('open')
+      ws.onmessage = (event) => {
+        // A frame that is not the JSON envelope is dropped, not thrown: one bad
+        // message must not take the handler down for the rest of the session.
+        let data: unknown
+        try {
+          data = JSON.parse(String(event.data))
+        } catch {
+          return
+        }
+        if (!data || typeof data !== 'object' || typeof (data as { type?: unknown }).type !== 'string') return
+        onEvent(data as WsEvent)
+      }
+      ws.onerror = () => {
+        // The close event that follows decides what happens; nothing to do here.
+      }
+      ws.onclose = () => {
+        if (closedByCaller) return
+        if (!reconnected) {
+          reconnected = true
+          opts?.onStatus?.('reconnecting')
+          reconnectTimer = setTimeout(open, WS_RECONNECT_DELAY_MS)
+          return
+        }
+        opts?.onStatus?.('closed')
+      }
     }
-    return { close: () => ws.close() }
+    open()
+
+    return {
+      close: () => {
+        closedByCaller = true
+        if (reconnectTimer) clearTimeout(reconnectTimer)
+        socket?.close()
+      },
+    }
   },
 
   workbench: {

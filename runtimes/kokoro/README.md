@@ -6,6 +6,12 @@ locally from a **fixed set of built-in synthetic voices**. There is no voice
 cloning, voice import, or real-person voice path — see
 [Voice policy](#voice-policy) below.
 
+> **The app installs voice itself.** On a conversation brief, or in
+> Settings → Voice output, **Install voice** downloads a speech engine and
+> its models with one press ([`docs/voice-setup.md`](../../docs/voice-setup.md)).
+> What follows is the manual route, for developers and for trying another
+> engine. An in-app install takes over from it.
+
 ## What it does
 
 - The `kokoro` TTS worker calls a local Kokoro REST server that exposes an
@@ -18,12 +24,6 @@ cloning, voice import, or real-person voice path — see
   reports TTS readiness in its `tts` field.
 
 ## Setup
-
-**In the app:** open **Settings → Voice readiness → Set up voice** (or go to
-`/voice-setup`). When a `kokoro-server` binary is already present — Steam
-depot builds bundle one — the screen starts it for you with a single button.
-Otherwise it shows the container command below and re-checks on demand. See
-[`docs/voice-setup.md`](../../docs/voice-setup.md).
 
 **1. Run a local Kokoro server** exposing the OpenAI-compatible speech API
 (for example [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI)) and
@@ -53,7 +53,7 @@ Once the server is up, `GET /api/health` reports `tts.status: "ready"`.
 
 ## Voice policy
 
-Only the ten built-in voices in
+Only the thirteen built-in voices in
 `convsim_core/tts/voices.py` (`APPROVED_VOICES`) may be used for synthesis.
 `validate_voice_id()` rejects any other id — including cloned, imported, or
 real-person voice ids — with a `422` before the backend is ever called. The API

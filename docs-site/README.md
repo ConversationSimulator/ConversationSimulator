@@ -46,13 +46,12 @@ do not rename these slugs without updating the app:
   troubleshooting deep-link targets keyed to preflight check ids)
 - `/play/ai-engine/` (runtime and model options; Settings → Runtime links here.
   The old `/play/local-models/` slug 301-redirects to it via `astro.config.mjs`)
-- `/play/voice/` (the guided voice setup flow; the `/voice-setup` screen links
-  here — see `apps/web/src/setup/docsUrls.ts`)
 - `/create/scenario-authoring/`, `/create/pack-validation/`,
   `/create/quality-bar/`, `/create/sample-pack/`
 - `/project/beta-testing/`
 
 ## Deployment
 
-Pushed to S3 + CloudFront by `.github/workflows/deploy-website.yml` on every
-push to `main`. Infrastructure is defined in `/infra`.
+This repository holds the site's source and nothing that deploys it. The studio
+builds the site from each release tag and publishes it at
+docs.conversationsimulator.com from its own pipeline, outside this repository.

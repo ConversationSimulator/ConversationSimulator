@@ -67,14 +67,40 @@ def test_health_runtime_readiness_shape(client):
 
 def test_health_readiness_defaults(client):
     rt = client.get("/api/health").json()["runtime"]
-    # Default test config: fake runtime is ready, no whisper binary installed.
-    assert rt["llm_ready"] is True
+    # Default test config: the canned runtime a profile without a model boots
+    # on, no whisper binary installed.
+    assert rt["llm_ready"] is False
+    assert rt["llm_model_name"] is None
     assert rt["stt_ready"] is False
     assert rt["network_required"] is False
-    # The LLM is ready, so no blocking error. Optional voice (STT/TTS) being
-    # unavailable must NOT leak into last_error, or Home shows an error card
-    # for a text-ready app.
+    # Having no model yet is a step to take, not a failure, and optional voice
+    # (STT/TTS) being unavailable must NOT leak into last_error either, or Home
+    # shows an error card for an app with nothing wrong.
     assert rt["last_error"] is None
+
+
+def test_health_is_ready_only_when_a_conversation_can_start(client, tmp_path):
+    """Home and the brief promise what POST /api/sessions keeps."""
+    start = {
+        "scenario_id": "behavioral_interview", "difficulty": "standard",
+        "player_role_name": "Alex", "language": "en",
+    }
+
+    def ready():
+        return client.get("/api/health").json()["runtime"]["llm_ready"]
+
+    # Nothing set up; then the canned runtime chosen by hand in Settings.
+    assert ready() is False
+    assert client.post("/api/sessions", json=start).status_code == 409
+    client.post("/api/models/use", json={"runtime_id": "fake", "model_id": "fake-small"})
+    assert ready() is False
+    assert client.post("/api/sessions", json=start).status_code == 409
+
+    model_file = tmp_path / "my-model.gguf"
+    model_file.write_bytes(b"\x00" * 16)
+    assert client.post("/api/models/register-gguf", json={"path": str(model_file)}).status_code == 200
+    assert ready() is True
+    assert client.post("/api/sessions", json=start).status_code == 201
 
 
 def test_health_llm_ready_after_register_gguf(client, tmp_path):

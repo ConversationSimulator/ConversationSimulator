@@ -367,38 +367,53 @@ def test_voice_check_warns_when_stt_unavailable(client):
     assert check["fix_action"] is not None
 
 
-def test_voice_check_fix_action_opens_the_guided_flow(client):
-    """The remedy must be the screen that installs voice, not the one that reports it.
+class _VoiceWorker:
+    def __init__(self, status):
+        self._status = status
 
-    Issue #487: pointing at /settings left the player on the panel that already
-    said "not installed" and offered no way forward.
-    """
-    check = _find_check(_get_preflight(client), "voice-ready")
-    assert check["fix_action"]["href"] == "/voice-setup"
-    assert check["fix_action"]["kind"] == "navigate"
+    async def health(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(status=self._status)
+
+
+async def _voice_check(stt, tts, vad, **kwargs):
+    from convsim_core.routers.preflight import _check_voice_ready
+
+    return await _check_voice_ready(
+        _VoiceWorker(stt), _VoiceWorker(tts), _VoiceWorker(vad), **kwargs
+    )
 
 
 @pytest.mark.asyncio
-async def test_voice_check_offers_no_remedy_in_demo():
-    """The demo has no route that resolves a voice gap, so it must offer none.
+async def test_voice_check_fix_action_opens_the_section_that_installs_voice():
+    result = await _voice_check("unavailable", "ready", "ready")
+    assert result.status == "warn"
+    assert "STT" in result.message
+    assert result.fix_action.kind == "navigate"
+    assert result.fix_action.href == "/settings#voice"
 
-    /voice-setup collapses to Home and the API refuses it, and Settings renders
-    no voice section in the demo either — a "Voice Settings" button would land
-    the player on a page with nothing about voice on it, which is the dead end
-    issue #487 was filed about.
-    """
-    from convsim_core.routers.preflight import _check_voice_ready
 
-    class _UnavailableHealth:
-        status = "unavailable"
+@pytest.mark.asyncio
+async def test_voice_check_does_not_count_the_vad_model_as_missing():
+    """Nothing installs it and hands-free does not need it (docs/voice-setup.md)."""
+    result = await _voice_check("ready", "ready", "unavailable")
+    assert result.status == "pass"
+    assert result.fix_action is None
 
-    class _UnavailableWorker:
-        async def health(self):
-            return _UnavailableHealth()
 
-    result = await _check_voice_ready(
-        _UnavailableWorker(), _UnavailableWorker(), _UnavailableWorker(), demo=True
-    )
+@pytest.mark.asyncio
+async def test_voice_check_in_the_demo_names_the_brief_not_settings():
+    """The demo's Settings has no voice section; its installer is on the brief."""
+    result = await _voice_check("unavailable", "unavailable", "unavailable", demo=True)
+    assert result.status == "warn"
+    assert result.fix_action is None
+    assert "brief" in result.message
+
+
+@pytest.mark.asyncio
+async def test_voice_check_offers_nothing_where_voice_cannot_be_installed():
+    result = await _voice_check("unavailable", "unavailable", "unavailable", installable=False)
     assert result.status == "warn"
     assert result.fix_action is None
 

@@ -335,3 +335,120 @@ def test_0017_does_not_backfill_for_fresh_install(tmp_path):
     rows = conn.execute("SELECT COUNT(*) AS cnt FROM onboarding_outcomes").fetchone()
     assert rows["cnt"] == 0
     conn.close()
+
+
+def test_0019_adds_error_code_to_an_existing_database(tmp_path):
+    """Migration 0019 applies to a database that already holds install records
+    and setup jobs: the rows survive, gain an error_code column that reads NULL
+    (so the client falls back to the message for them), and the services that
+    read and write the column work against the migrated database."""
+    import sqlite3
+
+    from convsim_core.services.model_manager_service import (
+        get_install_record,
+        mark_install_failed,
+    )
+    from convsim_core.services.setup_install_service import get_job, update_job_status
+    from convsim_core.storage.database import _DB_FILENAME
+
+    db_dir = tmp_path / "db"
+    db_dir.mkdir(parents=True, exist_ok=True)
+    # The file Database.open will find, so the app's own open path migrates it.
+    conn = sqlite3.connect(str(db_dir / _DB_FILENAME))
+    conn.row_factory = sqlite3.Row
+
+    _apply_migrations_before(conn, "0019_install_error_code")
+    install_id = conn.execute(
+        "INSERT INTO installed_models (registry_id, filename, file_path, install_status, "
+        "error_message) VALUES ('qwen3-4b-q4', 'qwen3-4b-q4.gguf', '', 'failed', "
+        "'All connection attempts failed')"
+    ).lastrowid
+    job_id = conn.execute(
+        "INSERT INTO setup_install_jobs (status, registry_id, error_message) "
+        "VALUES ('failed', 'qwen3-4b-q4', 'All connection attempts failed')"
+    ).lastrowid
+    conn.commit()
+    conn.close()
+
+    # Open it the way the app does, which runs every pending migration.
+    db = Database.open(str(db_dir))
+    try:
+        assert db.migrations_applied == len(MIGRATIONS)
+        conn = db.connection()
+        for table in ("installed_models", "setup_install_jobs"):
+            columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+            assert "error_code" in columns, table
+
+        record = get_install_record(conn, install_id)
+        assert record["error_message"] == "All connection attempts failed"
+        assert record["error_code"] is None
+        job = get_job(conn, job_id)
+        assert job["status"] == "failed"
+        assert job["error_message"] == "All connection attempts failed"
+        assert job["error_code"] is None
+
+        mark_install_failed(conn, install_id, "Could not connect.", error_code="NETWORK")
+        assert get_install_record(conn, install_id)["error_code"] == "NETWORK"
+        update_job_status(conn, job_id, "failed", "Could not connect.", "NETWORK")
+        assert get_job(conn, job_id)["error_code"] == "NETWORK"
+    finally:
+        db.close()
+
+
+def test_0020_gives_an_existing_session_room_for_its_logic_state(tmp_path):
+    """Migration 0020 applies to a database that already holds sessions: the
+    rows survive, gain a logic_state_json column that reads NULL, and the turn
+    pipeline's reader takes the migrated row. One with turns behind it goes on
+    without the rules: nothing says what was offered in it, and read as the
+    scenario's opening state it would start the negotiation over. One not
+    begun yet starts from the opening state."""
+    import json
+    import sqlite3
+
+    from convsim_core.scenario_logic import parse_logic
+    from convsim_core.services.turn_pipeline import session_logic_state
+    from convsim_core.storage.database import _DB_FILENAME
+
+    db_dir = tmp_path / "db"
+    db_dir.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_dir / _DB_FILENAME))
+    conn.row_factory = sqlite3.Row
+
+    _apply_migrations_before(conn, "0020_scenario_logic_state")
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(turn_sessions)")}
+    assert "logic_state_json" not in columns
+    conn.execute(
+        "INSERT INTO turn_sessions (session_id, scenario_id, flow_state, state_vars_json, "
+        "fired_events_json, turn_count, setup_json) "
+        "VALUES ('old', 'used_car_negotiation', 'PlayerTurnListening', '{}', '[]', 3, '{}')"
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database.open(str(db_dir))
+    try:
+        assert db.migrations_applied == len(MIGRATIONS)
+        conn = db.connection()
+        row = conn.execute("SELECT * FROM turn_sessions WHERE session_id = 'old'").fetchone()
+        assert row["turn_count"] == 3
+        assert row["logic_state_json"] is None
+
+        logic = parse_logic({
+            "summary": "One figure.",
+            "negotiation": {"player_wants": "lower", "plausible": [1, 100], "opening": 50, "ladder": [40]},
+        })
+        assert session_logic_state(logic, row) is None
+        conn.execute("UPDATE turn_sessions SET turn_count = 0 WHERE session_id = 'old'")
+        unplayed = conn.execute("SELECT * FROM turn_sessions WHERE session_id = 'old'").fetchone()
+        assert session_logic_state(logic, unplayed).position == 50
+        conn.execute("UPDATE turn_sessions SET turn_count = 3 WHERE session_id = 'old'")
+
+        conn.execute(
+            "UPDATE turn_sessions SET logic_state_json = ? WHERE session_id = 'old'",
+            (json.dumps({"position": 40, "steps": 1}),),
+        )
+        row = conn.execute("SELECT * FROM turn_sessions WHERE session_id = 'old'").fetchone()
+        state = session_logic_state(logic, row)
+        assert (state.position, state.steps) == (40, 1)
+    finally:
+        db.close()

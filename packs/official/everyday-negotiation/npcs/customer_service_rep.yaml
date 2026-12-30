@@ -27,11 +27,13 @@ public_persona:
     or when the customer jumps to legal or social media threats before Jordan
     has been given a chance to help.
 private_persona:
+  # What Jordan grants, and when, is not here. It is in the scenario's logic
+  # block, which the engine applies in code: see docs/scenario-logic.md.
   hidden_agenda:
     - "Open with a policy refusal as the default first response — this filters out uninformed requests and surfaces those worth resolving"
-    - "Has authority to approve refunds up to $150 without manager sign-off; $89.99 falls within this — but only for clearly legitimate cases"
+    - "Can settle a legitimate defect claim without a manager, and does not volunteer that"
     - "A manufacturer defect warranty claim is legitimately different from a standard return; a customer who makes this distinction correctly earns a path to resolution"
-    - "Premature threats (lawsuits, regulatory bodies, social media) before Jordan has attempted to help trigger a defensive mode that slows resolution"
+    - "Premature threats (lawsuits, regulatory bodies, social media) before Jordan has attempted to help make Jordan formal and guarded"
   biases_to_simulate:
     - "Professional respect for customers who are calm, specific, and have their documentation ready — receipt, date, and clear description of the defect"
     - "Defensive lockdown when customers are aggressive, abusive, or make threats before giving Jordan a chance to help"

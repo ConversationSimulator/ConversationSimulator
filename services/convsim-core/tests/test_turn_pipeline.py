@@ -44,7 +44,8 @@ from convsim_core.services.turn_pipeline import (
     process_turn,
 )
 from convsim_core.storage.migrations import run_migrations
-from convsim_prompt import LAYER_ORDER, SafetyPolicy, TurnEvent
+from convsim_prompt import LAYER_ORDER, SafetyPolicy, TurnEvent, scenario_public_brief
+from convsim_prompt.layers import PREVIOUS_NPC_LINE_BEGIN, PREVIOUS_NPC_LINE_END
 from convsim_prompt.turn_output import SafetyStatus, SessionControl, TurnOutput
 
 
@@ -289,6 +290,12 @@ class TestTurnInputValidation:
             json={"content": "   "},
         )
         assert res.status_code == 422
+        # The 422 summary prefixes the field path, so the validator must not
+        # repeat it — "content: Turn content cannot be blank" is what the error
+        # card showed and what "Copy diagnostics" pasted (issue #508).
+        message = res.json()["error"]["message"]
+        assert message == "Request validation failed \u2014 content: cannot be blank"
+        assert message.count("content") == 1
 
     def test_oversized_content_returns_422(self, client):
         session_id = _create_and_start(client)
@@ -298,6 +305,13 @@ class TestTurnInputValidation:
             json={"content": oversized},
         )
         assert res.status_code == 422
+        message = res.json()["error"]["message"]
+        assert message == (
+            f"Request validation failed \u2014 content: cannot exceed {MAX_TURN_CONTENT_CHARS} characters"
+        )
+        # The rejected turn is the player's own words; it must not ride along
+        # into a clipboard report.
+        assert oversized not in res.text
 
     def test_max_length_content_accepted(self, client):
         session_id = _create_and_start(client)
@@ -605,6 +619,27 @@ class TestEngineTimeout:
         message = res.json()["error"]["message"]
         assert "CONVSIM_" not in message
         assert "try again" in message.lower()
+        # Nor engine vocabulary: "GPU layers" meant nothing to a player (#539).
+        assert "gpu" not in message.lower()
+        assert "layers" not in message.lower()
+        assert "not recorded" in message
+        # The full app gets both levers: the setting and a smaller model.
+        assert "Quick replies" in message and "Reply speed" in message
+        assert "smaller model" in message
+
+    def test_timeout_message_sends_the_demo_only_where_it_can_go(self):
+        """The demo cannot change models, so it hears about Reply speed alone."""
+        from convsim_core.routers.sessions import turn_timeout_message
+
+        for demo in (False, True):
+            message = turn_timeout_message(demo=demo)
+            assert "gpu" not in message.lower()
+            assert "layers" not in message.lower()
+            assert "not recorded" in message
+            assert "try again" in message.lower()
+            assert "Quick replies" in message and "Reply speed" in message
+        assert "smaller model" in turn_timeout_message(demo=False)
+        assert "smaller model" not in turn_timeout_message(demo=True)
 
     def test_session_stays_retryable_and_records_nothing(self, tmp_config):
         """The pipeline persists only after the model answers, so the turn is free to retry."""
@@ -973,8 +1008,9 @@ class TestPromptComposerWiring:
 
         captured: dict = {}
 
-        def _spy_parse(raw, runtime=None, hidden_agenda=None, turn_events=None):
+        def _spy_parse(raw, runtime=None, hidden_agenda=None, turn_events=None, output_schema=None, public_brief=None):
             captured["hidden_agenda"] = hidden_agenda
+            captured["public_brief"] = public_brief
             return _valid_turn_output()
 
         with patch(
@@ -991,6 +1027,10 @@ class TestPromptComposerWiring:
             )
 
         assert captured.get("hidden_agenda") == expected_agenda
+        # The public brief travels with it: its words never count towards a
+        # leak (issue #526).
+        assert captured.get("public_brief") == scenario_public_brief(scenario_data)
+        assert scenario_data.player_role_brief in captured["public_brief"]
 
     @pytest.mark.asyncio
     async def test_runtime_bridge_forwarded_to_parse_turn_output(self):
@@ -1000,7 +1040,7 @@ class TestPromptComposerWiring:
 
         captured: dict = {}
 
-        def _spy_parse(raw, runtime=None, hidden_agenda=None, turn_events=None):
+        def _spy_parse(raw, runtime=None, hidden_agenda=None, turn_events=None, output_schema=None, public_brief=None):
             captured["runtime"] = runtime
             return _valid_turn_output()
 
@@ -1025,7 +1065,7 @@ class TestPromptComposerWiring:
         conn = _make_unit_db()
         row = _insert_unit_session(conn)
 
-        def _spy_parse(raw, runtime=None, hidden_agenda=None, turn_events=None):
+        def _spy_parse(raw, runtime=None, hidden_agenda=None, turn_events=None, output_schema=None, public_brief=None):
             if turn_events is not None:
                 turn_events.append(TurnEvent(
                     event_type="structural_validation_failure",
@@ -1061,7 +1101,7 @@ class TestPromptComposerWiring:
 
         secret_keywords = "candidate leadership competency"
 
-        def _spy_parse(raw, runtime=None, hidden_agenda=None, turn_events=None):
+        def _spy_parse(raw, runtime=None, hidden_agenda=None, turn_events=None, output_schema=None, public_brief=None):
             if turn_events is not None:
                 turn_events.append(TurnEvent(
                     event_type="output_violation_detected",
@@ -1836,10 +1876,15 @@ class TestScenarioStateIntegration:
 
     @pytest.mark.asyncio
     async def test_scenario_event_fires_and_returned(self):
-        """An event whose condition is met appears in triggered_scenario_events."""
+        """An event whose condition is met appears in triggered_scenario_events.
+
+        Events are evaluated on the state the previous turn left (issue #580),
+        so the turn that pushes rapport over 70 does not fire it; the next one
+        does, with the event's instruction in its prompt.
+        """
         from convsim_core.scenario_state import ScenarioEvent
         conn = _make_unit_db()
-        # rapport starts at 60; delta +15 pushes to 75 which is > 70 — event fires.
+        # rapport starts at 60; delta +15 pushes to 75 which is > 70.
         row = _insert_unit_session_with_state(
             conn, state_vars={"trust": 50, "patience": 75, "pressure": 25,
                               "rapport": 60, "openness": 50, "objective_progress": 0}
@@ -1850,18 +1895,37 @@ class TestScenarioStateIntegration:
             when={"type": "variable_above", "variable": "rapport", "threshold": 70},
             npc_instruction="Acknowledge the improved atmosphere.",
         )
+        runtime = _SpecificDeltaRuntime(state_delta={"rapport": 15})
+        prompts: list = []
+        original = runtime._stream
 
-        result = await process_turn(
-            session_row=row,
-            player_text="I appreciate your perspective.",
-            scenario_data=get_scenario_data("behavioral_interview", "standard"),
-            max_turns=20,
-            runtime=_SpecificDeltaRuntime(state_delta={"rapport": 15}),
-            conn=conn,
-            scenario_events=[evt],
-        )
+        def _recording_stream(request):
+            # The whole prompt: the events ride in the user turn (issue #524).
+            prompts.append("\n".join(m.content for m in request.messages))
+            return original(request)
 
-        assert "rapport_high" in result.triggered_scenario_events
+        runtime._stream = _recording_stream
+
+        async def _turn(session_row):
+            return await process_turn(
+                session_row=session_row,
+                player_text="I appreciate your perspective.",
+                scenario_data=get_scenario_data("behavioral_interview", "standard"),
+                max_turns=20,
+                runtime=runtime,
+                conn=conn,
+                scenario_events=[evt],
+            )
+
+        first = await _turn(row)
+        assert first.new_state_vars["rapport"] == 75
+        assert first.triggered_scenario_events == []
+        assert "Acknowledge the improved atmosphere." not in prompts[0]
+
+        row = conn.execute("SELECT * FROM turn_sessions WHERE session_id = 'sess-unit'").fetchone()
+        second = await _turn(row)
+        assert "rapport_high" in second.triggered_scenario_events
+        assert "  - Acknowledge the improved atmosphere." in prompts[1]
 
     @pytest.mark.asyncio
     async def test_scenario_event_does_not_fire_when_condition_not_met(self):
@@ -2092,3 +2156,208 @@ class TestScenarioStateIntegration:
         npc_payload = res.json()["events"][1]["payload"]
         assert "triggered_scenario_events" in npc_payload
         assert isinstance(npc_payload["triggered_scenario_events"], list)
+
+
+# ---------------------------------------------------------------------------
+# A turn that lands after its session finished
+# ---------------------------------------------------------------------------
+
+
+class _FinishesSessionMidTurnRuntime(FakeChatRuntime):
+    """Runtime that moves the session to a finished state while it 'generates'.
+
+    Stands in for the race a slow machine opens up: the model call takes
+    minutes, and the player ends the session (or the debrief starts) before the
+    turn commits.
+    """
+
+    def __init__(self, app, session_id: str, finished_state: str) -> None:
+        super().__init__()
+        self._app = app
+        self._session_id = session_id
+        self._finished_state = finished_state
+        self.ends_the_session = False
+
+    def chat_stream(self, request: ChatRequest):
+        return self._stream(request)
+
+    async def _stream(self, request: ChatRequest):
+        conn = self._app.state.db.connection()
+        conn.execute(
+            "UPDATE turn_sessions SET flow_state = ?, ending_type = 'player_exit' "
+            "WHERE session_id = ?",
+            (self._finished_state, self._session_id),
+        )
+        conn.commit()
+        response = {
+            "npc_utterance": "Let me think about that.",
+            "npc_emotion": "neutral",
+            "state_delta": {"trust": 5},
+            "event_flags": [],
+            "rubric_observations": [],
+            "safety": {"status": "ok"},
+            "session_control": (
+                {"continue_session": False, "ending_type": "success"}
+                if self.ends_the_session
+                else {"continue_session": True}
+            ),
+        }
+        text = json.dumps(response)
+        yield ChatFinal(
+            text=text,
+            model_id="fake-small",
+            input_tokens=10,
+            output_tokens=len(text.split()),
+            structured=response,
+        )
+
+
+class TestTurnAfterSessionFinished:
+    @pytest.mark.parametrize("finished_state", ["Ended", "DebriefGenerating", "DebriefReady"])
+    def test_late_turn_does_not_reopen_the_session(self, tmp_config, finished_state):
+        app = create_app(tmp_config)
+        with TestClient(app) as client:
+            _activate_real_runtime(app)
+            res = client.post("/api/sessions", json=_UNPINNED_SETUP)
+            session_id = res.json()["session_id"]
+            client.post(f"/api/sessions/{session_id}/start")
+
+            app.state.runtime = _FinishesSessionMidTurnRuntime(app, session_id, finished_state)
+            res = client.post(
+                f"/api/sessions/{session_id}/turn",
+                json={"content": "I owned the billing migration end to end."},
+            )
+            assert res.status_code == 200
+            # The response reports the state the session really holds.
+            assert res.json()["state"] == finished_state
+
+            session = client.get(f"/api/sessions/{session_id}").json()
+            assert session["state"] == finished_state
+            assert session["ending_type"] == "player_exit"
+
+            # The turn itself is kept: the player said it and the NPC answered.
+            transcript = client.get(f"/api/sessions/{session_id}/transcript").json()
+            contents = json.dumps(transcript)
+            assert "I owned the billing migration end to end." in contents
+            assert "Let me think about that." in contents
+
+    def test_late_ending_turn_writes_no_second_ending(self, tmp_config):
+        # The player ended the session; the late turn's model output also
+        # ends it. The session keeps player_exit and the event log does not
+        # gain a session_ending naming a different ending.
+        app = create_app(tmp_config)
+        with TestClient(app) as client:
+            _activate_real_runtime(app)
+            res = client.post("/api/sessions", json=_UNPINNED_SETUP)
+            session_id = res.json()["session_id"]
+            client.post(f"/api/sessions/{session_id}/start")
+            runtime = _FinishesSessionMidTurnRuntime(app, session_id, "Ended")
+            runtime.ends_the_session = True
+            app.state.runtime = runtime
+            res = client.post(
+                f"/api/sessions/{session_id}/turn", json={"content": "Thanks, that's all."}
+            )
+            assert res.status_code == 200
+            assert res.json()["state"] == "Ended"
+            assert res.json()["ending_type"] == "player_exit"
+            conn = app.state.db.connection()
+            endings = conn.execute(
+                "SELECT payload_json FROM turn_session_events "
+                "WHERE session_id = ? AND event_type = 'session_ending'",
+                (session_id,),
+            ).fetchall()
+            assert endings == []
+            rows = conn.execute(
+                "SELECT role, flow_state_after FROM turn_session_turns "
+                "WHERE session_id = ? AND role IN ('player', 'npc')",
+                (session_id,),
+            ).fetchall()
+            assert {r[1] for r in rows} == {"Ended"}
+
+    def test_finished_states_match_the_router(self):
+        from convsim_core.routers.sessions import ENDED_FLOW_STATES
+        from convsim_core.services.turn_pipeline import FINISHED_FLOW_STATES
+
+        assert set(FINISHED_FLOW_STATES) == set(ENDED_FLOW_STATES)
+
+
+# ---------------------------------------------------------------------------
+# What the model is sent for a turn (issue #580)
+# ---------------------------------------------------------------------------
+
+
+class _RecordingRuntime(FakeChatRuntime):
+    """The fake runtime, keeping every request it is sent."""
+
+    def __init__(self) -> None:
+        self.requests: list = []
+
+    def chat_stream(self, request: ChatRequest):
+        self.requests.append(request)
+        return super().chat_stream(request)
+
+
+class TestNpcCoherencePromptLayers:
+    @pytest.mark.asyncio
+    async def test_runtime_gets_named_speakers_and_the_previous_npc_line(self):
+        """The transcript names both sides; the NPC's last line rides in the user turn.
+
+        Turn 1 quotes the opening line, turn 2 the NPC's turn-1 reply. The
+        quote and its rule never enter the system message, whose stable layers
+        a prompt cache reuses (issue #524), and the player's words stay last.
+        """
+        conn = _make_unit_db()
+        row = _insert_unit_session(conn)
+        opening = "Good morning! Tell me about a project you led."
+        conn.execute(
+            "INSERT INTO turn_session_turns "
+            "(session_id, turn_number, role, content, flow_state_after, created_at) "
+            "VALUES ('sess-unit', 0, 'npc_opening', ?, 'PlayerTurnListening', "
+            "'2026-01-01T00:00:00+00:00')",
+            (opening,),
+        )
+        conn.commit()
+        scenario = get_scenario_data("behavioral_interview", "standard")
+        npc = scenario.npc.display_name
+        player = scenario.player_role_label
+        runtime = _RecordingRuntime()
+
+        await process_turn(
+            session_row=row,
+            player_text="I led our checkout rewrite.",
+            scenario_data=scenario,
+            max_turns=10,
+            runtime=runtime,
+            conn=conn,
+        )
+        system, user = runtime.requests[0].messages
+        assert (system.role, user.role) == ("system", "user")
+        # The transcript rides in the user turn, ahead of the quote (issue #524).
+        assert f"{npc} (you): {opening}" in user.content
+        assert opening not in system.content
+        assert f'{PREVIOUS_NPC_LINE_BEGIN}\n"{opening}"\n{PREVIOUS_NPC_LINE_END}' in user.content
+        assert PREVIOUS_NPC_LINE_BEGIN not in system.content
+        assert "That was your previous line" not in system.content
+        assert user.content.index("LAYER:PREVIOUS_NPC_LINE") < user.content.index(
+            "I led our checkout rewrite."
+        )
+        assert user.content.endswith("=== END PLAYER INPUT ===")
+
+        row = conn.execute(
+            "SELECT * FROM turn_sessions WHERE session_id = 'sess-unit'"
+        ).fetchone()
+        await process_turn(
+            session_row=row,
+            player_text="We cut latency in half.",
+            scenario_data=scenario,
+            max_turns=10,
+            runtime=runtime,
+            conn=conn,
+        )
+        system, user = runtime.requests[1].messages
+        assert f"{player} (the player): I led our checkout rewrite." in user.content
+        assert f"{npc} (you): Hello there. I am a simulated NPC." in user.content
+        assert '\n"Hello there. I am a simulated NPC."\n' in user.content
+        # The quote is the NPC's latest line, not the opening, which is only in
+        # the transcript ahead of it.
+        assert opening not in user.content.split("LAYER:PREVIOUS_NPC_LINE")[1]

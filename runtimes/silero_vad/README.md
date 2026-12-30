@@ -2,6 +2,10 @@
 
 [Silero VAD](https://github.com/snakers4/silero-vad) provides local voice activity detection via an ONNX model. ConversationSimulator uses it for noise calibration in hands-free recording mode.
 
+> A one-click voice install ([`docs/voice-setup.md`](../../docs/voice-setup.md))
+> does not include this model and does not need it: hands-free turn-taking
+> runs in the web view. Silero is used for noise calibration only.
+
 ## What it does
 
 - Analyses a short (≈ 3 s) ambient noise recording to set a silence threshold.
@@ -9,13 +13,6 @@
 - Silence is detected client-side in real-time during hands-free recording using the Web Audio `AnalyserNode`; no audio is streamed to the backend during live capture.
 
 ## Setup
-
-**In the app:** open **Settings → Voice readiness → Set up hands-free** (or go
-to `/voice-setup`). It downloads the checksummed ONNX model and gives
-`onnxruntime` its own row — with the command below when the server is running
-from a source checkout, and an explanation when it is a packaged build, which
-ships without the extra and cannot have it added. See
-[`docs/voice-setup.md`](../../docs/voice-setup.md).
 
 **1. Download the ONNX model:**
 

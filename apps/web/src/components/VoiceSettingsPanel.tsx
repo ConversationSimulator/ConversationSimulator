@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, useEffect, useCallback } from 'react'
-import { Link } from 'react-router-dom'
 import type { VoiceInfo } from '@convsim/shared'
 import { api } from '../api/client'
 import type { ApiError } from '../api/errors'
 import { ApiErrorView } from './ApiErrorView'
+import { VoiceInstallCard } from './VoiceInstallCard'
+import VoiceRemoveRow from './VoiceRemoveRow'
+import { voiceInstallCardVisible } from '../lib/voiceInstall'
+import { useVoiceInstall } from '../hooks/useVoiceInstall'
+import { useTranslation } from '../i18n'
+import TalkingSettings from './TalkingSettings'
+import MicrophoneTest from './MicrophoneTest'
 
 export const VOICE_PREF_THINKING_PAUSE = 'convsim.voice.thinkingPauseEnabled'
 export const VOICE_PREF_BACKCHANNEL = 'convsim.voice.backchannelEnabled'
@@ -31,11 +37,9 @@ interface ReadinessCardProps {
   status: ReadinessStatus
   detail: string
   guidance?: string
-  /** Rendered under the guidance once the component is known to be missing. */
-  fix?: React.ReactNode
 }
 
-function ReadinessCard({ label, testId, status, detail, guidance, fix }: ReadinessCardProps) {
+function ReadinessCard({ label, testId, status, detail, guidance }: ReadinessCardProps) {
   const color =
     status === 'ready' ? '#86efac' :
     status === 'checking' ? '#a1a1aa' :
@@ -76,37 +80,8 @@ function ReadinessCard({ label, testId, status, detail, guidance, fix }: Readine
             {guidance}
           </p>
         )}
-        {/* Not `status !== 'ready'`: while the health call is still in flight
-            that would offer to install something we do not yet know is missing,
-            and then withdraw the offer — the same reason `guidance` above waits
-            for a definite answer. The header CTA is always available. */}
-        {fix && status !== 'ready' && status !== 'checking' && (
-          <div style={{ marginTop: '0.3rem' }}>{fix}</div>
-        )}
       </div>
     </div>
-  )
-}
-
-/** Link to the guided voice setup flow, styled as the card's call to action. */
-function SetupLink({ children, testId }: { children: React.ReactNode; testId: string }) {
-  return (
-    <Link
-      to="/voice-setup"
-      data-testid={testId}
-      style={{
-        display: 'inline-block',
-        padding: '0.25rem 0.7rem',
-        borderRadius: '4px',
-        background: 'rgba(99,102,241,0.85)',
-        color: '#fff',
-        fontSize: '0.8rem',
-        fontWeight: 600,
-        textDecoration: 'none',
-      }}
-    >
-      {children}
-    </Link>
   )
 }
 
@@ -120,6 +95,7 @@ function formatBytes(bytes: number): string {
 type CacheClearState = 'idle' | 'clearing' | 'done' | 'error'
 
 export default function VoiceSettingsPanel() {
+  const { t } = useTranslation()
   const [voices, setVoices] = useState<VoiceInfo[]>([])
   const [voicesError, setVoicesError] = useState<ApiError | null>(null)
 
@@ -147,6 +123,15 @@ export default function VoiceSettingsPanel() {
   const [bargeInEnabled, setBargeInEnabled] = useState(
     () => localStorage.getItem(VOICE_PREF_BARGE_IN) !== 'false'
   )
+
+  // One-click voice install. When it finishes, the readiness cards below
+  // are stale, so they are read again.
+  const loadVoiceReadiness = useCallback(() => {
+    api.health()
+      .then((r) => { if (r.ok) { setSttReady(r.data.runtime?.stt_ready ?? false); setTtsReady(r.data.runtime?.tts_ready ?? false) } })
+  }, [])
+  const voice = useVoiceInstall(loadVoiceReadiness)
+  const voiceInstallable = voice.status?.supported === true
 
   const loadCacheSize = useCallback(() => {
     api.getTtsCacheSize()
@@ -176,8 +161,7 @@ export default function VoiceSettingsPanel() {
     loadCacheSize()
 
     // Health check for STT and TTS readiness
-    api.health()
-      .then((r) => { if (r.ok) { setSttReady(r.data.runtime?.stt_ready ?? false); setTtsReady(r.data.runtime?.tts_ready ?? false) } })
+    loadVoiceReadiness()
 
     // VAD health check
     api.vadHealth()
@@ -196,7 +180,7 @@ export default function VoiceSettingsPanel() {
         })
       })
       .catch(() => setMicPerm('unavailable'))
-  }, [loadCacheSize])
+  }, [loadCacheSize, loadVoiceReadiness])
 
   function handleVoiceChange(voiceId: string) {
     setPreferredVoiceId(voiceId)
@@ -242,8 +226,6 @@ export default function VoiceSettingsPanel() {
     return `${cacheFiles} file${cacheFiles === 1 ? '' : 's'} · ${formatBytes(cacheSizeBytes)}`
   }
 
-  const allVoiceReady = sttReady === true && ttsReady === true && vadReady === true
-
   const micStatus: ReadinessStatus =
     micPerm === 'granted' ? 'ready' :
     micPerm === 'checking' ? 'checking' :
@@ -263,16 +245,18 @@ export default function VoiceSettingsPanel() {
 
   return (
     <div>
+      {/* Install voice: shown only while something is missing or installing. */}
+      {voiceInstallCardVisible(voice) && (
+        <div style={{ marginBottom: '1.25rem' }}>
+          <VoiceInstallCard voice={voice} />
+        </div>
+      )}
+
       {/* Voice readiness */}
       <div style={{ marginBottom: '1.25rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', marginBottom: '0.5rem' }}>
-          <h3 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#a1a1aa', margin: 0, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Voice readiness
-          </h3>
-          <SetupLink testId="voice-setup-cta">
-            {allVoiceReady ? 'Manage voice setup' : 'Set up voice'}
-          </SetupLink>
-        </div>
+        <h3 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#a1a1aa', marginBottom: '0.5rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+          Voice readiness
+        </h3>
         <div
           data-testid="voice-readiness"
           style={{
@@ -306,27 +290,45 @@ export default function VoiceSettingsPanel() {
             testId="readiness-stt"
             status={sttStatus}
             detail={sttReady === null ? 'checking…' : sttReady ? 'model loaded' : 'no model loaded'}
-            guidance={!sttReady && sttReady !== null ? 'Install a speech-to-text model to enable voice input modes.' : undefined}
-            fix={<SetupLink testId="fix-stt">Install speech-to-text</SetupLink>}
+            guidance={
+              !sttReady && sttReady !== null
+                ? voiceInstallable
+                  ? 'Install voice above to speak your turns.'
+                  : 'Install a speech-to-text model to enable voice input modes.'
+                : undefined
+            }
           />
           <ReadinessCard
             label="VAD"
             testId="readiness-vad"
             status={vadStatus}
             detail={vadReady === null ? 'checking…' : vadReady ? 'ready' : 'not available'}
-            guidance={!vadReady && vadReady !== null ? 'Hands-free mode uses voice activity detection. VAD is not available in this environment.' : undefined}
-            fix={<SetupLink testId="fix-vad">Set up hands-free</SetupLink>}
+            // A hands-free conversation listens by loudness in the web view
+            // (hooks/useHandsFreeLoop.ts) and works without this model. So
+            // does calibration, which then measures by loudness alone.
+            guidance={!vadReady && vadReady !== null ? t('settings.voice.vadNotNeeded') : undefined}
           />
           <ReadinessCard
             label="TTS"
             testId="readiness-tts"
             status={ttsStatus}
             detail={ttsReady === null ? 'checking…' : ttsReady ? 'model loaded' : 'no model loaded'}
-            guidance={!ttsReady && ttsReady !== null ? 'Install a text-to-speech model to enable NPC voice output. Text-only is always available.' : undefined}
-            fix={<SetupLink testId="fix-tts">Set up the NPC voice</SetupLink>}
+            guidance={
+              !ttsReady && ttsReady !== null
+                ? voiceInstallable
+                  ? 'Install voice above to hear replies out loud. Text-only is always available.'
+                  : 'Install a text-to-speech model to enable NPC voice output. Text-only is always available.'
+                : undefined
+            }
           />
         </div>
       </div>
+
+      {/* Says whether speaking works before a conversation depends on it. */}
+      {sttReady && <MicrophoneTest />}
+
+      {/* The in-app install, and the way to remove it. */}
+      <VoiceRemoveRow voice={voice} />
 
       {/* Voice selection */}
       <div style={{ marginBottom: '1.25rem' }}>
@@ -367,6 +369,16 @@ export default function VoiceSettingsPanel() {
         )}
       </div>
 
+      {/* Talking: the hands-free wait, and checking the transcript. The same
+          controls are a section of their own in the demo's Settings, which
+          has no voice panel (components/TalkingSettings.tsx). */}
+      <div style={{ marginBottom: '1.25rem' }}>
+        <h3 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#a1a1aa', marginBottom: '0.5rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+          {t('settings.talking.heading')}
+        </h3>
+        <TalkingSettings />
+      </div>
+
       {/* Conversational timing features */}
       <div style={{ marginBottom: '1.25rem' }}>
         <h3 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#a1a1aa', marginBottom: '0.5rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
@@ -399,7 +411,7 @@ export default function VoiceSettingsPanel() {
             <span>
               <span style={{ fontWeight: 500, fontSize: '0.875rem' }}>Backchannels</span>
               <span style={{ display: 'block', fontSize: '0.8rem', color: '#71717a' }}>
-                NPC plays short acknowledgments ("mm-hm", "right") while you speak.{' '}
+                The other person gives short acknowledgments ("mm-hm", "right") while you speak.{' '}
                 <em>Off by default — may add latency on slower hardware.</em>
               </span>
             </span>
@@ -415,7 +427,9 @@ export default function VoiceSettingsPanel() {
             <span>
               <span style={{ fontWeight: 500, fontSize: '0.875rem' }}>Barge-in</span>
               <span style={{ display: 'block', fontSize: '0.8rem', color: '#71717a' }}>
-                Speaking while the NPC is talking stops NPC audio immediately and starts your turn.
+                Push-to-talk only: speaking while the other person is talking stops their voice at
+                once and starts your turn. In a hands-free conversation your mic stays off until they
+                finish, so you cannot cut in.
               </span>
             </span>
           </label>

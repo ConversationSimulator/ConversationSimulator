@@ -61,8 +61,8 @@ In the top navigation, click **Workbench**, or navigate directly to
 **Creator Workbench**.
 
 [![Creator Workbench — a green "Pack is valid" banner above the pack list, the
-selected pack's file tree, and the YAML editor open on a scenario file with Save
-and Export .zip buttons.](/images/screenshots/05-creator-workbench.png)](/images/screenshots/05-creator-workbench.png)
+selected pack's file tree, and the YAML editor open on a scenario's rules, with
+Save and Export .zip buttons.](/images/screenshots/05-creator-workbench.png)](/images/screenshots/05-creator-workbench.png)
 
 The screen has three areas:
 
@@ -186,7 +186,8 @@ archetype: professional_negotiator
 fictional: true       # Required. Must always be true. Schema fails if absent.
 age_band: adult       # Required. Only "adult" is allowed in MVP.
 voice:
-  engine: none        # kokoro | sherpa-onnx | none
+  engine: kokoro      # kokoro, or none to use the player's default voice
+  voice_id: af_nicole # one of the thirteen approved built-in voices
 
 public_persona:
   occupation: >-
@@ -224,6 +225,7 @@ If you see `✓ Pack is valid`, the NPC file is well-formed.
 |-------|----------------|
 | `fictional: true` | Required by schema. Validation fails immediately if absent or `false`. |
 | `age_band: adult` | Only `adult` is permitted in MVP. |
+| `voice` | The character's own voice when the player has voice on. `engine: kokoro` with a `voice_id` from the thirteen approved built-in voices: American (`af_heart`, `af_bella`, `af_nicole`, `af_sky`, `am_adam`, `am_michael`), British (`bf_emma`, `bf_isabella`, `bm_george`, `bm_lewis`), Spanish (`ef_dora`, `em_alex`) and French (`ff_siwis`). `GET /api/tts/voices` lists them. Cast a voice that is native to the scenario's language where there is one: the others speak it with an accent. The conversation brief selects it, and the player can still change it. `engine: none`, or no `voice_id`, leaves the choice to the player's default voice. No other voice can be used: there is no cloning or import. |
 | `public_persona` | Shown to the player and used in runtime prompts. Be specific — a vague occupation produces a flat, interchangeable NPC. |
 | `private_persona.hidden_agenda` | System-prompt context the player never sees. Write as observable evaluation criteria the NPC applies to each player turn. |
 | `private_persona.biases_to_simulate` | Tendencies that shift the NPC's tone without the player knowing they exist. These create the asymmetry that makes practice meaningful. |
@@ -288,15 +290,22 @@ state:
       default: 50
       visibility: visible           # Player can see this in the session
       max_delta_per_turn: 12
+      description: >-
+        How open Morgan is to the raise. Rises with specific, measurable impact
+        and a reasoned number; falls with pressure or claims without evidence.
     evidence_score:
       min: 0
       max: 100
       default: 0
       visibility: hidden            # Player cannot see this
       max_delta_per_turn: 20
+      description: >-
+        How well the employee backs the request with concrete results. Rises
+        with numbers and examples; falls with general claims about hard work.
 
 events:
   - id: vague_request_nudge
+    label: Your manager wants to hear specifics
     when:
       type: variable_below
       variable: evidence_score
@@ -311,6 +320,7 @@ events:
     repeat: false
 
   - id: strong_case_acknowledgement
+    label: Your manager is taking your case seriously
     when:
       type: variable_above
       variable: evidence_score
@@ -376,12 +386,51 @@ difficulty:
 > already point at those paths. If you do rename them, update the matching
 > `ref:` in the scenario or validation reports `MISSING_FILE`.
 
+**Who knows what.** `summary`, `player_role.brief` and `goals.player_visible`
+are written to the player, and only the player reads them. The NPC is told the
+scenario's title and the player's role label, and learns the rest as it does in
+life: from what the player says. A model that was shown the brief took it for
+its own part, and answered a bare "Hi!" with the refusal the player had come to
+give. So put what the NPC has to know (the job on offer, last year's rent, that
+the two are old friends) in its persona, or in the scenario's
+[`logic`](scenario-logic.md).
+
 **State variables** track the NPC's internal state across turns:
 
 | Visibility | Who can see it | When to use |
 |------------|---------------|-------------|
 | `visible` | Player (shown as a state meter during the session) | Variables that correspond to something the player can infer from the NPC's responses |
 | `hidden` | System prompt only | NPC internal state the player has to discover through experimentation |
+
+A scenario that declares variables shows a meter only for the visible ones
+it plays: those it declares, and the baselines its events or endings read.
+The other baselines (`trust`, `patience` and the rest) cannot move in it, so
+they get no meter. To show one, declare it under `state.variables`.
+
+**Difficulty levels.** `difficulty.options` names the levels the player can
+choose on the brief (`warm`, `standard`, `hard`, `adversarial`), and
+`difficulty.default` the one selected to begin with. A level is four traits,
+each from 0 to 100, and a trait speaks to the NPC only at its extremes:
+
+| Trait | 33 or lower | 67 or higher |
+|-------|-------------|--------------|
+| `patience` | Grows curt when the player stalls or repeats themselves | Stays engaged through pauses and slow starts |
+| `volatility` | Small missteps move the meters little | Each line moves the meters strongly |
+| `disclosure` | Shares only what is asked | Volunteers context and hints |
+| `time_pressure` | No sense of hurry | Conveys that time is short |
+
+Between 34 and 66 a trait adds nothing to the prompt, and that is every trait
+of a typical `standard` level. So give each level a `description`: a sentence
+or two, 120 characters at most, about your character ("Diane is terse and
+reactive; one weak answer can shift her posture quickly."). The player
+chooses the level by it, and the NPC is shown the same words. `label` is the
+level's name on the brief; without one the brief says Warm-up, Standard, Hard
+or Adversarial.
+
+A level changes how the NPC behaves. It does not change the scenario's rules
+([`logic`](/create/scenario-logic/)): the ladder, the stages and what a success
+requires are the same at every level, and an impatient NPC in a scenario with
+rules grows curt but does not end the conversation.
 
 **Event trigger types:**
 
@@ -390,7 +439,100 @@ difficulty:
 | `variable_above` | `variable`, `threshold` | When variable > threshold |
 | `variable_below` | `variable`, `threshold` | When variable < threshold |
 | `max_turns` | `value` | When turn count reaches value |
-| `flag` | `flag_id` | When a named flag is set |
+| `flag` | `flag_id` | When the NPC's previous reply set the named flag |
+
+**How the NPC learns about its state.** Every turn the NPC is shown each
+variable the scenario declares, with its range, its `max_delta_per_turn`
+and its `description`, and has to report a change for every one of them in
+its reply (zero is a valid change). Write the `description` as one or two
+sentences: what the variable means to the NPC, and what raises or lowers it.
+Without one, the NPC is told what your events on that variable say instead
+(the first sentence of each `npc_instruction`), which is a weaker hint. An
+engine baseline variable (`trust`, `patience`, `pressure`, `rapport`,
+`openness`, `objective_progress`) is shown only if your scenario declares it
+or one of its events or endings reads it; the NPC cannot move any other.
+
+**What the player sees.** When an event fires, a note above the transcript
+says "Something changed:" and the event's `label`. Write it as what is
+different now, in a few plain words and up to 80 characters: "Ray respects how
+well prepared you are", not "Research reward". The label is optional. Without
+one the player is shown the `id` as words, which rarely means anything to them.
+It never reaches the NPC.
+
+**When an event fires.** Events are checked at the start of each turn, on
+the state the previous turn left (and, for `flag`, the flags the previous
+reply set). An event that fires puts its `npc_instruction` into the prompt
+for that turn's reply, so the NPC acts on it straight away: a `repeat: false`
+event once, a `repeat: true` event on every turn its condition still holds.
+Two things follow:
+
+- **An event that is true at the defaults fires on the first turn**, whatever
+  the player says. Set defaults and thresholds so it waits for a turn that
+  earns it.
+- **The instruction is read one turn after the change that caused it.**
+  Write it as how the NPC carries on from here ("The candidate has been
+  giving specific answers; follow up deeper"), not as a reply to the line
+  that crossed the threshold, which the NPC has already answered.
+- **A `repeat: false` instruction is in the prompt for one reply only.** An
+  instruction that closes the conversation (a goodbye, a polite no, "one
+  last question") is gone again on the next turn, and the NPC carries on
+  as if it had never been said, unless an ending follows. When none is sure
+  to, mark it `repeat: true` and write it for every turn its condition
+  holds: "If you have not offered a polite close yet, offer one now. Once
+  you have, keep each reply to a short goodbye."
+
+Endings are checked at the end of each turn, after its change is applied.
+A `max_delta_per_turn` that lets a variable reach an ending in one or two
+turns ends the conversation before it has started: count how many turns at
+the limit each ending needs.
+
+The same timing decides whether an event that leads into an ending (a
+closing offer before `success`, a polite no before `failure`) ever speaks.
+A turn that crosses both thresholds ends the conversation before the event
+fires, so keep the event's threshold at least one `max_delta_per_turn` short
+of the ending's: with `deal_progress` moving 20 a turn and success above
+70, fire the closing offer above 50, not 60. A warning the player is meant
+to answer before the ending needs two steps: it speaks on the turn after it
+fires, and the player answers on the turn after that.
+
+### Rules the engine enforces
+
+State variables and events are how a conversation *feels*: the model moves
+them, and they set the character's tone. What the conversation *turns on*
+belongs in the scenario's `logic` block, where code decides it and the model
+cannot get it wrong: the price ladder of a negotiation, the steps of an
+interview, the moves a success requires, a bill added up to the cent.
+
+```yaml
+logic:
+  summary: >-
+    The interview is four questions, asked in order. It counts as a success if
+    two answers gave a real example and one question was asked back.
+  explain:
+    - "The interview had four questions, each with one follow-up."
+    - "It counted as a success with two real examples and a question of your own."
+  moves:
+    - id: gave_example
+      label: Gave a real example
+      description: The candidate's latest line describes a specific situation, what they did and how it turned out.
+      detect: {model: true}
+    - id: asked_question
+      label: Asked a question back
+      detect: {question: true}
+  stages:
+    - {id: background, label: Background, instruction: "Ask about their last project.", follow_up: "Probe one detail of the answer.", advance_on: [any_reply], after_replies: 2}
+    - {id: conflict, label: A disagreement, instruction: "Ask about a disagreement at work.", follow_up: "Ask what they would do differently.", advance_on: [any_reply], after_replies: 2}
+    - {id: questions, label: Their questions, instruction: "Ask if they have questions, and answer them.", advance_on: [any_reply], after_replies: 2, ends: success}
+  show_stages: true
+  success_requires: [{move: gave_example, at_least: 2}, asked_question]
+  endings:
+    success: {label: Moved forward, text: "Two real examples and a question of your own.", line: "Thanks. You'll hear from us about next steps this week."}
+    failure: {label: No next round, text: "The interview ended without enough to go on.", line: "Thanks for coming in. We'll be in touch."}
+```
+
+Every scenario in the official packs has one. [Scenario rules](/create/scenario-logic/) explains the whole
+block: facts, moves, negotiations, stages, verdicts, meters and bills, and how
+to try a block without a model.
 
 ---
 
@@ -513,6 +655,19 @@ assets:
 safety:
   policy: safety/interview_safety.yaml
 ```
+
+**Voice-ready packs.** Add this to the manifest when every scenario in the
+pack is written to be spoken:
+
+```yaml
+requirements:
+  voice_support: true
+```
+
+When the player has voice installed, the conversation brief then switches the
+character's voice on by default. Without it the brief leaves voice off and
+says the scenario was written for text. A scenario can override the pack with
+its own `requirements` block.
 
 ---
 

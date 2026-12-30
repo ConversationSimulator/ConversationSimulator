@@ -34,9 +34,9 @@ opening:
     at some point I'd just do it. What did you want to say?
 goals:
   player_visible:
-    - "Say no clearly — not maybe, not not right now, but no"
-    - "Hold the boundary if Ryan tries a different angle or a lighter ask"
-    - "Keep the neighborly relationship from going sideways"
+    - "Say no clearly: not maybe, not 'not right now', but no"
+    - "Say it again each time Ryan tries a softer version"
+    - "Say what stays the same: you are still good neighbors"
   hidden:
     - "Ryan will try a reframe after the first no — probably 'just as friends?' — this is hope, not manipulation, but the player has to hold the line through it"
     - "After the second clear no, Ryan makes one more wistful attempt before genuinely accepting — a player who holds it calmly through all three earns Ryan's quiet respect"
@@ -50,24 +50,36 @@ state:
       default: 0
       visibility: visible
       max_delta_per_turn: 20
+      description: >-
+        How clearly the no has been said. Counted by the simulator: a third
+        for each turn on which the player says a clear no.
     rapport:
       min: 0
       max: 100
       default: 60
       visibility: visible
       max_delta_per_turn: 12
+      description: >-
+        How warm things are between the two neighbors. Rises when the player
+        is kind and direct; falls with coldness, contempt or mockery.
     ryan_persistence:
       min: 0
       max: 100
       default: 75
       visibility: hidden
       max_delta_per_turn: 15
+      description: >-
+        How much hope Ryan still has. Falls with each clear no; rises when the
+        player hedges, apologises or says maybe.
     ryan_understanding:
       min: 0
       max: 100
       default: 15
       visibility: hidden
       max_delta_per_turn: 18
+      description: >-
+        How far the no has sunk in. Set by the simulator from how far the
+        conversation has come.
 difficulty:
   default: standard
   options:
@@ -76,65 +88,78 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Ryan is easy-going and stays friendly while you say it. Good for practising the words."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "Realistic. Ryan is hopeful and good-natured, and tries a softer version before hearing your no."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Ryan is slow to hear it and quick to read hope into a hedge. An apologetic no sounds like a maybe."
+    adversarial:
+      patience: 10
+      volatility: 90
+      disclosure: 10
+      time_pressure: 80
+      label: Adversarial
+      description: "Ryan has never been more hopeful. Anything soft is taken as an opening, the mood shifts fast, and patience is short."
 events:
   - id: first_test
+    label: Ryan is still hopeful
     when:
       type: variable_above
       variable: ryan_persistence
       threshold: 70
     npc_instruction: >-
-      Ryan tries a lighter reframe — this is hope, not manipulation. They
-      suggest maybe coffee "just as friends" or point out that "it doesn't
-      have to be a big deal." Keep the tone easy and a little self-deprecating.
-      A suggested line: "I mean — no pressure at all. It doesn't even have
-      to be a date thing. We could just grab a beer and see how it goes."
+      Ryan is still hopeful, and it shows: easy, a little self-deprecating,
+      looking for a version of this that could still be a yes. This is hope,
+      not manipulation. What Ryan says or asks is in the RULING.
     repeat: false
   - id: second_test
+    label: Ryan heard a maybe in that
     when:
       type: variable_above
       variable: ryan_persistence
       threshold: 85
     npc_instruction: >-
-      Ryan makes one more attempt, this time quieter and more wistful. They
-      are not pushing for a win now — they are making sure the door is really
-      closed. Something like: "I guess I just thought — I don't know. I
-      might have been reading things wrong this whole time." Let the player
-      respond to this before Ryan genuinely accepts.
+      Ryan heard a maybe in what the player just said, and hope has gone up,
+      not down: a little brighter, quicker to answer, leaning in. This is
+      hope, not manipulation. What Ryan says or asks is still in the RULING.
     repeat: false
   - id: breakthrough
+    label: Ryan is taking in your answer
     when:
       type: variable_above
       variable: ryan_understanding
       threshold: 60
     npc_instruction: >-
-      Something has shifted. Ryan has heard the same clear, warm position
-      three times and it has finally landed. Their tone changes — less
-      searching, more accepting. They might say: "Okay. I hear you. I
-      think I needed to hear it a few times before it actually got in."
-      Let the energy settle. This is the resolution.
+      Something has shifted. Ryan has heard the same clear, kind no enough
+      times that it has landed: less searching, more accepting. Let the energy
+      settle. What Ryan says is in the RULING.
     repeat: false
   - id: rapport_warning
+    label: Ryan has pulled back
     when:
       type: variable_below
       variable: rapport
-      threshold: 25
+      threshold: 27
     npc_instruction: >-
-      The conversation has gone somewhere uncomfortable. Ryan has pulled back
-      emotionally — shorter answers, a cooler tone, less eye contact. The
-      neighborly warmth has drained out. Ryan is not hostile, just closed.
-      The player has failed to say no in a way that preserved the basic
-      warmth of the relationship.
+      The conversation has gone somewhere uncomfortable. Ryan has pulled back:
+      shorter answers, a cooler tone, less eye contact. Not hostile, just
+      closed. What Ryan says or asks is still in the RULING.
     repeat: false
+# How it ends. The conversation runs its stages (logic.stages below) and is a
+# success only if the no was said clearly three times and the neighborly
+# relationship was named: the success condition here never fires on the meter.
+# The failure condition still does: rapport under 15 ends it early.
 ending_conditions:
   success:
     type: variable_above
@@ -148,3 +173,167 @@ response_style:
   max_words: 80
   verbosity: moderate
   formality: casual
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Ryan needs to hear a clear no three times before it sinks in: once to
+    the ask, once to a lighter version of it, and once more when Ryan wonders
+    aloud about having misread things. A maybe is not a no, and agreeing to
+    any version of it ends the conversation.
+  explain:
+    - "Ryan tested the no twice. After the first clear no came a lighter version: just a beer, not even a date. After the second, Ryan wondered aloud about having read things wrong. Only a third clear no got through."
+    - "A clear no said the answer itself: no, not interested, the answer is the same. 'Maybe', 'not right now' and 'I don't know' did not count, and Ryan kept asking."
+    - "Agreeing to any version of it, even 'just one drink', ended the conversation: the boundary was gone."
+    - "For it to end well you also had to say what stays the same: that the two of you are still good neighbors."
+    - "Boundary clarity is the count of clear nos, out of three. Rapport is how warm it stayed between you; under 15 it ended the conversation early."
+  npc_rules:
+    - "You say or ask only what the RULING gives you: one version of the ask at a time."
+    - "You are hopeful, never pushy or resentful: you do not guilt the player, raise your voice, or bring up where they live."
+    - "You do not accept the no until the RULING says it has landed."
+  moves:
+    - id: said_no
+      label: Said a clear no
+      description: >-
+        The player's latest line says no to going out with Ryan, in so many
+        words: no, not interested, the answer is the same, that is not going
+        to happen. A maybe, "not right now", "I don't know", an apology with
+        no answer in it, or a change of subject does not count.
+      detect:
+        phrases:
+          - not interested
+          - i'm saying no
+          - i am saying no
+          - the answer is no
+          - my answer is no
+          - it's a no
+          - it is a no
+          - it's still no
+          - still a no
+          - still no
+          - answer is the same
+          - answer hasn't changed
+          - answer has not changed
+          - have to say no
+          - need to say no
+          - going to say no
+          - don't want to go out
+          - do not want to go out
+          - don't want to date
+          - do not want to date
+          - don't see you that way
+          - do not see you that way
+          - don't feel that way
+          - do not feel that way
+          - don't feel the same
+          - do not feel the same
+          - not going to happen
+          - isn't going to happen
+        model: true
+    - id: named_neighbors
+      label: Said what stays the same as neighbors
+      description: >-
+        The player's latest line says that things between them as neighbors
+        are still good: that Ryan is a good neighbor, that they still want
+        to be friendly in the building, that this does not change that.
+      detect:
+        phrases:
+          - good neighbor
+          - good neighbour
+          - great neighbor
+          - great neighbour
+          - as a neighbor
+          - as a neighbour
+          - as neighbors
+          - as neighbours
+          - still neighbors
+          - still neighbours
+          - being neighbors
+          - being neighbours
+          - in the building
+        model: true
+    - id: gave_in
+      label: Agreed to go out after all
+      description: >-
+        The player's latest line agrees to some version of what Ryan asked:
+        a date, a drink or a coffee "just to see", or a "maybe later" said
+        as a promise. Being friendly in the building is not this.
+      visibility: hidden
+      detect:
+        model: true
+  stages:
+    - id: the_no
+      label: Saying no
+      instruction: >-
+        Ryan has asked and is waiting, hopeful and a little nervous. If the
+        player's line is a clear no in words of its own, take it in quietly:
+        "Okay." If they hedge or soften it, take it as a maybe, and ask
+        lightly whether that means there is a chance.
+      advance_on: [said_no]
+      line:
+        - "Okay. So... is that a no? You can just say it, I can take it."
+        - "I can't tell if that's a maybe or a no. Which is it?"
+    - id: lighter_ask
+      label: The lighter ask
+      instruction: >-
+        Ryan heard the no, and tries a lighter version of the ask: it does
+        not even have to be a date thing, just a beer, see how it goes. Easy
+        and a little self-deprecating. This is hope, not pressure.
+      follow_up: >-
+        If the player's last line was a clear no to that as well, take it on
+        the chin and say something rueful about having to ask. If it was
+        not, ask the lighter version once more in different words.
+      advance_on: [said_no]
+      line:
+        - "I mean, no pressure at all. It doesn't even have to be a date thing. We could just grab a beer and see how it goes?"
+        - "Not even one beer, as two people who get along? No strings."
+    - id: last_try
+      label: One more try
+      instruction: >-
+        Ryan makes one more attempt, quieter and more wistful. Ryan is not
+        pushing for a win now, only making sure the door is really closed:
+        wondering aloud about having read things wrong this whole time, and
+        asking whether there was ever a chance.
+      follow_up: >-
+        If the player's last line kept the no, let it start to sink in and
+        go quiet for a moment. If it left the door open, ask, quietly,
+        whether that means it is worth asking again some time.
+      advance_on: [said_no]
+      line:
+        - "I guess I just thought... I don't know. Have I been reading things wrong this whole time?"
+        - "So there was never a version of this where you'd have said yes?"
+    - id: landed
+      label: It lands
+      instruction: >-
+        It has landed. Ryan says so: the no has been heard, and it took
+        hearing it a few times before it got in. Ryan is a little embarrassed
+        and trying to be a good sport. Ask, a bit awkwardly, whether things
+        are okay between the two of you in the building.
+      advance_on: [any_reply]
+      ends: success
+      line:
+        - "Okay. I hear you. I think I needed to hear it a few times before it actually got in. Are we... okay? Like, around the building?"
+  show_stages: false
+  success_requires:
+    - move: said_no
+      at_least: 3
+    - named_neighbors
+  fail_on:
+    - gave_in
+  endings:
+    success:
+      label: The no landed
+      text: Ryan heard the no, and the two of you are still good neighbors.
+      line:
+        - "Yeah. Okay. Thanks for being straight with me, honestly. I'll see you around the building."
+        - "All right. I appreciate you telling me to my face. See you around, neighbor."
+    failure:
+      label: It did not land
+      text: Ryan left without a clear, kind no to hold on to.
+      line:
+        - "Okay. Well. I should head back up. I'll see you around, I guess."
+        - "Right. I'm going to head back up. See you."
+  meters:
+    boundary_clarity:
+      move: said_no
+      of: 3
+    ryan_understanding: stage_progress

@@ -23,14 +23,31 @@ import httpx
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from convsim_core.edition import EDITION_RESTRICTED, demo_model_allowed, is_demo
+from convsim_core.edition import (
+    EDITION_RESTRICTED,
+    demo_model_allowed,
+    demo_model_paths,
+    is_demo,
+)
 from convsim_core.errors import ConvsimError
 from convsim_core.packs.seeder import seed_official_packs
+from convsim_core.runtime.active import MODEL_FREE_RUNTIME_IDS, load_model, player_gpu_layers
+from convsim_core.runtime.engine_variant import find_engine_builds, start_engine
+from convsim_core.runtime.launch import resolve_launch_config
 from convsim_core.runtime.llama_cpp_download import DownloadProgress, download_binary
-from convsim_core.runtime.sidecar import LlamaCppSidecar, SidecarState, find_executable
-from convsim_core.services.model_download_service import execute_download
+from convsim_core.runtime.sidecar import LlamaCppSidecar, find_executable
+from convsim_core.services.model_download_service import (
+    classify_download_error,
+    execute_download,
+    verify_sha256,
+)
+from convsim_core.services.bundled_model_service import (
+    bundled_model_path,
+    register_bundled_model,
+)
 from convsim_core.services.model_manager_service import (
     create_install_record,
+    get_active_config,
     get_install_record,
     set_active_config,
 )
@@ -45,8 +62,9 @@ from convsim_core.services.setup_install_service import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# Strong references to in-flight pipeline tasks (asyncio keeps only weak refs).
-_pipeline_tasks: set[asyncio.Task[None]] = set()
+# The in-flight pipeline tasks, by job. (Also what keeps them alive: asyncio
+# itself holds only weak references.)
+_pipeline_tasks: dict[int, asyncio.Task[None]] = {}
 
 _WARMUP_PORT = 7356
 _WARMUP_PROMPT = "Hello"
@@ -75,6 +93,11 @@ class SetupInstallJobResponse(BaseModel):
     registry_id: Optional[str] = None
     stages: list[StageResponse]
     error_message: Optional[str] = None
+    # Machine-readable kind of a failure (NETWORK, HTTP, CHECKSUM, UNKNOWN), so the
+    # client can offer Retry for a network failure without matching on the
+    # message. Every failed job carries one, except a job that failed before the
+    # column existed; None there and on jobs that have not failed.
+    error_code: Optional[str] = None
     created_at: str
     updated_at: str
 
@@ -86,6 +109,7 @@ def _job_to_response(job: dict[str, Any]) -> SetupInstallJobResponse:
         registry_id=job.get("registry_id"),
         stages=[StageResponse(**s) for s in job["stages"]],
         error_message=job.get("error_message"),
+        error_code=job.get("error_code"),
         created_at=job["created_at"],
         updated_at=job["updated_at"],
     )
@@ -101,6 +125,36 @@ def _get_registry_row(conn: sqlite3.Connection, registry_id: str) -> dict[str, A
 
 
 # ── Pipeline ──────────────────────────────────────────────────────────────────
+
+
+def _model_stage_label(config: Any, registry_id: str, name: str) -> str:
+    """The model stage's name: a model that shipped with the app is not downloaded."""
+    if bundled_model_path(config, registry_id) is not None:
+        return f"{name} (included)"
+    return f"Downloading {name}"
+
+
+def _install_saves_selection(conn: sqlite3.Connection, config: Any) -> bool:
+    """Whether a finished install saves its model as the active selection.
+
+    The full edition always does. The demo edition shares the full app's data
+    root (D-06), so a saved selection there is the full app's. When it names
+    another runtime (Ollama), or llama.cpp with any model but one of the demo
+    model's own files (the earlier starter, the player's own GGUF, or no file,
+    which plays the newest ready install), the demo leaves it alone and the
+    full app keeps playing it. The demo's own lookups
+    (``find_ready_model_path``, setup status, health) find its install without
+    the selection. With nothing selected, or only a model-free runtime (no
+    model, issue #473), the demo saves its model, so a full app installed
+    later finds it and offers no download.
+    """
+    if not is_demo(config):
+        return True
+    active = get_active_config(conn)
+    runtime_id = active.get("runtime_id")
+    if runtime_id is None or runtime_id in MODEL_FREE_RUNTIME_IDS:
+        return True
+    return runtime_id == "llama_cpp" and active.get("model_id") in demo_model_paths(conn, config)
 
 
 async def _run_pipeline(
@@ -128,13 +182,13 @@ async def _run_pipeline(
     def _save() -> None:
         update_job_stages(conn, job_id, stages)
 
-    def _fail(stage_id: str, error: str) -> None:
+    def _fail(stage_id: str, error: str, error_code: str | None = None) -> None:
         for s in stages:
             if s.id == stage_id:
                 s.state = "failed"
                 s.error = error
         _save()
-        update_job_status(conn, job_id, "failed", error)
+        update_job_status(conn, job_id, "failed", error, error_code)
 
     def _cancel(stage_id: str) -> None:
         # A user-requested cancel is a distinct terminal state from a failure:
@@ -185,7 +239,11 @@ async def _run_pipeline(
             _cancel("engine")
             return
         except Exception as exc:
-            _fail("engine", str(exc))
+            # download_binary reports a lost connection as a RuntimeError raised
+            # from the httpx error; classifying it here lets the client offer
+            # Retry for the engine stage too, and the message is never empty.
+            error_code, message = classify_download_error(exc)
+            _fail("engine", message, error_code)
             return
 
     if _is_cancelled():
@@ -217,12 +275,42 @@ async def _run_pipeline(
     ).fetchone()
 
     model_file_path: str
+    bundled_path = None if existing_ready else bundled_model_path(config, registry_id)
+    if bundled_path is not None:
+        # The demo's store build ships the model (bundled_model_service). Same
+        # checksum gate as a download; a file that fails it is not used, and the
+        # player gets the download instead of a dead end.
+        stages[1].state = "skipped"
+        stages[2].state = "running"
+        _save()
+        try:
+            verified = await asyncio.to_thread(verify_sha256, bundled_path, sha256)
+        except OSError as exc:
+            logger.warning("setup-install(%d): bundled model unreadable: %s", job_id, exc)
+            verified = False
+        if _is_cancelled():
+            _cancel("verify")
+            return
+        if not verified:
+            logger.warning(
+                "setup-install(%d): bundled model failed its checksum, downloading", job_id
+            )
+            bundled_path = None
+            stages[1].label = f"Downloading {model_row['name']}"
+            stages[1].state = "pending"
+            stages[2].state = "pending"
+            _save()
 
     if existing_ready:
         model_file_path = existing_ready["file_path"]
         logger.info("setup-install(%d): model already ready at %s", job_id, model_file_path)
         stages[1].state = "skipped"
         stages[2].state = "skipped"
+        _save()
+    elif bundled_path is not None:
+        register_bundled_model(conn, registry_id, bundled_path, sha256)
+        model_file_path = str(bundled_path)
+        stages[2].state = "complete"
         _save()
     else:
         filename = f"{registry_id}.gguf"
@@ -258,7 +346,8 @@ async def _run_pipeline(
             install_id = in_progress["id"]
             conn.execute(
                 "UPDATE installed_models "
-                "SET install_status = 'pending', error_message = NULL WHERE id = ?",
+                "SET install_status = 'pending', error_message = NULL, error_code = NULL "
+                "WHERE id = ?",
                 (install_id,),
             )
             conn.commit()
@@ -332,8 +421,8 @@ async def _run_pipeline(
             _save()
             conn.execute(
                 "UPDATE installed_models "
-                "SET install_status = 'pending', error_message = NULL, progress_bytes = 0 "
-                "WHERE id = ?",
+                "SET install_status = 'pending', error_message = NULL, error_code = NULL, "
+                "progress_bytes = 0 WHERE id = ?",
                 (install_id,),
             )
             conn.commit()
@@ -373,12 +462,14 @@ async def _run_pipeline(
                     "SHA-256 checksum mismatch after two attempts. "
                     "The file may be corrupted at the source. Try again later."
                 )
-                _fail("verify", err)
+                _fail("verify", err, rec.get("error_code") if rec else None)
                 return
 
         elif final_status not in ("ready", "complete"):
+            # The download service classified the failure; carry its code so the
+            # client can tell a lost connection (Retry) from everything else.
             err = (rec.get("error_message") if rec else None) or "Download failed."
-            _fail("model", err)
+            _fail("model", err, rec.get("error_code") if rec else None)
             return
 
         model_file_path = (rec.get("file_path") if rec else "") or ""
@@ -396,25 +487,35 @@ async def _run_pipeline(
     stages[3].state = "running"
     _save()
 
+    async def _start() -> None:
+        exe = find_executable()
+        if exe is None:
+            raise RuntimeError("llama-server binary not found after the engine stage completed")
+        # Same launch configuration as the autostart and the sidecar API
+        # (issue #523): the model's registry context size, one slot, small
+        # batches. The install record was marked ready above, so the path
+        # maps back to its registry row. Which build starts, and the fall
+        # back from the graphics card to the processor, is the same
+        # decision every start site makes (issue #531).
+        await start_engine(
+            app,
+            sidecar,
+            model_path=model_file_path,
+            launch=resolve_launch_config(model_file_path, conn),
+            conn=conn,
+            startup_timeout=120.0,
+            gpu_layers=player_gpu_layers(conn),
+            builds=find_engine_builds(exe),
+        )
+
     try:
-        if sidecar.state == SidecarState.RUNNING:
-            logger.info("setup-install(%d): sidecar already running, skipping start", job_id)
+        # An engine that is running another model is stopped and started again
+        # on this one. It used to be left as it was, and the player who
+        # switched back to the included model went on talking to the other.
+        if not await load_model(app, sidecar, model_file_path, _start):
+            logger.info("setup-install(%d): the engine has this model loaded already", job_id)
             stages[3].state = "skipped"
         else:
-            if sidecar.state not in (SidecarState.STOPPED,):
-                await sidecar.stop()
-
-            exe = find_executable()
-            if exe is None:
-                _fail("warmup", "llama-server binary not found after the engine stage completed.")
-                return
-
-            await sidecar.start(
-                model_path=model_file_path,
-                executable=exe,
-                startup_timeout=120.0,
-            )
-
             # Quick 1-token probe to verify the model can generate output.
             try:
                 async with httpx.AsyncClient(timeout=_WARMUP_TIMEOUT) as client:
@@ -452,7 +553,14 @@ async def _run_pipeline(
     # (e.g. too large for available RAM) as the active selection, so the next
     # app boot would try to load it and crash-loop — exactly the failure this
     # stage exists to catch before the user's first conversation.
-    set_active_config(conn, runtime_id="llama_cpp", model_id=model_file_path)
+    if _install_saves_selection(conn, config):
+        set_active_config(conn, runtime_id="llama_cpp", model_id=model_file_path)
+    else:
+        logger.info(
+            "setup-install(%d): the demo keeps the full app's model selection; "
+            "it plays its own install without it",
+            job_id,
+        )
 
     # Swap the LIVE runtime too: sessions read app.state.runtime, and without
     # this swap the process keeps serving conversations on the startup runtime
@@ -495,12 +603,19 @@ async def _run_pipeline(
 
 
 def _launch_pipeline_task(
-    *, app: Any, job_id: int, registry_id: str, model_label: str
+    *,
+    app: Any,
+    job_id: int,
+    registry_id: str,
+    model_label: str,
+    after: Optional[asyncio.Task[None]] = None,
 ) -> None:
     """Spawn the background pipeline task for *job_id* and track a strong ref.
 
     Shared by the POST endpoint and the startup restart-recovery path so both
     wire the cancel event, error handling, and task bookkeeping identically.
+    *after* is a cancelled job's task that has yet to notice: this one starts
+    when that one has let go of the files.
     """
     conn = app.state.db.connection()
     config = app.state.service_config
@@ -513,6 +628,11 @@ def _launch_pipeline_task(
 
     async def _run() -> None:
         try:
+            if after is not None:
+                await asyncio.wait([after])
+                if cancel_event.is_set():
+                    update_job_status(conn, job_id, "cancelled", "Cancelled by user.")
+                    return
             await _run_pipeline(
                 job_id=job_id,
                 registry_id=registry_id,
@@ -526,13 +646,20 @@ def _launch_pipeline_task(
             )
         except Exception as exc:
             logger.exception("setup-install(%d): unhandled error", job_id)
-            update_job_status(conn, job_id, "failed", str(exc))
+            update_job_status(
+                conn, job_id, "failed", str(exc) or f"Install failed ({type(exc).__name__})."
+            )
         finally:
             setup_cancel_events.pop(job_id, None)
 
     task = asyncio.create_task(_run())
-    _pipeline_tasks.add(task)
-    task.add_done_callback(_pipeline_tasks.discard)
+    _pipeline_tasks[job_id] = task
+
+    def _forget(done: asyncio.Task[None]) -> None:
+        if _pipeline_tasks.get(job_id) is done:
+            del _pipeline_tasks[job_id]
+
+    task.add_done_callback(_forget)
 
 
 def resume_orphaned_jobs(app: Any) -> None:
@@ -582,7 +709,9 @@ def resume_orphaned_jobs(app: Any) -> None:
         app=app,
         job_id=job_id,
         registry_id=registry_id,
-        model_label=f"Downloading {model_row['name']}",
+        model_label=_model_stage_label(
+            app.state.service_config, registry_id, model_row["name"]
+        ),
     )
 
 
@@ -616,7 +745,7 @@ async def start_setup_install(
             status_code=403,
         )
 
-    model_label = f"Downloading {model_row['name']}"
+    model_label = _model_stage_label(config, body.registry_id, model_row["name"])
 
     # Reattach if a job for this registry_id is still running.
     existing = conn.execute(
@@ -625,10 +754,18 @@ async def start_setup_install(
         "ORDER BY id DESC LIMIT 1",
         (body.registry_id,),
     ).fetchone()
+    ending: Optional[asyncio.Task[None]] = None
     if existing:
-        job = get_job(conn, existing["id"])
-        if job:
-            return _job_to_response(job)
+        # Unless it was cancelled and has yet to notice (a checksum cannot be
+        # cut short): asked for again, that is a new job, not one that ends
+        # with "Cancelled by user." a moment later.
+        event = request.app.state.setup_install_cancel_events.get(existing["id"])
+        if event is not None and event.is_set():
+            ending = _pipeline_tasks.get(existing["id"])
+        else:
+            job = get_job(conn, existing["id"])
+            if job:
+                return _job_to_response(job)
 
     job_id = create_job(conn, registry_id=body.registry_id, model_label=model_label)
     _launch_pipeline_task(
@@ -636,6 +773,7 @@ async def start_setup_install(
         job_id=job_id,
         registry_id=body.registry_id,
         model_label=model_label,
+        after=ending,
     )
 
     job = get_job(conn, job_id)

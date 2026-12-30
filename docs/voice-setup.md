@@ -1,355 +1,458 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
-# Voice Setup
+# Voice setup
 
-> **Purpose:** Describe the in-app flow that installs speech-to-text and the
-> NPC voice, the assets it downloads, and the engines it deliberately does not.
->
-> **Scope:** The `/voice-setup` screen and the `/api/voice/setup/*` endpoints.
-> Model-weight rules follow [`docs/model-download-policy.md`](model-download-policy.md);
-> this document covers only what is specific to voice.
+Voice is optional. Text always works. When a player wants to speak their
+turns and hear the replies, the app installs what that needs itself: one
+button, one download, no command line. This page is the reference for that
+install: what it fetches, where it puts it, how the app uses it, and what it
+does not cover. It also describes how a spoken conversation takes turns
+([Talking in a conversation](#talking-in-a-conversation)).
 
----
+The download rules are those of the
+[model download policy](model-download-policy.md): nothing is fetched before
+the player presses a button on a screen that states the size, the source and
+the licence, and no file is used that does not match its pinned SHA-256.
 
-## 1. Why there is a flow at all
+## Where a player finds it
 
-The app is fully playable in text. Voice is optional, and the pieces it needs
-are not all of the same kind:
+- **Conversation brief.** While voice is not installed, the *Session setup*
+  card opens with **Add voice** and an **Install voice** button showing the
+  download size. The greyed-out **Hands-free voice** and **Push-to-talk
+  voice** rows, the **NPC voice (TTS)** note and the **Runtime readiness**
+  panel each carry a link that brings that button into view. Pressing one of
+  those links starts nothing; only **Install voice** starts the download.
+- **Settings → Voice output** (full app). The same card sits above **Voice
+  readiness**. The Home screen's **Voice input** and **Voice output** rows,
+  the **Set up voice** action of the **Voice features** health check, and the
+  invitation below all open Settings at this section (`/settings#voice`).
+- **First debrief** (full app). *Next time, say it out loud* is shown once,
+  with the size of the download, and only where there is something to
+  download: not when voice came with the app or already works, not while it is
+  installing, and not on a computer with no engine build.
 
-| Kind | Examples | Can the app install it? |
-|------|----------|-------------------------|
-| **Weight file** | whisper.cpp GGML model, Silero VAD ONNX model | **Yes** — downloaded and SHA-256 verified |
-| **Native engine** | `whisper-cli`, the Kokoro TTS server | **No** — neither publishes a checksummed cross-platform release |
-| **Python extra** | `onnxruntime` | No — guidance, and only in a source checkout |
-| **System tool** | `ffmpeg` | No — guidance only (but required: it decodes the browser's recording) |
+The install runs in the background. The player can keep setting up the
+conversation, or start it in text, while it runs. When it finishes, voice
+switches on without a restart, and on the brief **Hands-free voice** is
+selected and the character's voice is ticked where the scenario supports
+voice.
 
-Settings used to report `STT: Not installed` and stop, which left the only
-route to voice buried in `runtimes/*/README.md`. The flow exists so the first
-kind is a button and the second kind is a copyable one-line command plus a
-re-check, rather than a docs hunt.
+The demo edition offers the same install. See
+[the demo decision record](steam-next-fest-demo.md#voice-in-the-demo).
 
-## 2. What the screen does
+## What is installed
 
-`/voice-setup` renders `GET /api/voice/setup/plan` as a checklist, one section
-per capability:
+About 559 MB in total on Windows x64. Sizes are download sizes.
 
-| Capability | Needs | Optional? |
-|------------|-------|-----------|
-| **Speak your turns** (`stt`) | `whisper-cli` + one whisper model | No — gates all voice input |
-| **Hear the NPC** (`tts`) | The Kokoro server | No — gates spoken NPC replies |
-| **Hands-free turn-taking** (`vad`) | Silero VAD model + `onnxruntime` | Yes — push-to-talk works without it |
+| Asset | Size | Source | Licence |
+|-------|------|--------|---------|
+| Speech engine: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 1.13.8, the build for this platform | 20 to 28 MB | GitHub release `v1.13.8` | Apache-2.0. Includes ONNX Runtime (MIT) and eSpeak NG (GPL-3.0-or-later). |
+| Listening model: Whisper *base*, multilingual, int8 | 161 MB | Hugging Face `csukuangfj/sherpa-onnx-whisper-base` at commit `bb53ee20…` | MIT |
+| Voices: Kokoro v1.0, full precision, with its US and UK English lexicons | 366 MB | Hugging Face `csukuangfj/kokoro-multi-lang-v1_0` at commit `f7b96bb6…` | Apache-2.0 |
+| Pronunciation data for the voices: eSpeak NG data | 7 MB | GitHub release `tts-models` of sherpa-onnx | GPL-3.0-or-later |
 
-Each row carries its own next action: a download, a platform-specific install
-command with a **Check again** button, or — for a Kokoro binary that exists but
-is not running — a **Start the voice server** button.
+Every URL, size and SHA-256 is in
+`services/convsim-core/convsim_core/voice/catalog.py`, and the card's **What
+gets downloaded** lists them before the player presses the button. The Hugging
+Face files are pinned to a commit, which cannot change. The engine is pinned
+to a versioned release. The eSpeak NG data archive sits under a release tag
+its publisher can re-upload to; if that happens its checksum stops matching
+and installs fail, loudly, until the pin is updated.
 
-An engine can also be satisfied without the app locating it: the Kokoro command
-the plan hands out runs the server in Docker, which puts no `kokoro-server`
-binary on `PATH`. When the worker reports the capability ready and
-`_engine_location` finds nothing, the plan marks the row `serving` — reported
-`installed`, with no `found_at` — and the screen says "already running" instead
-of re-offering a command the player has just run or a **Start** button that
-would only collide on the port.
+The engine is a separate program that the app downloads from its publisher on
+the player's request and runs as its own process. It is not part of the app's
+distribution and nothing of it is linked into the app.
 
-The plan is re-read on window focus. The two native engines are installed
-*outside* the app, so a player who runs `brew install whisper.cpp` in a
-terminal and switches back sees the row tick over without a reload.
+Each direction can be installed alone (`components: ["stt"]` or `["tts"]`);
+both share the engine, which is downloaded once.
 
-There is also a **Check again** button beside the "N of M voice features ready"
-line, always on the page. A row's own **Check again** is offered only while its
-engine is *missing*, which is the wrong half of the cases: the commonest reply
-from the start endpoint is "already starting — press Check again shortly", and
-by then the Kokoro binary has resolved and that row's button is gone. The rows
-that never had one (`ffmpeg`, `onnxruntime`, a model dropped in by hand) need it
-too, and a focus re-read only reaches a player who actually left the window.
+## Where it goes
 
-A re-read — **Check again**, or that return to the window — also clears the last
-engine-start message (`useVoiceSetup.recheck`). Asking where things stand now
-must not leave *where they stood then* above the answer: the commonest reply from
-the start endpoint is "already starting, press Check again shortly", and the
-Check again it asks for may well find the server up.
+Under the *voice folder*, `models/voice/` in the app's data folder, beside the
+LLM models folder (`CONVSIM_VOICE_DIR` overrides it):
 
-`ffmpeg` is its own row for the same reason, with the same caveat on Windows:
-`winget` writes the install folder into the user `PATH`, which the already
-running service never re-reads, so that row asks for a restart too. The Linux
-command is `sudo apt install ffmpeg`, which is Debian's and Ubuntu's and nobody
-else's, so a note under it names `dnf` and `pacman` — the Steam Deck runs
-Arch-based SteamOS, and a command that answers "command not found" there is the
-same dead end as a winget package that does not exist.
+```
+<voice folder>/
+  engine/   bin/sherpa-onnx-offline[.exe], sherpa-onnx-offline-tts[.exe], libraries
+  stt/      base-encoder.int8.onnx, base-decoder.int8.onnx, base-tokens.txt
+  tts/      model.onnx, voices.bin, tokens.txt, lexicon-*.txt, espeak-ng-data/
+  tmp/      audio in flight; emptied after each request
+```
 
-That row is not a nice-to-have. `whisper-cli` decodes its input with miniaudio
-(WAV, FLAC, MP3, Ogg Vorbis) and reaches for `ffmpeg` only when it was compiled
-with `WHISPER_FFMPEG` — which neither Homebrew's formula nor the source builds
-above enable. The browser records WebM/Opus, which miniaudio cannot read, so
-`WhisperCppWorker` transcodes every non-WAV upload to 16 kHz mono 16-bit WAV
-with `ffmpeg` before `whisper-cli` is invoked. Without `ffmpeg` no browser
-recording can be transcribed, whatever else is installed, so the worker raises
-`SttUnavailableError` naming it rather than letting `whisper-cli` answer
-"failed to read audio data".
+Synthesised sentences are cached as WAV under `cache/tts/` in the data folder.
+**Settings → Voice output → Clear TTS cache** empties it.
 
-`ffmpeg` is located with the same `find_tool` lookup as `whisper-cli` — `PATH`
-first, then the package-manager prefixes — and the worker spawns the *resolved
-path*, not the bare name. Both halves matter on macOS: `brew install ffmpeg` is
-what the ffmpeg card hands out there, and a lookup that found Homebrew's copy
-only to spawn `"ffmpeg"` out of launchd's `PATH` would report the row green and
-then fail every utterance. The same resolution is used by the Silero VAD
-worker, so hands-free cannot fail on a recording the screen has just reported
-`ffmpeg` as present for.
+Each asset folder holds a `.installed.json` marker written last. An asset
+counts as installed when the marker names the catalog's current version and
+its required files are present, so an interrupted install is never mistaken
+for a finished one.
 
-### Hands-free in a packaged build
+### Voice that ships with the app
 
-`onnxruntime` is the `vad` extra in `services/convsim-core/pyproject.toml`, and
-the release PyInstaller build installs only `[build]` — so no shipped binary
-contains it, and `pip` is in the spec's `excludes`. `pip install onnxruntime`
-therefore cannot reach a packaged server: there is no interpreter for it to
-install into. The plan reports this as `onnxruntime_installable: false` and the
-screen replaces the command with the reason, because a command that can never
-turn its row green is the dead end this flow exists to remove. Hands-free needs
-a source checkout with the extra installed; push-to-talk covers every scenario
-either way.
+Store builds on Steam and the Microsoft Store carry the same three folders,
+with markers, in `bundled-voice/` beside the app; the desktop shell passes it
+as `CONVSIM_BUNDLED_VOICE_DIR`. An asset found there, complete and of the
+catalog's version, is used in place and counts as installed, so voice works
+at first launch and the Welcome screen and brief offer no download. The app
+never writes into that folder: a player's own install still goes to the voice
+folder above, and **Remove voice** only ever removes that. The models are
+handed to the engine by absolute path, so a shipped copy on a path that is
+not plain ASCII is not used, and the download applies instead.
 
-`default_asset_ids()` drops the Silero model from the one-click set in the same
-case, for the same reason: disclosing, charging for and fetching 2.2 MB for the
-one capability the row above reports as impossible here is that dead end in
-download form. A source checkout *without* the extra still gets it, because
-there the `pip` command is offered and the model is a step on a route that goes
-somewhere. The asset keeps its own row either way — it genuinely is not
-installed — and a hand-written `POST` naming it is still honoured; only the
-recommendation changes.
+The folder is made at release time by the app's own installer:
 
-### The microphone row
+```sh
+python -m convsim_core.voice.bundle --platform linux-x64 bundled-voice
+```
 
-The last row of the speech section is the one piece no download can satisfy.
-The browser has to be granted microphone access, so the row asks for it
-(`useMicCapture.requestPermission`, which reads the answer off the
-`getUserMedia` rejection rather than querying `navigator.permissions`) and names
-the way back from a denial — a blocked microphone is otherwise a silent dead end
-discovered mid-conversation.
+It downloads and checks every asset exactly as an install does, then adds
+`LICENSES/`, a `NOTICE`, the GPL corresponding source of the engine
+(`SOURCES/`: sherpa-onnx 1.13.8 and the eSpeak NG and piper-phonemize commits
+its build pins, each by SHA-256) and `SHA256SUMS`. The Mac App Store edition
+does not ship it (eSpeak NG is GPL-3.0).
 
-Once the plan reports `stt.ready`, the same row offers **Record a test
-phrase**: one real round trip through `POST /api/stt/upload` — microphone,
-`ffmpeg`, whisper model — with the transcript repeated back. Installing the
-pieces does not prove the chain works end to end, and the first turn of a
-scenario is the wrong place to find that out. A failure names the likely
-culprit rather than reporting "unavailable": a missing `ffmpeg` is named
-outright, an `error` status points at the model, an empty transcript at mic
-placement.
+## How an install runs
 
-## 3. Downloadable assets
+`POST /api/voice/setup/install` starts a job with one stage per missing asset
+and a final check:
 
-The catalogue lives in
-[`convsim_core/services/voice_registry.py`](../services/convsim-core/convsim_core/services/voice_registry.py)
-as `VOICE_ASSETS`.
+1. **Getting the speech engine**, **Downloading the listening model**,
+   **Downloading the voices.** Each file is streamed to a `.part` in a staging
+   folder, checked for size and SHA-256, and only then kept. The asset is
+   assembled in staging and moved into place in one step.
+2. **Checking that it works.** The engine is started once. A download that
+   verified but cannot run on this machine fails here, in the installer, and
+   not later in a silent conversation.
 
-| Asset id | Capability | Size | Licence | Source |
-|----------|-----------|------|---------|--------|
-| `whisper-tiny-en` | STT | 74 MB | MIT | `ggerganov/whisper.cpp` |
-| `whisper-base-en` | STT (recommended) | 141 MB | MIT | `ggerganov/whisper.cpp` |
-| `whisper-base` | STT (multilingual) | 141 MB | MIT | `ggerganov/whisper.cpp` |
-| `whisper-small-en` | STT | 465 MB | MIT | `ggerganov/whisper.cpp` |
-| `silero-vad` | VAD (recommended) | 2.2 MB | MIT | `snakers4/silero-vad` |
+| What happens | Result |
+|--------------|--------|
+| Network drops | The job fails with `NETWORK`. Verified files and the interrupted `.part` are kept; **Try again** continues from there. |
+| A file does not match its checksum | The job fails with `CHECKSUM` and the file is deleted. Nothing is installed from it. |
+| The player cancels | The job ends as `cancelled` and the staging folder is removed. Assets that had already finished stay installed. |
+| The app closes mid-install | Staged downloads are kept. Pressing **Install voice** again continues. |
+| Not enough disk space | The job fails with `DISK` before downloading. |
+| No engine build for this kind of computer | The card says so and offers no download. |
 
-Rules, all enforced by `tests/test_voice_setup.py`:
+Jobs live in memory, not in the database. Nothing about a voice install has
+to survive a restart except the files, and those do.
 
-- **Every entry carries a SHA-256.** There is no unverified-download path. A
-  file that does not match is deleted, never installed.
-- **Every URL is revision-pinned** to a commit SHA, so a moved tag cannot
-  change the bytes a checksum was recorded against. The Silero pin is
-  additionally load-bearing: that revision ships the v5 model whose
-  `(input, state, sr)` signature `convsim_core/vad/silero.py` drives.
-- **Exactly one asset per capability is `recommended`** — the one the
-  one-click path installs.
+## Removing it
 
-The whisper weights come from `ggerganov/whisper.cpp` on Hugging Face. The
-`ggml-org/whisper.cpp` URL that older runtime docs used answers `401`.
+**Settings → Voice output → Built-in voice → Remove voice** deletes the
+engine, the models and any staged download, after asking, and says how much
+space it freed. Voice switches off at once and text keeps working; voice can
+be installed again from the brief at any time. It is refused while an install
+runs, and while a sentence is being spoken or transcribed (Windows keeps the
+engine's files open), with a message that says so.
 
-### Where assets land
+## Testing the microphone
 
-Downloads go where the engine that consumes them actually looks, resolved from
-the worker's own configuration (so `CONVSIM_WHISPER_CPP_MODEL_PATH` and
-`CONVSIM_SILERO_VAD_MODEL_PATH` are honoured):
+Once speech-to-text is ready, **Settings → Voice output → Test your
+microphone** (full app) records a few words and shows what the app heard. It
+goes through the same steps as a spoken turn: microphone, conversion to WAV,
+speech-to-text. The recording ends after ten seconds or when the player stops
+it, and the microphone is then released. If nothing was heard, or the
+microphone is blocked, missing or unplugged, it says which.
 
-- **STT** — the upstream filename inside the directory of the configured STT
-  model path. The player may install more than one and switch between them.
-- **VAD** — the exact configured VAD model path. There is only one VAD model,
-  so any other filename would simply never be read.
+## Talking in a conversation
 
-Because the installed STT file is not always the configured default, a
-completed STT install persists its path to `user_settings.stt_model_path` and
-re-points the live worker. App startup re-applies it, so the choice survives a
-restart.
+There are two ways to speak a turn. The player picks one under **Input mode**
+on the brief and can switch in the reply box at any time. Typing works in
+both, and **Text only** switches the microphone off for the rest of the
+conversation.
 
-## 4. Engines the app will not download
+### Hands-free voice
 
-| Engine | Why manual |
-|--------|-----------|
-| `whisper-cli` | whisper.cpp publishes no checksummed binary for every platform. llama.cpp's release carries a `sha256sum.txt`; whisper.cpp's does not, and shipping an unverified binary is worse than handing over the install command. Steam depot builds do bundle it (`CONVSIM_BUNDLED_RUNTIME_DIR`), so there the row resolves with nothing to install. |
-| Kokoro TTS server | Steam depot builds bundle it (`CONVSIM_BUNDLED_RUNTIME_DIR`). Elsewhere the official container image is the shortest path — for anyone who has Docker, which the row checks for and names when it is absent. |
+This is what the brief selects once speech-to-text is ready. The player
+touches nothing: they talk, the character answers aloud, and the microphone
+is handed back and forth by the app. One status area in the reply box says
+whose turn it is.
 
-### Where `whisper-cli` is looked for
+The player is not expected to scroll either. The reply box stays at the
+bottom of the window in a hands-free conversation, wherever the page is
+scrolled to, and keeps one height through a turn, so the page does not move
+when the count starts or the character begins to reply. The page itself
+follows the conversation until the player scrolls up to look at something.
+In a window at least 1200 px wide (the app opens at 1280) the character, the
+scene and **What decides this** sit beside the conversation, so the whole
+screen is in view at once.
 
-`find_whisper_binary` delegates to `convsim_core.stt.whisper_cpp._find_binary`,
-so the plan can never report an engine the worker would then fail to find. That
-lookup follows the same sidecar resolution convention as `llama-server` and
-the Kokoro server (`docs/sidecar-bundling.md`):
+1. **Your turn.** The microphone opens by itself after the character's
+   opening line and after each reply. With the character's voice on, that is
+   the moment the last sentence has finished playing. With it off, it is the
+   moment the reply's words are complete. There is no delay, because people
+   answer within a fifth of a second: whoever does is heard from their first
+   word. The first time, the microphone has to be allowed once: until it is,
+   the reply box shows a button for that, and listening starts as soon as it
+   is granted.
+2. **Hearing you.** Sound counts as speech once it has stayed above the
+   speech level for 150 ms, so a click does not start a turn. A sound that is
+   there as the microphone opens has to last 200 ms, because it may be the
+   last of the character's voice in the room.
+3. **The wait.** When the player goes quiet a timer appears and counts up,
+   as a ring and as a number ("1.4 s / 3 s"), to the wait: 3 seconds unless
+   the player chose another. Speaking again clears it, and the next pause is
+   counted from nothing. A player who stops to think is not cut off.
+4. **Sending.** When the count reaches the wait the recording is closed,
+   turned into words and sent. Nothing is shown for approval and nothing is
+   pressed. A recording with no words in it is not sent: the status says
+   "Didn't catch that" and listening starts again.
 
-1. `CONVSIM_WHISPER_CPP_BINARY_PATH` — explicit override, and a dead end by
-   design: an override pointing at nothing reports *missing* rather than
-   falling through to the steps below, so onboarding never shows a green row
-   for a path that cannot be executed, and never quietly transcribes with a
-   different binary than the one that was configured.
-2. `<CONVSIM_BUNDLED_RUNTIME_DIR>/whisper-cli[.exe]` — Steam depot builds ship
-   the binary in `runtimes/` and hand the backend that variable instead of
-   editing `PATH` (`publishing/STEAM_DEPOT_CONTENTS.md`). A `PATH`-only lookup
-   reported speech-to-text missing on the one platform that bundles it, and
-   this flow would then have handed those players a from-source `cmake` build
-   for a program already installed one directory away — on an immutable SteamOS
-   root, no less.
-3. `~/.convsim/bin/whisper-cli[.exe]` — the per-user install directory, the
-   same one `llama-server` resolves from. This is the destination both build
-   commands below aim at.
-4. `PATH`, then the package-manager bin directories a GUI-launched process
-   does not inherit — `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`
-   on macOS; `/usr/local/bin` and `/home/linuxbrew/.linuxbrew/bin` on Linux
-   (`convsim_core/runtime/toolpath.py`). macOS needs this step and Windows does
-   not: launchd hands every GUI app `/usr/bin:/bin:/usr/sbin:/sbin` and the
-   Tauri shell passes its environment through untouched, so a Finder- or
-   Steam-launched build cannot see anything `brew install` put on disk —
-   including the `whisper-cli` that `brew install whisper.cpp`, the command
-   *this flow hands out*, has just installed. Windows keeps the machine `PATH`
-   in every process environment, GUI ones included.
+   One turn can be two minutes long, counted from the first word. The status
+   counts the last twenty seconds down. When they are up the turn is sent at
+   the player's next pause, however short, so nobody is stopped in the middle
+   of a sentence. Only a turn that goes ten seconds more without any pause is
+   sent as it stands.
+5. **Their turn.** From the moment the words are sent until the character
+   has finished thinking and finished speaking, the microphone is off.
+   Nothing is recorded and nothing is measured. The microphone button is
+   locked and says why, and Space, a gamepad and a tap do nothing. The
+   player cannot cut in by accident, and a turn sent hands-free is never
+   reported as an interruption, whatever the **Barge-in** setting says.
 
-Steps 2–4 are re-resolved on **every** plan read and every health check, so
-dropping the binary into either directory turns the row green on the next
-**Check again** with no restart. Only step 1 — a new environment variable — is
-a process-start snapshot, which is why no note asks the player to set one.
+Then it is the player's turn again. The loop stops when the conversation
+ends or fails, when the player leaves the screen, and when they switch to
+push-to-talk or to text. Whatever was being recorded at that moment is thrown
+away, not sent.
 
-Only Homebrew packages whisper.cpp. There is no winget package for it —
-winget-pkgs carries `ggml.llamacpp` and nothing else from that publisher — and
-the common apt repositories do not ship it either, so Linux and Windows get the
-upstream `cmake` build instead of a package-manager one-liner.
+Three shortcuts exist and none is needed. **Space** pauses and resumes
+listening; a gamepad's push-to-talk button does the same. **Enter** sends
+what was said without waiting out the count. **Esc** throws it away and
+starts the turn again. Typing a reply pauses listening for as long as there
+is text in the box.
 
-| Platform | Command | Note under it |
-|----------|---------|---------------|
-| macOS | `brew install whisper.cpp` | None once it runs — step 4 of the lookup above searches Homebrew's bin directory, so the row clears without a `PATH` edit. When `brew` is *not* on this machine: how to get Homebrew, and that the source build is the alternative. (`whisper-cpp` is a deprecated oldname that still resolves but warns.) |
-| Linux | `git clone` + `cmake --build -DBUILD_SHARED_LIBS=OFF`, then `cp build/bin/whisper-cli ~/.convsim/bin/` | Toolchain: `git`, `cmake`, a C++ compiler. Then **Check again**; no restart. |
-| Windows | `git clone` + `cmake --build -DBUILD_SHARED_LIBS=OFF`, as three separate lines | Toolchain as above, plus: copy `whisper-cli.exe` out of `build\bin\Release` into `.convsim\bin`. Then **Check again**; no restart. |
+The wait is 2, 3, 4 or 5 seconds. It is set under **Settings → Voice output
+→ Talking** in the full app and under **Settings → Talking** in the demo,
+whose Settings has no voice panel. In either edition it is also in
+**Listening settings** in the reply box, which holds the microphone level and
+its calibration too. It is kept on this computer
+(`convsim.voice.handsFreeWaitMs`).
 
-Three details in that table are load-bearing.
+### When something goes wrong
 
-**`-DBUILD_SHARED_LIBS=OFF`.** Upstream defaults it ON everywhere but MinGW,
-and that build drops `libwhisper`/`libggml` beside the executable in
-`build/bin` and links against them through a build-tree rpath. The install step
-copies *only* `whisper-cli` out of the tree, so deleting the clone — the
-obvious tidy-up once the binary is "installed" — would leave something the
-lookup still finds and `whisper-cli` can no longer load. The plan would report
-the engine present, the row would be green, and the failure would surface
-mid-conversation. A static link makes the one file the whole install, and lets
-the player delete the source tree.
+Hands-free leaves the player nothing to press, so nothing may leave it
+waiting for ever. Each of these ends by itself, and the status area says what
+happened.
 
-**`~/.convsim/bin` rather than `/usr/local/bin`.** It needs no `sudo`, an
-immutable SteamOS root offers no route into `/usr/local` at all, and because it
-is step 3 of the lookup above, **Check again** works there. A `PATH` edit would
-have needed a restart instead.
+| What happens | What the app does |
+|--------------|-------------------|
+| The character's voice stalls: a sentence has not started 100 seconds after it was due, stops moving for 8 seconds once started, or runs past 10 minutes | The voice is stopped and the rest of that reply is not spoken. The turn passes to the player, and the status says *The voice stopped before the reply was finished, so it is your turn.* The whole reply is in the transcript. The next reply is spoken as usual. A sentence that ended without saying so is simply followed by the next one. |
+| Speech-to-text fails on a recording, or does not answer within 90 seconds | The reply box says the speech could not be transcribed, and listening starts again. After two failures in a row listening pauses until the player resumes it. |
+| Speech-to-text is not installed | Listening pauses and the status says so. Typing still works. |
+| A recording that was closed is not handed over within 10 seconds | It is given up. The status says *Didn't catch that* and listening starts again. |
+| A turn fails while the player's next words are being said, or are waiting to be sent | Those words answer a turn the conversation does not hold, so they are not sent. They are put in the reply box, listening pauses, and the status says *The last turn was not saved, so your words were not sent.* Sending or clearing the box starts listening again. Words begun after the failure are sent as usual. |
+| A turn fails while a typed message is queued behind it | The message goes back into the reply box instead of staying queued. |
+| The microphone is unplugged, or the system takes it back | The reply box says *The microphone was disconnected.* What was being said is not sent: it is half a sentence. The app asks for a microphone again at once, in case there is another, and each time a sound device is plugged in, and listening picks up by itself. **Enable mic** does the same by hand. A pause the player chose is still a pause afterwards. |
+| The microphone's loudness cannot be measured | The conversation says so and uses push-to-talk. |
+| Access to the microphone is denied | The reply box says so and offers **Try again**, for when it has been allowed in the system's settings. Typing still works. |
 
-**Newlines instead of `&&` on Windows.** PowerShell gained `&&` in version 7;
-Windows PowerShell 5.1, the shell a stock Windows install opens, answers the
-chained line with "The token '&&' is not a valid statement separator in this
-version" and runs none of it — the same dead end as a package name that 404s.
-A newline is a statement separator in both PowerShell and `cmd.exe`, so the
-three build steps are handed over on three lines and the screen renders the
-command block `pre-wrap`. For the same reason the Windows copy step is prose in
-the note rather than a fourth line: the destination is under the user's home
-directory, which `cmd.exe` spells `%USERPROFILE%` and PowerShell spells
-`$env:USERPROFILE`, so no single command string is right in both.
+### Push-to-talk voice
 
-A command that cannot finish the job on its own carries a note, which the plan
-returns as `command_note` and the screen renders in amber under the command
-block. Two kinds share that slot, and `engine_command_note` resolves them in
-this order:
+Hold the microphone button, or Space when not typing, speak, and let go.
+The words are sent as soon as they are transcribed. A recording ends by
+itself after two minutes. If the microphone is unplugged in the middle of
+one, it is not sent and the reply box says so. If the character is
+speaking when a recording starts and **Barge-in** is on, their voice fades
+out and the turn is sent as an interruption. Push-to-talk is the only mode
+in which a player can cut in.
 
-1. **A per-platform caveat** (`command_notes[platform]`): a prerequisite the
-   command needs, or a step it cannot perform for itself. Both whisper.cpp
-   source builds declare one — `git`, `cmake` and a C++ compiler, none of which
-   the app bundles, plus the copy step on Windows. Saying nothing would send
-   the player to a terminal to meet `git: command not found`, which is the dead
-   end this screen exists to remove.
-2. **A missing prerequisite the command runs** (`requires_tool` +
-   `requires_tool_note`), reported only when `find_tool` cannot find it — the
-   same `PATH`-then-package-manager-prefixes lookup as above, and for the same
-   reason: `shutil.which` alone would tell a Finder-launched macOS build that
-   the `brew` which installed everything on the machine "was not found". So the
-   row is silent for anyone who already has the program. Two commands qualify:
-   Kokoro's container command, which without Docker answers `docker: command
-   not found`, and whisper.cpp's macOS one-liner, which without Homebrew
-   answers `brew: command not found`. Homebrew is not part of macOS, so a stock
-   Mac meets that; each note names the program *and* the alternative route
-   (run the server directly; build whisper.cpp from source).
+### Checking the words first
 
-`whisper-cli` declares both, which makes the precedence load-bearing rather
-than a tiebreak: its `requires_tool` belongs only to the macOS command, and the
-two source-build platforms carry a `command_notes` entry that wins there — so
-no brew note reaches the platforms whose commands never run brew.
+**Check my words before sending** is off by default
+(`convsim.voice.reviewBeforeSend`). It is beside the wait in Settings:
+**Voice output → Talking** in the full app, **Talking** in the demo. Switched
+on, it brings back the review box in both modes: the transcript is shown, can
+be corrected, and is sent only when the player sends it. In hands-free the
+microphone stays off while the box is open.
 
-Windows players who would rather not build can take `whisper-bin-x64.zip` from
-a `bNNNN` tag on the [whisper.cpp releases
-page](https://github.com/ggml-org/whisper.cpp/releases) and drop
-`whisper-cli.exe` into the same `.convsim\bin` folder; those zips carry no
-published checksum, which is exactly why the app will not fetch them for you.
+### Limits
 
-The plan returns the command for the caller's platform (`sys.platform`,
-normalised so `linux2`-style values still resolve). Kokoro is the only
-`startable` engine: when the binary resolves but the sidecar is stopped,
-`POST /api/voice/setup/engine/kokoro-server/start` launches it and the
-capability flips to ready without leaving the screen.
+- The microphone is off while the character speaks, so their voice from the
+  speakers is not taken for the player's. Headphones are not needed.
+- Speech-to-text can make a word out of a noise. A noise shorter than
+  150 ms does not start a turn; a longer one can, and Esc throws it away.
+- Speech-to-text does not know that it is hearing a price, and writes
+  "thirteen eight" as "13/8", "138" or "13,000-8". In a scenario that
+  negotiates one, the engine writes it in full ("13,800") before it is sent;
+  the app sends the conversation's id with each recording for that
+  ([Scenario logic](scenario-logic.md#a-negotiation)). Now and then a price
+  comes out too garbled to recover. It is then left as it was heard, and the
+  words that were sent are in the conversation for the player to see.
+- An uncalibrated microphone starts from a fixed speech level, lowered in a
+  quiet room toward four times the room's own loudness. In a noisy room,
+  the noise calibration under **Listening settings** sets the level from a
+  measurement.
+- A reply is spoken while its turn is still being saved, and the player may
+  answer as soon as it has been spoken. The voice of a reply's last sentence
+  is announced just after its words, so the microphone waits half a second
+  after the words are complete before it takes the reply to have no more
+  voice. Two kinds of sentence are synthesised only once the turn is saved:
+  the rest of a line that changed under what had been spoken, and a closing
+  line. The microphone can be open when that audio arrives. It closes, and
+  whatever was being said or was waiting to be sent is dropped, not sent.
+- A screen reader speaks through the same loudspeakers the microphone
+  listens to, so while the microphone is open the app gives it nothing to
+  read out, with one exception. When the turn passes to the other person it
+  says so, and that the microphone will open by itself afterwards; whose turn
+  it is, what was not heard and what changed in the scene are on the screen.
+  The exception is what the character says when they have no voice: that is
+  read out of the transcript as the turn passes to the player. With a screen
+  reader, use headphones, or push-to-talk, where everything is read out.
+- Listening carries on while the app's window is in the background or
+  minimised. **Space** pauses it.
+- If the web view cannot measure the microphone's loudness, the
+  conversation says so and uses push-to-talk.
 
-## 5. Endpoints
+The rules are a pure state machine, `apps/web/src/lib/handsFreeLoop.ts`,
+with no microphone or clock of its own; `hooks/useHandsFreeLoop.ts` feeds it
+loudness samples twenty times a second and does what it decides, and
+`components/HandsFreeStatus.tsx` shows its state.
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| `GET` | `/api/voice/setup/plan` | Capabilities, assets, engines, and the machine's current state |
-| `POST` | `/api/voice/setup/install` | Start a download job for the named assets (defaults to the recommended set) |
-| `GET` | `/api/voice/setup/install/{id}` | Poll per-asset byte progress |
-| `DELETE` | `/api/voice/setup/install/{id}` | Cancel a running job |
-| `POST` | `/api/voice/setup/engine/{id}/start` | Start a startable engine |
+## How the app uses it
 
-All of them are full-edition only; the demo refuses them server-side.
+Once the files are there, the default speech-to-text and text-to-speech
+workers (`whisper_cpp` and `kokoro`, the set-it-up-yourself ones) give way to
+`sherpa_whisper` and `sherpa_kokoro`. A worker chosen explicitly with
+`CONVSIM_STT_WORKER_ID` or `CONVSIM_TTS_WORKER_ID` is left alone.
 
-### Download behaviour
+The engine is a set of command-line programs. The app runs one short process
+per request: about a second to load the model, then the work.
 
-Downloads stream to `<dest>.part`, verify SHA-256, then promote. Cancel, a
-transport error and a checksum mismatch all remove the partial file, so an
-unverified byte is never visible to an engine. Only a *killed process* leaves a
-`.part` behind, and the next attempt resumes it with an HTTP `Range` request
-(falling back to a clean restart if the server answers `200`). A `.part` that
-already hashes to the expected value is promoted without a request at all: the
-kill can land after the last byte and before the rename — the hashing of a
-150 MB model is seconds of that window — and `bytes=<size>-` would then draw a
-`416` and fail a download that had in fact finished. A job left
-non-terminal by a kill is retired at startup rather than re-driven — the plan
-already reflects whatever landed, and one button fetches the rest.
+- **Speaking a turn.** The app converts the recording to 16 kHz mono WAV in
+  the web view before uploading it (`apps/web/src/lib/wavAudio.ts`), so the
+  player needs no ffmpeg. Whisper hears 30 seconds at a time, so a longer
+  recording is cut at the quietest moment near each 28-second mark and the
+  pieces are transcribed in one engine run. Any Whisper language works; the
+  session's language is passed as a hint. A hands-free recording is first
+  cut to the part that holds the speech, with 0.6 s kept before it and 0.5 s
+  after it, so the wait itself is not transcribed.
+- **Hearing a reply.** Each sentence is synthesised by its own process, up to
+  three at a time on a machine with twelve or more cores, two with six or
+  more, otherwise one. English uses Kokoro's lexicon (British for the `bf_`
+  and `bm_` voices) with eSpeak NG for words it lacks. Spanish, French,
+  Italian, Portuguese and Hindi are phonemised by eSpeak NG. In any other
+  language the reply stays text, and the brief says so before the
+  conversation starts.
+- **Playing it.** The reply's words never wait for its audio (issue #533).
+  The start and turn responses answer as soon as the words exist and list
+  each sentence as pending, with the address it will be spoken from
+  (`GET /api/sessions/{id}/speech/{turn}/{index}`). Synthesis runs behind the
+  response. A request to a sentence's address waits until that sentence is
+  ready, so the conversation screen simply queues the addresses: the first
+  sentence is heard as soon as it is synthesised and the rest follow in
+  order. A sentence whose synthesis failed answers 404 and is skipped. The
+  character's thinking pause is a target, not an addition: what the player
+  already waited for the reply is taken off it.
 
-Network access goes through `NetworkMode.EXPLICIT_DOWNLOAD`, the same gate as
-LLM weights, so nothing here is reachable from play-mode code. A cancelled job
-is recorded as `cancelled`, never `failed`, so the UI can tell a user abort
-from a real error.
+Only the thirteen approved built-in voices can be used: ten English ones, two
+Spanish (`ef_dora`, `em_alex`) and a French one (`ff_siwis`). A pack casts
+one for each character in the NPC file (`voice.voice_id`); the brief selects
+it, and the player can still change it. The official packs cast every
+character their text describes as she or he; a character written as they is
+left to the player's default voice. A pack marked `requirements.voice_support:
+true` has the character's voice switched on by default once voice is
+installed; the five player-facing official packs are marked.
 
-## 6. Where the flow is entered
+Two engine details are handled in `voice/engine.py`:
 
-| From | When |
-|------|------|
-| Settings → Voice readiness | Always (header CTA), plus an install link on each component that is not ready |
-| Home → STT / TTS status badge | While that component is not installed |
-| The conversation brief's voice rows | While STT or TTS is unavailable — the moment the player is choosing an input mode and finds the spoken ones greyed out |
-| Debrief → "Next time, say it out loud" | After the first real conversation |
-| The `voice-ready` preflight warning's fix action | Whenever a voice component is unavailable. Full edition only: the demo carries no `fix_action` at all, because it has no route that resolves a voice gap — `/voice-setup` collapses to Home, the API refuses it, and the Settings voice section is itself behind `!isDemo`. A button onto a page with no voice on it would be the dead end this issue was filed about |
+- The engine is started in the voice folder and given paths relative to it,
+  so the absolute path, which contains the player's user name, never has to
+  survive its command line.
+- On Windows the engine reads its arguments in the legacy "ANSI" code page
+  and then treats them as UTF-8. Curly quotes, dashes and ellipses are
+  replaced with their plain forms, and accented text is passed as the string
+  whose ANSI encoding is the wanted UTF-8.
 
----
+## Why engine 1.13.8
 
-## Links
+The 2.x line removed eSpeak NG. With it went any pronunciation for a word
+missing from the Kokoro lexicon: 2.0.1 skips such words without a sound.
+"reasons", "noticed", "failures" and "that's" are all missing. 1.13.8 is the
+last release that speaks every word, and it is what the catalog pins. A test
+(`test_engine_stays_on_the_release_line_that_speaks_every_word`) keeps the pin
+from moving to 2.x by accident.
 
-- [Speaking and listening](https://docs.conversationsimulator.com/play/voice/) — the published player-facing walkthrough (`docs-site/src/content/docs/play/voice.md`)
-- [`docs/model-download-policy.md`](model-download-policy.md) — the rules voice assets inherit
-- [`runtimes/whisper_cpp/README.md`](../runtimes/whisper_cpp/README.md) — STT engine reference
-- [`runtimes/kokoro/README.md`](../runtimes/kokoro/README.md) — TTS server reference
-- [`runtimes/silero_vad/README.md`](../runtimes/silero_vad/README.md) — VAD reference
-- [`docs/voice-smoke-tests.md`](voice-smoke-tests.md) — manual verification of the voice path
+The full-precision Kokoro model is used, not the 114 MB int8 one, because it
+synthesised three to five times faster on the same machine.
+
+Measured on the development machine (Windows 11, 32 logical cores, four
+threads per process), round-tripping synthesised speech back through Whisper:
+
+| Operation | Time |
+|-----------|------|
+| Whole install, 559 MB | 85 s |
+| Synthesise a 4.4 s sentence (load + synthesis) | 2.1 s |
+| Synthesise a one-word reply | 1.1 s |
+| The same sentence with the int8 model | 4.4 to 6.3 s |
+| Transcribe a 4.7 s recording | 0.9 s |
+| Transcribe a 36 s recording (split in two) | 3.0 s |
+
+## Tested where
+
+The install was developed and run by hand on **Windows x64**, in the web UI
+and in a PyInstaller build of the core.
+
+On every shipping platform the check is automated: the **Voice smoke**
+workflow (`.github/workflows/voice-smoke.yml`) runs `scripts/voice-smoke.py`
+on Linux x86_64, macOS on Apple Silicon and Windows x86_64. It installs the
+pinned engine and models through the app's own installer, starts the engine,
+then round-trips four sentences: each is synthesised with a Kokoro voice,
+transcribed with Whisper, and compared word for word with what went in. The
+sentences are the ones that have broken before: words missing from the Kokoro
+lexicon, curly quotes with an ellipsis, a British voice, and Spanish with its
+accents. It runs when the pins or the engine code change, and every Monday,
+so a pin that has moved at its source fails there before it fails for a
+player.
+
+```bash
+python scripts/voice-smoke.py                # full round trip, ~560 MB
+python scripts/voice-smoke.py --engine-only  # engine download and start, ~25 MB
+```
+
+What no machine checks is a person speaking into a microphone and hearing the
+reply in the packaged app. Demo gate D-11 is that check on each platform.
+
+## API
+
+| Request | Purpose |
+|---------|---------|
+| `GET /api/voice/setup` | What voice needs here, what is installed, the running or most recent job. Downloads nothing. |
+| `POST /api/voice/setup/install` | Body `{"components": []}`; empty means everything not ready. Starts a job, or returns the one already running. |
+| `GET /api/voice/setup/install/{id}` | Job status and per-stage byte counts. |
+| `DELETE /api/voice/setup/install/{id}` | Cancel. 409 once the job has ended. |
+| `DELETE /api/voice/setup` | Remove the in-app install and report the bytes freed. 409 while an install runs or a file is in use. A voice set up by hand is not touched. |
+| `GET /api/sessions/{id}/speech/{turn}/{index}` | One sentence of a reply as WAV. Waits while the sentence is being synthesised; 404 when there is no audio for it. |
+
+Readiness is reported where it always was: `runtime.stt_ready` and
+`runtime.tts_ready` on `GET /api/health`.
+
+## Setting voice up by hand
+
+The earlier routes still work and are what a developer uses to try another
+engine: a `whisper-cli` on the PATH with a GGML model
+([`runtimes/whisper_cpp`](../runtimes/whisper_cpp/README.md)), and a Kokoro
+server on port 7358 ([`runtimes/kokoro`](../runtimes/kokoro/README.md)). An
+in-app install takes over from them once it is complete.
+
+## Not covered
+
+- **A native voice for every language.** Italian, Portuguese and Hindi are
+  spoken by one of the approved voices with eSpeak NG phonemes, so with an
+  accent.
+- **Silero VAD.** Hands-free turn-taking runs in the web view, by loudness
+  ([Talking in a conversation](#talking-in-a-conversation)), and needs only
+  speech-to-text. The Silero model is used for noise calibration alone and is
+  not part of this install, and the **Voice features** health check does not
+  count it as missing.
+
+## Changing a pin
+
+1. Edit `voice/catalog.py`: URL, size and SHA-256 together. Bump the asset's
+   `version` so existing installs are replaced. For an engine change, update
+   `SOURCES` in `voice/bundle.py` too: the new release's source, and the
+   eSpeak NG and piper-phonemize commits and digests its
+   `cmake/espeak-ng-for-piper.cmake` and `cmake/piper-phonemize.cmake` give.
+2. Run `python scripts/voice-smoke.py`: a real install into a scratch folder
+   and four round trips.
+3. Open the pull request. The Voice smoke workflow repeats step 2 on Linux,
+   macOS and Windows. For an engine change, also read the engine's release
+   notes for changes to pronunciation.

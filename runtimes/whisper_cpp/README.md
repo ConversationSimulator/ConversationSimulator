@@ -5,15 +5,13 @@ Integration layer for [whisper.cpp](https://github.com/ggml-org/whisper.cpp) —
 
 Audio recorded via push-to-talk is transcribed on-device. No audio is sent to remote services.
 
+> **The app installs voice itself.** On a conversation brief, or in
+> Settings → Voice output, **Install voice** downloads a speech engine and
+> its models with one press ([`docs/voice-setup.md`](../../docs/voice-setup.md)).
+> What follows is the manual route, for developers and for trying another
+> engine. An in-app install takes over from it.
+
 ## Quick start
-
-**In the app:** open **Settings → Voice readiness → Set up voice** (or go to
-`/voice-setup`). It downloads a checksummed GGML model for you and shows the
-one-line `whisper-cli` install command for your platform. See
-[`docs/voice-setup.md`](../../docs/voice-setup.md).
-
-The rest of this page is the manual route, for development and for anyone who
-would rather drive it from a shell.
 
 ```sh
 bash runtimes/whisper_cpp/download-runtime.sh
@@ -63,22 +61,10 @@ All settings are read from `CONVSIM_WHISPER_CPP_*` environment variables or a `.
 
 | Variable | Default | Description |
 |---|---|---|
-| `CONVSIM_WHISPER_CPP_BINARY_PATH` | auto-detect (see below) | Explicit path to `whisper-cli` binary |
+| `CONVSIM_WHISPER_CPP_BINARY_PATH` | auto-detect from PATH | Explicit path to `whisper-cli` binary |
 | `CONVSIM_WHISPER_CPP_MODEL_PATH` | `~/.convsim/models/stt/ggml-base.en.bin` | Path to GGML model file |
 | `CONVSIM_WHISPER_CPP_N_THREADS` | (auto) | CPU threads for inference |
 | `CONVSIM_WHISPER_CPP_TIMEOUT` | `60.0` | Max seconds to wait for transcription |
-
-Without an explicit `BINARY_PATH`, `whisper-cli` is auto-detected in the same
-order the other sidecars use (`docs/sidecar-bundling.md`):
-`<CONVSIM_BUNDLED_RUNTIME_DIR>/whisper-cli[.exe]` (Steam depot builds), then
-`~/.convsim/bin/whisper-cli[.exe]`, then `PATH`, and finally the
-package-manager bin directories a GUI-launched process does not inherit
-(`/opt/homebrew/bin` and friends — see `convsim_core/runtime/toolpath.py`).
-That last step is what makes `brew install whisper.cpp` work in a Finder- or
-Steam-launched build, which runs on launchd's minimal `PATH`. Every step but
-the explicit override is re-checked on every health call, so copying the binary
-into `~/.convsim/bin` takes effect without editing `PATH` or restarting the
-app.
 
 The STT worker is also selected via:
 

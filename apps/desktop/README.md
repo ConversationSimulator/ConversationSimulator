@@ -36,7 +36,7 @@ The browser path (`apps/web`) continues to work independently via
 
 In addition to the base requirements from `./scripts/setup.sh` / `setup.ps1`:
 
-- **Rust** 1.80+ (install via [rustup](https://rustup.rs/)); CI and release builds use stable
+- **Rust** 1.90+ (install via [rustup](https://rustup.rs/)); CI and release builds use stable
 - **Tauri system dependencies** for your OS:
   - **macOS** — Xcode Command Line Tools (`xcode-select --install`)
   - **Linux** — `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev`
@@ -87,7 +87,7 @@ readiness, loopback-only binding, official-pack seeding, an offline
 `convsim offline-smoke-test` run against a pack the binary shipped, and both
 teardown paths — closing the stdin pipe, and the SIGTERM the shell falls back
 to — draining the FastAPI lifespan and releasing the port.
-`release.yml` runs it on every non-Windows release build.
+The release build runs it on every non-Windows platform.
 
 ### Editions
 
@@ -96,21 +96,34 @@ The shell is compiled as one of two editions (issue #495):
 | Edition | How it is built | What differs |
 |---------|-----------------|--------------|
 | `full` (default) | `tauri build` as above | The complete app. |
-| `demo` | `VITE_CONVSIM_EDITION=demo` for the web build (Vite only exposes `VITE_`-prefixed variables), `CONVSIM_EDITION=demo` for `tauri build` (exactly that value — `build.rs` rejects anything else), plus `--config src-tauri/tauri.demo.conf.json` | The Steam Next Fest demo: product name "Conversation Simulator Demo", its own bundle identifier, and `CONVSIM_EDITION=demo` handed to `convsim-core` at launch so the engine narrows itself to one model and five conversations. |
+| `demo` | `VITE_CONVSIM_EDITION=demo` for the web build (Vite only exposes `VITE_`-prefixed variables), `CONVSIM_EDITION=demo` for `tauri build` (exactly that value — `build.rs` rejects anything else), plus `--config src-tauri/tauri.demo.conf.json` | The Steam Next Fest demo: product name "Conversation Simulator Demo", its own bundle identifier, its own icon set (below), and `CONVSIM_EDITION=demo` handed to `convsim-core` at launch so the engine narrows itself to one model and five conversations. |
 
 `build.rs` rejects any other value. Whatever the edition, the shell keys the
 per-user data directory (`CONVSIM_DATA_ROOT`) to the **full** app's bundle
 identifier, so a model downloaded in the demo is reused by the full app. The
-release workflow's `edition` input drives all of this in CI — see
+studio's release build sets all of this for the edition it is building — see
 [docs/steam-next-fest-demo.md](../../docs/steam-next-fest-demo.md).
 
-The repo ships **placeholder** app icons in `src-tauri/icons/` so the app
-compiles out of the box. Replace them before shipping a distributable:
+Both editions' app icons are the official Conversation Simulator icon,
+[`docs/assets/brand/ConversationSimulatorIcon.svg`](../../docs/assets/brand/ConversationSimulatorIcon.svg):
+`src-tauri/icons/` for the full game, and `src-tauri/icons-demo/` — selected
+by `bundle.icon` in `tauri.demo.conf.json` — for the demo, which is the same
+icon with an amber "DEMO" badge in its lower-right corner. Without its own set
+the demo and the full game are indistinguishable in the Steam client.
 
-```bash
-# Regenerate the full icon set from a 1024×1024 source PNG:
-pnpm --filter @convsim/desktop tauri icon assets/icon.png
-```
+Neither set is drawn by hand or by `tauri icon`. Both are generated from the
+brand source by the studio's icon generator, which also draws the store
+artwork and is kept with the store files, outside this repository; the
+generated sets are checked in here.
+
+The PNGs and the `.ico` use the icon's rounded-square tile; the `.icns` puts
+that tile on Apple's icon grid (824 of 1024 px, centred), which is what keeps
+macOS from setting it on a grey plate of its own. The sets are regenerated only
+when the source changes. The rasters are deterministic per librsvg build and
+not across builds, so judge a regeneration by
+`tests/acceptance/test_demo_branding.py` and by eye, do not commit the churn
+unless the drawing changed, and when you do, name the librsvg build
+(`rsvg-convert --version`) in the commit message.
 
 ---
 
@@ -302,8 +315,27 @@ The web UI displays a startup screen (rendered by `CoreStartupGuard` in
 | Open data folder | `tauri-plugin-shell` (`shell:allow-open`) |
 | Local asset playback | WebView `<audio>`/`<video>` — no extra permission needed |
 | Filesystem read/write | `tauri-plugin-fs` (`fs:allow-read-text-file`, `fs:allow-read-dir`, `fs:allow-write-text-file`) |
+| Copy diagnostics | `tauri-plugin-clipboard-manager` (`clipboard-manager:allow-write-text`) — write only; the app never reads the clipboard |
 
 Capability definitions live in `src-tauri/capabilities/default.json`.
+
+### Clipboard notes
+
+The web clipboard APIs are not usable in the packaged macOS and Linux builds:
+the webview is served from the custom `tauri://localhost` scheme, which
+WKWebView does not treat as a secure context, so `navigator.clipboard` is not
+defined — and WebKit only honours `document.execCommand('copy')` while the
+triggering user gesture is still live, which the diagnostics report's own
+log-excerpt fetch outlives. Every copy therefore goes through
+`src/lib/clipboard.ts`, which tries the plugin first and falls back to the two
+web APIs for dev mode and plain browsers (issue #508).
+
+When the plugin call is refused (the permission missing from the capability
+set, a window label the grant does not cover, a shell built without the
+plugin), `clipboard.ts` writes the shell's reason to the webview console with a
+`[clipboard]` prefix before falling back. On macOS the fallbacks cannot work,
+so that line, readable in Safari's Web Inspector or under `tauri dev`, is what
+turns a bare "Copy failed" into something a contributor can act on.
 
 ### Microphone notes
 
@@ -327,7 +359,8 @@ apps/desktop/
     ├── tauri.conf.json          # Product name, window, bundle settings
     ├── capabilities/
     │   └── default.json         # Window permission grants
-    ├── icons/                   # Placeholder app icons (replace with `tauri icon`)
+    ├── icons/                   # App icons (generated from docs/assets/brand/)
+    ├── icons-demo/              # Demo app icons: the icon + DEMO badge (generated)
     └── src/
         ├── main.rs              # OS entry point
         └── lib.rs               # Tauri Builder, core process management
@@ -372,5 +405,3 @@ orphaned.
 - **Auto-update** is not configured.
 - **Code signing** is not configured — macOS Gatekeeper will warn on unsigned
   builds unless you sign with a Developer ID certificate.
-- **App icons** are placeholders. Run `pnpm tauri icon <source.png>` to replace
-  them with real branding before building a distributable.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
-import type { DebriefTurningPoint, DebriefMetrics, SessionDebriefResponse, SessionCreateRequest, LogbookProfile } from '@convsim/shared'
+import type { DebriefTurningPoint, DebriefMetrics, SessionDebriefResponse, SessionCreateRequest, LogbookProfile, VoiceSetupStatus } from '@convsim/shared'
 import { recommendNext } from '@convsim/shared'
 import { api } from '../api/client'
 import type { ApiError } from '../api/errors'
@@ -12,12 +12,12 @@ import { useSteamAchievements, SteamAchievement, SteamStat } from '../hooks/useS
 import { useScenarios } from '../api/useScenarios'
 import { useIsDemo } from '../edition'
 import DemoUpsellCard from '../components/DemoUpsellCard'
-
-type TranscriptEvent = {
-  event_id: number
-  event_type: string
-  payload: Record<string, unknown>
-}
+import FamiliarityReaskCard from '../components/FamiliarityReaskCard'
+import { wholeTurnNumbersFor } from '../lib/wholeTurns'
+import { readExport, type TranscriptEvent } from '../lib/sessionExport'
+import RulesReport from '../components/RulesReport'
+import { asLogicReport } from '../lib/logicView'
+import { formatDownloadSize, voiceInstallOffered } from '../lib/voiceInstall'
 
 export default function Debrief() {
   const { sessionId } = useParams<{ sessionId: string }>()
@@ -32,9 +32,25 @@ export default function Debrief() {
   // Reads localStorage so "Maybe later" persists across relaunches. Every
   // conversation is a real-model conversation (issue #473), so no runtime
   // gating is needed here.
-  const [voiceInviteVisible, setVoiceInviteVisible] = useState(
+  const [voiceInvitePending, setVoiceInvitePending] = useState(
     () => readVoiceInviteState() === 'pending'
   )
+  // The invite offers a download, so it needs to know there is one to make:
+  // store builds ship voice, and some computers have no engine build. Until
+  // the engine has said, or if it cannot, the invite waits for a later debrief.
+  const [voicePlan, setVoicePlan] = useState<VoiceSetupStatus | null>(null)
+  useEffect(() => {
+    if (!voiceInvitePending || isDemo) return
+    let cancelled = false
+    void api.getVoiceSetup().then((r) => {
+      if (!cancelled && r.ok) setVoicePlan(r.data)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [voiceInvitePending, isDemo])
+  const voiceInviteVisible =
+    voiceInvitePending && !isDemo && voicePlan !== null && voiceInstallOffered(voicePlan)
 
   const [phase, setPhase] = useState<'loading' | 'loaded' | 'error' | 'transcript_only'>('loading')
   const [debrief, setDebrief] = useState<SessionDebriefResponse | null>(null)
@@ -126,23 +142,10 @@ export default function Debrief() {
         const r2 = await api.exportSession(sessionId!)
         if (cancelled) return
         if (r2.ok) {
-          const exportData = r2.data as {
-            session?: { setup?: SessionCreateRequest; scenario_id?: string }
-            events?: TranscriptEvent[]
-          }
-          if (exportData.session?.setup) {
-            setSessionSetup(exportData.session.setup)
-          }
-          if (exportData.session?.scenario_id) {
-            setExportedScenarioId(exportData.session.scenario_id)
-          }
-          const turns = (exportData.events ?? []).filter(
-            (e) =>
-              e.event_type === 'player_turn' ||
-              e.event_type === 'npc_turn' ||
-              e.event_type === 'npc_opening',
-          )
-          setTranscript(turns)
+          const exported = readExport(r2.data)
+          if (exported.setup) setSessionSetup(exported.setup)
+          if (exported.scenarioId) setExportedScenarioId(exported.scenarioId)
+          setTranscript(exported.transcript)
         }
         // silently ignore export error
       }
@@ -165,10 +168,20 @@ export default function Debrief() {
   // "Maybe later" buttons overwrite this with 'setup'/'dismissed' when clicked.
   // The demo never renders the invite, so it must not mark it seen either.
   useEffect(() => {
-    if (phase === 'loaded' && voiceInviteVisible && !isDemo) {
+    if (phase === 'loaded' && voiceInviteVisible) {
       writeVoiceInviteState('dismissed')
     }
-  }, [phase, voiceInviteVisible, isDemo])
+  }, [phase, voiceInviteVisible])
+
+  // One whole turn is the player's message plus the NPC's reply, and the
+  // opening belongs to neither (issue #501 §4). The debrief's own key-moment
+  // turn numbers are already whole turns, so labelling the transcript by
+  // position made "#3" in the key moments point at a different moment than
+  // "Turn 3" in the transcript right below it.
+  const wholeTurnNumbers = useMemo(() => wholeTurnNumbersFor(transcript), [transcript])
+  // How the conversation was decided, by the scenario's rules. Null for a
+  // scenario that declares none, and from an engine that does not report it.
+  const logicReport = useMemo(() => asLogicReport(debrief?.logic), [debrief])
 
   const scrollToTurn = useCallback((turnNumber: number) => {
     const el = turnRefs.current.get(turnNumber)
@@ -194,19 +207,10 @@ export default function Debrief() {
       setPhase('error')
       return
     }
-    const exportData = r.data as {
-      session?: { setup?: SessionCreateRequest; scenario_id?: string }
-      events?: TranscriptEvent[]
-    }
-    if (exportData.session?.setup) setSessionSetup(exportData.session.setup)
-    if (exportData.session?.scenario_id) setExportedScenarioId(exportData.session.scenario_id)
-    const turns = (exportData.events ?? []).filter(
-      (e) =>
-        e.event_type === 'player_turn' ||
-        e.event_type === 'npc_turn' ||
-        e.event_type === 'npc_opening',
-    )
-    setTranscript(turns)
+    const exported = readExport(r.data)
+    if (exported.setup) setSessionSetup(exported.setup)
+    if (exported.scenarioId) setExportedScenarioId(exported.scenarioId)
+    setTranscript(exported.transcript)
     setPhase('transcript_only')
   }
 
@@ -402,17 +406,29 @@ export default function Debrief() {
                   gap: '0.75rem',
                 }}
               >
-                {transcript.map((event, idx) => (
-                  <TranscriptTurn
-                    key={event.event_id > 0 ? event.event_id : idx}
-                    event={event}
-                    turnNumber={idx + 1}
-                    registerRef={(el) => {
-                      if (el) turnRefs.current.set(idx + 1, el)
-                      else turnRefs.current.delete(idx + 1)
-                    }}
-                  />
-                ))}
+                {transcript.map((event, idx) => {
+                  const turnNumber = wholeTurnNumbers[idx] ?? 0
+                  return (
+                    <TranscriptTurn
+                      key={event.event_id > 0 ? event.event_id : idx}
+                      event={event}
+                      turnNumber={turnNumber}
+                      registerRef={(el) => {
+                        // Keyed by whole turn, and only the first row of each —
+                        // the player's message — so "go to turn 3" lands on the
+                        // start of turn 3 rather than on whichever half-turn
+                        // happened to be third in the list (issue #501 §4).
+                        if (turnNumber === 0) return
+                        const existing = turnRefs.current.get(turnNumber)
+                        if (el) {
+                          if (existing === undefined) turnRefs.current.set(turnNumber, el)
+                        } else if (existing !== undefined) {
+                          turnRefs.current.delete(turnNumber)
+                        }
+                      }}
+                    />
+                  )
+                })}
               </div>
             </section>
           ) : (
@@ -585,6 +601,13 @@ export default function Debrief() {
             </p>
           </section>
 
+          {/* How this was decided: the rules' own record of the conversation,
+              kept by the engine turn by turn. It comes before the scorecard
+              because the scorecard is a reading of the conversation and this
+              is what happened in it: the figures, what each turn earned, and
+              what the scenario kept back until now. */}
+          {logicReport && <RulesReport report={logicReport} />}
+
           {/* Scorecard */}
           {debrief.scores && Object.keys(debrief.scores).length > 0 && (
             <section aria-labelledby="scorecard-heading" data-testid="scorecard-section">
@@ -603,7 +626,12 @@ export default function Debrief() {
                 }}
               >
                 {Object.entries(debrief.scores).map(([dim, score]) => (
-                  <DimensionRow key={dim} dimension={dim} score={score} />
+                  <DimensionRow
+                    key={dim}
+                    dimension={dim}
+                    name={debrief.dimension_names?.[dim]}
+                    score={score}
+                  />
                 ))}
               </div>
             </section>
@@ -717,17 +745,29 @@ export default function Debrief() {
                   gap: '0.75rem',
                 }}
               >
-                {transcript.map((event, idx) => (
-                  <TranscriptTurn
-                    key={event.event_id > 0 ? event.event_id : idx}
-                    event={event}
-                    turnNumber={idx + 1}
-                    registerRef={(el) => {
-                      if (el) turnRefs.current.set(idx + 1, el)
-                      else turnRefs.current.delete(idx + 1)
-                    }}
-                  />
-                ))}
+                {transcript.map((event, idx) => {
+                  const turnNumber = wholeTurnNumbers[idx] ?? 0
+                  return (
+                    <TranscriptTurn
+                      key={event.event_id > 0 ? event.event_id : idx}
+                      event={event}
+                      turnNumber={turnNumber}
+                      registerRef={(el) => {
+                        // Keyed by whole turn, and only the first row of each —
+                        // the player's message — so "go to turn 3" lands on the
+                        // start of turn 3 rather than on whichever half-turn
+                        // happened to be third in the list (issue #501 §4).
+                        if (turnNumber === 0) return
+                        const existing = turnRefs.current.get(turnNumber)
+                        if (el) {
+                          if (existing === undefined) turnRefs.current.set(turnNumber, el)
+                        } else if (existing !== undefined) {
+                          turnRefs.current.delete(turnNumber)
+                        }
+                      }}
+                    />
+                  )
+                })}
               </div>
             </section>
           )}
@@ -760,8 +800,15 @@ export default function Debrief() {
 
           {isDemo && <DemoUpsellCard compact />}
 
+          {/* The post-tutorial re-ask of the familiarity question
+              (issue #501 §2). Renders nothing outside the tutorial debrief, or
+              once it has been shown. */}
+          {!isDemo && (
+            <FamiliarityReaskCard scenarioId={debrief?.scenario_id ?? exportedScenarioId} />
+          )}
+
           {/* Voice invite card — shown once after the first real AI conversation */}
-          {voiceInviteVisible && !isDemo && (
+          {voiceInviteVisible && (
             <div
               data-testid="voice-invite-card"
               role="region"
@@ -777,15 +824,15 @@ export default function Debrief() {
                 🎙️ {t('debrief.voiceInvite.heading')}
               </p>
               <p style={{ margin: '0 0 0.75rem', fontSize: '0.875rem', color: '#a1a1aa', lineHeight: 1.5 }}>
-                {t('debrief.voiceInvite.description')}
+                {t('debrief.voiceInvite.description', { size: formatDownloadSize(voicePlan.download_bytes) })}
               </p>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <button
                   data-testid="voice-invite-setup-btn"
                   onClick={() => {
                     writeVoiceInviteState('setup')
-                    setVoiceInviteVisible(false)
-                    navigate('/voice-setup')
+                    setVoiceInvitePending(false)
+                    navigate('/settings#voice')
                   }}
                   style={{
                     padding: '0.4rem 1rem',
@@ -804,7 +851,7 @@ export default function Debrief() {
                   data-testid="voice-invite-later-btn"
                   onClick={() => {
                     writeVoiceInviteState('dismissed')
-                    setVoiceInviteVisible(false)
+                    setVoiceInvitePending(false)
                   }}
                   style={{
                     padding: '0.4rem 1rem',
@@ -974,9 +1021,17 @@ function OverallScore({ score }: { score: number }) {
   )
 }
 
-function DimensionRow({ dimension, score }: { dimension: string; score: number }) {
+/**
+ * One scorecard row. `name` is the rubric's own name for the dimension, which
+ * the debrief returns for a scenario with a rubric (issue #578) and which is
+ * shown as authored ("Self-awareness", "Vocabulary Use"). Without one — a
+ * scenario with no rubric, or a debrief stored before names were returned —
+ * the id is shown with its underscores as spaces, capitalised.
+ */
+function DimensionRow({ dimension, name, score }: { dimension: string; name?: string; score: number }) {
   const { t } = useTranslation()
-  const label = dimension.replace(/_/g, ' ')
+  const authored = name?.trim()
+  const label = authored || dimension.replace(/_/g, ' ')
   const barColor = score >= 70 ? '#22c55e' : score >= 40 ? '#f97316' : '#ef4444'
   const rounded = Math.round(score)
   return (
@@ -985,11 +1040,12 @@ function DimensionRow({ dimension, score }: { dimension: string; score: number }
       style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}
     >
       <span
+        data-testid={`dimension-label-${dimension}`}
         style={{
           flex: '0 0 140px',
           fontSize: '0.85rem',
           color: '#a1a1aa',
-          textTransform: 'capitalize',
+          textTransform: authored ? 'none' : 'capitalize',
         }}
       >
         {label}
@@ -1139,12 +1195,13 @@ function TranscriptTurn({
           letterSpacing: '0.05em',
         }}
       >
-        <span>{t('debrief.transcript.turn', { number: turnNumber })}</span>
+        <span>
+          {turnNumber === 0
+            ? t('debrief.transcript.opening')
+            : t('debrief.transcript.turn', { number: turnNumber })}
+        </span>
         {' · '}
         <span>{isPlayer ? t('debrief.transcript.you') : t('debrief.transcript.npc')}</span>
-        {emotion && emotion !== 'neutral' && (
-          <span style={{ marginLeft: 6, opacity: 0.7 }}>({emotion})</span>
-        )}
       </div>
       <div
         style={{
@@ -1158,6 +1215,14 @@ function TranscriptTurn({
       >
         {content}
       </div>
+      {/* Labelled rather than a bare parenthetical: next to a turn number it
+          read as one of the meters (issue #501 §3). */}
+      {emotion && emotion !== 'neutral' && (
+        <div style={{ fontSize: '0.7rem', color: '#71717a', marginTop: 2 }}>
+          {t('debrief.transcript.moodLabel')}{' '}
+          <span style={{ color: '#6ee7b7' }}>{emotion}</span>
+        </div>
+      )}
     </div>
   )
 }
@@ -1255,11 +1320,15 @@ function TelemetryPanel({ metrics }: { metrics: DebriefMetrics }) {
         )}
       </div>
 
-      {/* State arc sparklines */}
+      {/* Meter arc sparklines. Named after the panel the player watched during
+          the conversation — "Conversation meters" — rather than after the state
+          variables behind it: a panel that changes name between the screen it
+          moves on and the screen that reviews it is the label/naming mismatch
+          of issue #501 §3, one screen later. */}
       {stateVarNames.length > 0 && (
         <div>
           <p style={{ margin: '0 0 0.5rem', fontSize: '0.75rem', color: '#71717a' }}>
-            State meters across turns
+            Conversation meters across turns
           </p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
             {stateVarNames.map((varName) => (

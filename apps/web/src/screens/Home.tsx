@@ -13,9 +13,11 @@ import { recommendNext } from '@convsim/shared'
 import RuntimeRecoveryCard from '../components/RuntimeRecoveryCard'
 import UpdateBanner from '../components/UpdateBanner'
 import { useAppUpdate } from '../hooks/useAppUpdate'
-import { useIsDemo } from '../edition'
-import DemoConversations from '../components/DemoConversations'
+import { useBundledModelId, useDemoModelBundled, useIsDemo } from '../edition'
+import { GET_INCLUDED_MODEL_READY } from '../setup'
+import FeaturedConversations, { useFeaturedCards } from '../components/FeaturedConversations'
 import DemoUpsellCard from '../components/DemoUpsellCard'
+import { useResumableSession } from '../hooks/useResumableSession'
 import type { BadgeStatus } from '@convsim/ui'
 
 const DOCS_URL = 'https://docs.conversationsimulator.com/'
@@ -25,6 +27,15 @@ const TROUBLESHOOTING_BASE =
 const BETA_REPORT_URL =
   'https://github.com/outrightmental/ConversationSimulator/issues/new?template=beta-report.yml'
 
+const quickLinkStyle: React.CSSProperties = {
+  padding: '0.4rem 0.8rem',
+  border: '1px solid rgba(255,255,255,0.14)',
+  borderRadius: '6px',
+  color: '#d4d4d8',
+  fontSize: '0.875rem',
+  textDecoration: 'none',
+}
+
 export default function Home() {
   const health = useApiHealth()
   const { count: packCount, refetch: refetchPackCount } = usePackCount()
@@ -33,10 +44,23 @@ export default function Home() {
   const loading = health.state === 'loading'
   const { t } = useTranslation()
   const { update, dismiss, install } = useAppUpdate()
-  // Demo edition (issue #495): Home IS the product — five conversations, the
-  // engine status, and one upsell. Library, workbench, logbook and the pack
-  // and model surfaces are not part of the demo.
+  // Both editions open on conversations to start. In the demo (issue #495) Home
+  // IS the product — those five, the engine status, and one upsell. Library,
+  // workbench, logbook and the pack and model surfaces are not part of it.
   const isDemo = useIsDemo()
+  const demoModelBundled = useDemoModelBundled()
+  const modelIncluded = useBundledModelId() != null
+  const hasFeatured = useFeaturedCards(scenariosResult) != null
+  // The one step between the player and a conversation, where there is one:
+  // the demo's own model, or the model that came with the full app's install.
+  // Null when a source build has to ask which model to use.
+  const setupStep = isDemo
+    ? demoModelBundled ? 'demo.home.bundledModel' : 'demo.home.noModel'
+    : modelIncluded ? 'home.includedModel' : null
+
+  // Home had no way back into a conversation the player walked away from
+  // (issue #501 §1) — not here and not in the nav.
+  const resumable = useResumableSession()
 
   const [isRestartingSidecar, setIsRestartingSidecar] = useState(false)
   const [reseeding, setReseeding] = useState(false)
@@ -61,6 +85,8 @@ export default function Home() {
   const ttsReady = runtime?.tts_ready ?? false
   const networkRequired = runtime?.network_required ?? false
   const lastError = runtime?.last_error ?? null
+  // The model is there and the engine that runs it could not start, or died.
+  const engineFailed = health.healthy && (runtime?.engine_failed ?? false)
 
   function runtimeBadge(
     isLoading: boolean,
@@ -83,16 +109,18 @@ export default function Home() {
       : { status: 'offline', label: offLabel }
   }
 
-  const runtimeBadgeProps = runtimeBadge(loading, health.healthy)
+  const runtimeBadgeProps = engineFailed
+    ? { status: 'offline' as BadgeStatus, label: t('home.status.notRunning') }
+    : runtimeBadge(loading, health.healthy)
   const llmBadgeProps = loading
     ? { status: 'loading' as BadgeStatus, label: t('home.status.checking') }
-    : llmReady
+    : llmReady || engineFailed
     ? { status: 'online' as BadgeStatus, label: llmName ?? t('home.status.ready') }
     : { status: 'offline' as BadgeStatus, label: t('home.status.notInstalled') }
   const sttBadgeProps = readinessBadge(loading, sttReady)
   const ttsBadgeProps = readinessBadge(loading, ttsReady)
 
-  const showNoModelPrompt = !loading && health.healthy && !llmReady
+  const showNoModelPrompt = !loading && health.healthy && !llmReady && !engineFailed
   const showUnreachable = health.state === 'unavailable' && !health.runtime
   // packCount === null means the fetch is still in flight; only show the
   // missing-pack warning once we know for certain there are zero packs.
@@ -115,6 +143,13 @@ export default function Home() {
   async function handleRestartSidecar() {
     setIsRestartingSidecar(true)
     try {
+      if (engineFailed) {
+        // Nothing to stop. It answers when the engine does, or when the start
+        // has failed once more; either way the health below says which.
+        await api.startEngine()
+        health.refetch()
+        return
+      }
       const statusResult = await api.getSidecarStatus()
       const modelPath = statusResult.ok ? statusResult.data.model_path : null
       await api.stopSidecar()
@@ -127,6 +162,54 @@ export default function Home() {
       setIsRestartingSidecar(false)
     }
   }
+
+  // What went wrong with the engine, and the button for it. Up where the
+  // conversations are when it stands between the player and all of them;
+  // otherwise with the status it belongs to.
+  const engineProblem = lastError && (
+    isPortConflict ? (
+      <RuntimeRecoveryCard
+        title={t('home.portConflict.title')}
+        description={t('home.portConflict.message')}
+        errorDetail={t('home.portConflict.details', { error: lastError })}
+        troubleshootingHref={`${TROUBLESHOOTING_BASE}#port-conflicts`}
+        troubleshootingLabel={t('home.portConflict.portTroubleshooting')}
+        primaryAction={{
+          label: t(engineFailed ? 'home.engineFailed.start' : 'home.recovery.restartEngine'),
+          loadingLabel: t(engineFailed ? 'home.engineFailed.starting' : 'home.recovery.restarting'),
+          onClick: () => void handleRestartSidecar(),
+          loading: isRestartingSidecar,
+        }}
+        secondaryAction={{
+          label: t('home.recovery.openSupport'),
+          href: '/support',
+        }}
+        reportProblemHref={BETA_REPORT_URL}
+      />
+    ) : (
+      <RuntimeRecoveryCard
+        title={engineFailed ? t('home.engineFailed.title') : t('home.lastError.message', { error: lastError })}
+        description={engineFailed ? lastError : ''}
+        troubleshootingHref={`${TROUBLESHOOTING_BASE}#engine-startup-failure`}
+        troubleshootingLabel={t('home.recovery.troubleshootingDocs')}
+        primaryAction={{
+          label: t(engineFailed ? 'home.engineFailed.start' : 'home.recovery.restartEngine'),
+          loadingLabel: t(engineFailed ? 'home.engineFailed.starting' : 'home.recovery.restarting'),
+          onClick: () => void handleRestartSidecar(),
+          loading: isRestartingSidecar,
+        }}
+        secondaryAction={{
+          label: t('home.recovery.openSupport'),
+          href: '/support',
+        }}
+        tertiaryAction={{
+          label: t('home.lastError.reportIssue'),
+          href: ISSUES_URL,
+        }}
+        reportProblemHref={BETA_REPORT_URL}
+      />
+    )
+  )
 
   return (
     <div>
@@ -142,54 +225,73 @@ export default function Home() {
       <h1>{isDemo ? t('demo.home.title') : t('home.title')}</h1>
       <p>{isDemo ? t('demo.home.tagline') : t('home.tagline')}</p>
 
-      {isDemo ? (
-        <div style={{ marginTop: '2rem', display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-          {/* The one download comes first when it is missing: the five Start
-              buttons below cannot do anything until the model is installed. */}
-          {showNoModelPrompt && (
-            <section aria-label={t('demo.home.noModel.heading')}>
-              <h2>{t('demo.home.noModel.heading')}</h2>
-              <p style={{ color: '#a1a1aa', fontSize: '0.875rem', marginBottom: '1rem' }}>
-                {t('demo.home.noModel.description')}
-              </p>
-              <Link
-                to="/model-manager"
-                data-testid="demo-install-model-link"
-                style={{
-                  fontSize: '0.875rem',
-                  padding: '0.45rem 1rem',
-                  borderRadius: '4px',
-                  background: 'rgba(99,102,241,0.85)',
-                  color: '#fff',
-                  fontWeight: 600,
-                  textDecoration: 'none',
-                  display: 'inline-block',
-                }}
-              >
-                {t('demo.home.noModel.action')}
-              </Link>
-            </section>
-          )}
-          <DemoConversations />
+      <div style={{ marginTop: '2rem', display: 'flex', flexDirection: 'column', gap: '2rem' }}>
+        {/* First of all, and only when there is one: resuming beats starting
+            over, which is what the playtester did instead. The demo has the
+            banner above every screen. */}
+        {!isDemo && resumable.result.state === 'ready' && (
+          <Link
+            to={`/conversation/${resumable.result.session.session_id}`}
+            data-testid="home-resume-link"
+            style={{ fontWeight: 600 }}
+          >
+            {t('home.resumeScenario')}
+          </Link>
+        )}
+        {/* Then the model, when it is missing: the Start buttons below cannot
+            do anything until there is one. */}
+        {showNoModelPrompt && setupStep != null && (
+          <section aria-label={t(`${setupStep}.heading`)}>
+            <h2>{t(`${setupStep}.heading`)}</h2>
+            <p style={{ color: '#a1a1aa', fontSize: '0.875rem', marginBottom: '1rem' }}>
+              {t(`${setupStep}.description`)}
+            </p>
+            <Link
+              to="/model-manager"
+              // Honoured only when the model came with the app: then this press
+              // is the one step, with no page of choices in between.
+              state={GET_INCLUDED_MODEL_READY}
+              data-testid="home-setup-step-link"
+              style={{
+                fontSize: '0.875rem',
+                padding: '0.45rem 1rem',
+                borderRadius: '4px',
+                background: 'rgba(99,102,241,0.85)',
+                color: '#fff',
+                fontWeight: 600,
+                textDecoration: 'none',
+                display: 'inline-block',
+              }}
+            >
+              {t(`${setupStep}.action`)}
+            </Link>
+          </section>
+        )}
+        {showNoModelPrompt && setupStep == null && <ChooseModelSection />}
+        {engineFailed && <div id="runtime-recovery">{engineProblem}</div>}
+        <FeaturedConversations result={scenariosResult} />
+        {isDemo ? (
           <DemoUpsellCard />
-        </div>
-      ) : (
-      <nav
-        aria-label={t('home.primaryActions')}
-        style={{ marginTop: '2rem', display: 'flex', flexDirection: 'column', gap: '0.75rem', maxWidth: '20rem' }}
-      >
-        <Link to="/library">{t('home.startScenario')}</Link>
-        <Link to="/workbench">{t('home.createEdit')}</Link>
-        <Link to="/settings">{t('home.installModel')}</Link>
-        <Link to="/settings">{t('home.importPack')}</Link>
-        <a href="https://docs.conversationsimulator.com/create/scenario-authoring/" target="_blank" rel="noreferrer">
-          {t('home.creatorWorkbenchGuide')}
-        </a>
-        <a href="https://docs.conversationsimulator.com/" target="_blank" rel="noreferrer">
-          {t('home.readDocs')}
-        </a>
-      </nav>
-      )}
+        ) : (
+          <nav
+            aria-label={t('home.primaryActions')}
+            style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}
+          >
+            {/* The cards end on a link to the library; this is it where there
+                are none. */}
+            {!hasFeatured && <Link to="/library" style={quickLinkStyle}>{t('home.startScenario')}</Link>}
+            <Link to="/workbench" style={quickLinkStyle}>{t('home.createEdit')}</Link>
+            <Link to="/settings" style={quickLinkStyle}>{t('home.installModel')}</Link>
+            <Link to="/settings" style={quickLinkStyle}>{t('home.importPack')}</Link>
+            <a href="https://docs.conversationsimulator.com/create/scenario-authoring/" target="_blank" rel="noreferrer" style={quickLinkStyle}>
+              {t('home.creatorWorkbenchGuide')}
+            </a>
+            <a href="https://docs.conversationsimulator.com/" target="_blank" rel="noreferrer" style={quickLinkStyle}>
+              {t('home.readDocs')}
+            </a>
+          </nav>
+        )}
+      </div>
 
       {!isDemo && (
       <section aria-label={t('home.yourTraining')} style={{ marginTop: '2rem' }}>
@@ -366,12 +468,13 @@ export default function Home() {
               </Link>
             )}
           </li>
-          {/* Voice is not part of the demo; its readiness rows would only invite a
-              download the demo never offers. */}
+          {/* These rows link to Settings, whose voice panel the demo does not
+              show. The demo offers voice from the conversation brief instead
+              (docs/steam-next-fest-demo.md, "Voice in the demo"). */}
           {!isDemo && (
           <li>
             {t('home.status.stt')}:{' '}
-            <Link to={loading || sttReady ? '/settings' : '/voice-setup'} style={{ textDecoration: 'none' }}>
+            <Link to="/settings#voice" style={{ textDecoration: 'none' }}>
               <StatusBadge status={sttBadgeProps.status}>{sttBadgeProps.label}</StatusBadge>
             </Link>
           </li>
@@ -379,7 +482,7 @@ export default function Home() {
           {!isDemo && (
           <li>
             {t('home.status.tts')}:{' '}
-            <Link to={loading || ttsReady ? '/settings' : '/voice-setup'} style={{ textDecoration: 'none' }}>
+            <Link to="/settings#voice" style={{ textDecoration: 'none' }}>
               <StatusBadge status={ttsBadgeProps.status}>{ttsBadgeProps.label}</StatusBadge>
             </Link>
           </li>
@@ -401,7 +504,7 @@ export default function Home() {
         </ul>
 
         {/* Recovery cards — anchored so the status strip can jump to them */}
-        <div id="runtime-recovery">
+        <div id={engineFailed ? undefined : 'runtime-recovery'}>
           {showUnreachable && (
             <RuntimeRecoveryCard
               title={t('home.unreachable.title')}
@@ -419,121 +522,9 @@ export default function Home() {
               reportProblemHref={BETA_REPORT_URL}
             />
           )}
-          {lastError && (
-            isPortConflict ? (
-              <RuntimeRecoveryCard
-                title={t('home.portConflict.title')}
-                description={t('home.portConflict.message')}
-                errorDetail={t('home.portConflict.details', { error: lastError })}
-                troubleshootingHref={`${TROUBLESHOOTING_BASE}#port-conflicts`}
-                troubleshootingLabel={t('home.portConflict.portTroubleshooting')}
-                primaryAction={{
-                  label: t('home.recovery.restartEngine'),
-                  loadingLabel: t('home.recovery.restarting'),
-                  onClick: () => void handleRestartSidecar(),
-                  loading: isRestartingSidecar,
-                }}
-                secondaryAction={{
-                  label: t('home.recovery.openSupport'),
-                  href: '/support',
-                }}
-                reportProblemHref={BETA_REPORT_URL}
-              />
-            ) : (
-              <RuntimeRecoveryCard
-                title={t('home.lastError.message', { error: lastError })}
-                description=""
-                troubleshootingHref={`${TROUBLESHOOTING_BASE}#engine-startup-failure`}
-                troubleshootingLabel={t('home.recovery.troubleshootingDocs')}
-                primaryAction={{
-                  label: t('home.recovery.restartEngine'),
-                  loadingLabel: t('home.recovery.restarting'),
-                  onClick: () => void handleRestartSidecar(),
-                  loading: isRestartingSidecar,
-                }}
-                secondaryAction={{
-                  label: t('home.recovery.openSupport'),
-                  href: '/support',
-                }}
-                tertiaryAction={{
-                  label: t('home.lastError.reportIssue'),
-                  href: ISSUES_URL,
-                }}
-                reportProblemHref={BETA_REPORT_URL}
-              />
-            )
-          )}
+          {!engineFailed && engineProblem}
         </div>
       </section>
-
-      {showNoModelPrompt && !isDemo && (
-        <section aria-label={t('home.getStartedSection')} style={{ marginTop: '2rem' }}>
-          <h2>{t('home.noModel.heading')}</h2>
-          <p style={{ color: '#a1a1aa', fontSize: '0.875rem', marginBottom: '1rem' }}>
-            {t('home.noModel.description')}
-          </p>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-            <div
-              style={{
-                border: '1px solid rgba(255,255,255,0.1)',
-                borderRadius: '8px',
-                padding: '0.85rem 1rem',
-              }}
-            >
-              <p style={{ margin: '0 0 0.25rem', fontWeight: 600, fontSize: '0.875rem' }}>
-                {t('home.noModel.gguf.title')}
-              </p>
-              <p style={{ margin: '0 0 0.6rem', fontSize: '0.825rem', color: '#a1a1aa' }}>
-                {t('home.noModel.gguf.description')}
-              </p>
-              <Link
-                to="/model-manager"
-                style={{
-                  fontSize: '0.8rem',
-                  padding: '0.3rem 0.7rem',
-                  borderRadius: '4px',
-                  border: '1px solid rgba(255,255,255,0.15)',
-                  color: '#e8e8ea',
-                  textDecoration: 'none',
-                  display: 'inline-block',
-                }}
-              >
-                {t('home.noModel.gguf.action')}
-              </Link>
-            </div>
-
-            <div
-              style={{
-                border: '1px solid rgba(255,255,255,0.1)',
-                borderRadius: '8px',
-                padding: '0.85rem 1rem',
-              }}
-            >
-              <p style={{ margin: '0 0 0.25rem', fontWeight: 600, fontSize: '0.875rem' }}>
-                {t('home.noModel.ollama.title')}
-              </p>
-              <p style={{ margin: '0 0 0.6rem', fontSize: '0.825rem', color: '#a1a1aa' }}>
-                {t('home.noModel.ollama.description')}
-              </p>
-              <Link
-                to="/model-manager"
-                style={{
-                  fontSize: '0.8rem',
-                  padding: '0.3rem 0.7rem',
-                  borderRadius: '4px',
-                  border: '1px solid rgba(255,255,255,0.15)',
-                  color: '#e8e8ea',
-                  textDecoration: 'none',
-                  display: 'inline-block',
-                }}
-              >
-                {t('home.noModel.ollama.action')}
-              </Link>
-            </div>
-
-          </div>
-        </section>
-      )}
 
       {showMissingPack && (
         <section
@@ -640,5 +631,78 @@ export default function Home() {
         </ul>
       </section>
     </div>
+  )
+}
+
+/** Where no model came with the install, the full app asks which kind to use. */
+function ChooseModelSection() {
+  const { t } = useTranslation()
+  return (
+    <section aria-label={t('home.getStartedSection')}>
+      <h2>{t('home.noModel.heading')}</h2>
+      <p style={{ color: '#a1a1aa', fontSize: '0.875rem', marginBottom: '1rem' }}>
+        {t('home.noModel.description')}
+      </p>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+        <div
+          style={{
+            border: '1px solid rgba(255,255,255,0.1)',
+            borderRadius: '8px',
+            padding: '0.85rem 1rem',
+          }}
+        >
+          <p style={{ margin: '0 0 0.25rem', fontWeight: 600, fontSize: '0.875rem' }}>
+            {t('home.noModel.gguf.title')}
+          </p>
+          <p style={{ margin: '0 0 0.6rem', fontSize: '0.825rem', color: '#a1a1aa' }}>
+            {t('home.noModel.gguf.description')}
+          </p>
+          <Link
+            to="/model-manager"
+            style={{
+              fontSize: '0.8rem',
+              padding: '0.3rem 0.7rem',
+              borderRadius: '4px',
+              border: '1px solid rgba(255,255,255,0.15)',
+              color: '#e8e8ea',
+              textDecoration: 'none',
+              display: 'inline-block',
+            }}
+          >
+            {t('home.noModel.gguf.action')}
+          </Link>
+        </div>
+
+        <div
+          style={{
+            border: '1px solid rgba(255,255,255,0.1)',
+            borderRadius: '8px',
+            padding: '0.85rem 1rem',
+          }}
+        >
+          <p style={{ margin: '0 0 0.25rem', fontWeight: 600, fontSize: '0.875rem' }}>
+            {t('home.noModel.ollama.title')}
+          </p>
+          <p style={{ margin: '0 0 0.6rem', fontSize: '0.825rem', color: '#a1a1aa' }}>
+            {t('home.noModel.ollama.description')}
+          </p>
+          <Link
+            to="/model-manager"
+            style={{
+              fontSize: '0.8rem',
+              padding: '0.3rem 0.7rem',
+              borderRadius: '4px',
+              border: '1px solid rgba(255,255,255,0.15)',
+              color: '#e8e8ea',
+              textDecoration: 'none',
+              display: 'inline-block',
+            }}
+          >
+            {t('home.noModel.ollama.action')}
+          </Link>
+        </div>
+
+      </div>
+    </section>
   )
 }

@@ -35,8 +35,9 @@ export function validateSetup(
   if (!runtime.llm_ready) {
     errors.push({
       field: '_form',
-      message:
-        'No LLM model is loaded. Install a model via Model Manager to start this scenario.',
+      message: runtime.engine_failed
+        ? runtime.last_error || 'The AI engine is not running.'
+        : 'No AI model is ready yet.',
     });
   }
 

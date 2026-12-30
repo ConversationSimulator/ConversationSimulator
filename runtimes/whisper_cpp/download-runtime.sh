@@ -97,7 +97,7 @@ if [[ -f "${MODEL_FILE}" ]]; then
 else
   echo "Downloading model ggml-${MODEL_NAME} (${APPROX_SIZE}) …"
   if command -v curl &>/dev/null; then
-    curl -L --progress-bar -o "${MODEL_FILE}" "${MODEL_URL}"
+    curl -fL --progress-bar -o "${MODEL_FILE}" "${MODEL_URL}"
   elif command -v wget &>/dev/null; then
     wget -q --show-progress -O "${MODEL_FILE}" "${MODEL_URL}"
   else

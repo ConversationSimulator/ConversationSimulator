@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # Verify that all expected monorepo paths exist after a fresh clone (Windows PowerShell).
 # Exit 0 when every path is present; exit 1 and list what is missing otherwise.
 
@@ -113,11 +113,9 @@ Check-File "scripts\release-smoke.ps1"
 Check-File "scripts\desktop-smoke.sh"
 Check-File "scripts\desktop-smoke.ps1"
 
-# Packaging and audit scripts
+# Packaging scripts
 Check-File "scripts\build-core.sh"
 Check-File "scripts\build-core.ps1"
-Check-File "scripts\depot-audit.sh"
-Check-File "scripts\depot-audit.ps1"
 Check-File "services\convsim-core\convsim-core.spec"
 Check-File "apps\desktop\src-tauri\resources\bin\.gitkeep"
 Check-File "apps\desktop\src-tauri\resources\placeholder"
@@ -133,19 +131,14 @@ Check-File "docs\release-checklist.md"
 
 Write-Host ""
 
-# Steam publishing and depot policy docs
-Check-Dir  "steam"
-Check-File "steam\app_build.vdf.tpl"
-Check-File "steam\depot_windows.vdf.tpl"
-Check-File "steam\depot_macos.vdf.tpl"
-Check-File "steam\depot_linux.vdf.tpl"
-Check-Dir  "publishing"
-Check-File "publishing\STEAM_DEPOT_CONTENTS.md"
-Check-File "publishing\STEAM_COMPLIANCE_AND_RISK_REGISTER.md"
-Check-File "publishing\STEAM_APP_REGISTRATION.md"
+# Download policy docs
 Check-File "docs\model-download-policy.md"
 Check-File "docs\pack-download-policy.md"
-Check-File ".github\workflows\steam-deploy.yml"
+# Demo edition (issue #495): the decision record, and the Tauri config
+# overlays that a Steam build and a demo build apply.
+Check-File "docs\steam-next-fest-demo.md"
+Check-File "apps\desktop\src-tauri\tauri.steam.conf.json"
+Check-File "apps\desktop\src-tauri\tauri.demo.conf.json"
 
 Write-Host ""
 
@@ -166,12 +159,21 @@ Check-File "apps\desktop\src-tauri\entitlements.plist"
 # (SIGABRT) on first mic access instead of prompting, breaking voice input.
 Check-File "apps\desktop\src-tauri\Info.plist"
 # Icons referenced by tauri.conf.json are embedded at compile time; a missing
-# file breaks `tauri dev`/`tauri build`, so verify the placeholder set is present.
+# file breaks `tauri dev`/`tauri build`, so verify the set is present.
 Check-File "apps\desktop\src-tauri\icons\32x32.png"
 Check-File "apps\desktop\src-tauri\icons\128x128.png"
 Check-File "apps\desktop\src-tauri\icons\128x128@2x.png"
 Check-File "apps\desktop\src-tauri\icons\icon.icns"
 Check-File "apps\desktop\src-tauri\icons\icon.ico"
+# Demo-edition icon set (issue #499).  tauri.demo.conf.json overrides
+# bundle.icon with these so the demo is not mistaken for the full game in the
+# Steam client.  Like the base set above, they are embedded at compile time:
+# a missing file breaks the demo leg of `tauri build`, not just its branding.
+Check-File "apps\desktop\src-tauri\icons-demo\32x32.png"
+Check-File "apps\desktop\src-tauri\icons-demo\128x128.png"
+Check-File "apps\desktop\src-tauri\icons-demo\128x128@2x.png"
+Check-File "apps\desktop\src-tauri\icons-demo\icon.icns"
+Check-File "apps\desktop\src-tauri\icons-demo\icon.ico"
 
 Write-Host ""
 

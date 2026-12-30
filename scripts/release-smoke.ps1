@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # release-smoke.ps1 — Cross-platform release smoke runner (Windows PowerShell).
 #
 # Runs the automated CI subset by default. Pass -Full to include subsystems
@@ -28,7 +28,7 @@
 param(
     [switch]$Full,
     [switch]$Help,
-    [string]$CoreUrl = $env:CONVSIM_CORE_URL ?? "http://127.0.0.1:7355"
+    [string]$CoreUrl = $(if ($env:CONVSIM_CORE_URL) { $env:CONVSIM_CORE_URL } else { "http://127.0.0.1:7355" })
 )
 
 if ($Help) {
@@ -64,7 +64,7 @@ function Initialize-Artifacts {
 platform: Windows
 arch: $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)
 mode: $Mode
-date: $(Get-Date -Format 'yyyy-MM-ddTHH:mm:ssZ' -AsUTC)
+date: $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))
 "@ | Set-Content (Join-Path $ArtifactDir "smoke-meta.txt")
 }
 
@@ -122,7 +122,6 @@ function Invoke-SmokSetup {
         "scripts\smoke-check.sh", "scripts\smoke-check.ps1",
         "scripts\release-smoke.sh", "scripts\release-smoke.ps1",
         "scripts\build-core.sh", "scripts\build-core.ps1",
-        "scripts\depot-audit.sh", "scripts\depot-audit.ps1",
         ".github\workflows\ci.yml", ".github\workflows\release.yml",
         ".github\workflows\release-smoke.yml",
         "docs\release-checklist.md",
@@ -539,8 +538,6 @@ function Invoke-SmokePackagedStartup {
         "services\convsim-core\convsim-core.spec",
         "scripts\build-core.sh",
         "scripts\build-core.ps1",
-        "scripts\depot-audit.sh",
-        "scripts\depot-audit.ps1",
         "apps\desktop\src-tauri\resources\bin\.gitkeep"
     )
     foreach ($f in $requiredBuildFiles) {

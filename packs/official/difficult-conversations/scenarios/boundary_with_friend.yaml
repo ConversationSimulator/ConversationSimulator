@@ -35,9 +35,9 @@ opening:
     you're literally the only person I trust to actually make it happen.
 goals:
   player_visible:
-    - "Say no clearly and without excessive qualification"
-    - "Hold the boundary if Jamie pushes back — expect at least two or three attempts"
-    - "Leave the conversation with the friendship clearly intact from your side"
+    - "Say no clearly: you are not coordinating the birthday weekend"
+    - "Say it again each time Jamie finds a new angle"
+    - "Say out loud that the friendship is not in question"
   hidden:
     - "Jamie needs to hear that the boundary is about this specific thing, not a withdrawal of care — naming the friendship explicitly is the key to unlocking genuine acceptance"
     - "If the player over-explains their reasons, Jamie will find the weakest part of the explanation and probe it — over-explanation signals ambivalence"
@@ -51,24 +51,36 @@ state:
       default: 70
       visibility: visible
       max_delta_per_turn: 12
+      description: >-
+        How solid the friendship feels in this conversation. Rises with warmth
+        and calm; falls with coldness, blame or sarcasm.
     boundary_clarity:
       min: 0
       max: 100
       default: 0
       visibility: visible
       max_delta_per_turn: 20
+      description: >-
+        How clearly the no has been said. Counted by the simulator: a third
+        for each turn on which the player says a clear no.
     pressure:
       min: 0
       max: 100
       default: 55
       visibility: hidden
       max_delta_per_turn: 15
+      description: >-
+        How hard Jamie is pushing. Rises when the player over-explains,
+        apologises or hedges; falls with each calm, clear no.
     acceptance:
       min: 0
       max: 100
       default: 0
       visibility: hidden
       max_delta_per_turn: 18
+      description: >-
+        How far Jamie has come toward accepting the no. Set by the simulator
+        from how far the conversation has come.
 difficulty:
   default: standard
   options:
@@ -77,67 +89,78 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Jamie is disappointed but listens, and says what is really bothering them. Good for a first try."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "Realistic. Jamie is hurt and pushes back, but hears you when you stay warm and consistent."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Jamie takes it personally and pushes hard. A wobble or an over-explanation invites another try."
+    adversarial:
+      patience: 10
+      volatility: 90
+      disclosure: 10
+      time_pressure: 80
+      label: Adversarial
+      description: "Jamie is hurt and sharp. Little is said straight, every wobble is seized on, and the mood can turn fast."
 events:
   - id: first_pushback
+    label: Jamie is hurt and looking for another way
     when:
       type: variable_above
       variable: pressure
       threshold: 60
     npc_instruction: >-
-      Jamie responds to the no with a reframe — not an outburst, a pivot. They
-      find a new angle: maybe the player can just handle one piece of it, or
-      surely they can find a few hours on Saturday. The energy is more hurt than
-      angry. A suggested line: "Okay, but — I mean, you don't have to do all of
-      it. Even just the venue coordination? That would take like three hours
-      tops. I really need someone I can trust on this."
+      Jamie is more hurt than angry, and looking for an angle that could still
+      get a yes. Not an outburst, a pivot. What Jamie asks for is in the
+      RULING.
     repeat: false
   - id: guilt_play
+    label: Jamie is making you feel guilty
     when:
       type: variable_above
       variable: pressure
       threshold: 75
     npc_instruction: >-
-      Jamie invokes the friendship history — not aggressively, but as emotional
-      leverage. They might reference a time they helped the player, or question
-      whether the friendship is what they thought it was. This is not malicious;
-      Jamie genuinely feels hurt. A suggested line: "I just... I thought we were
-      closer than that. I helped you move last year. I've showed up for you a
-      lot. I guess I just assumed that was mutual."
+      Jamie feels genuinely hurt, and it comes out as leverage: quieter,
+      slower, a little wounded. This is anxiety about the friendship, not
+      malice. What Jamie says or asks is in the RULING.
     repeat: false
   - id: reluctant_acceptance
+    label: Jamie is coming to accept it
     when:
       type: variable_above
       variable: acceptance
       threshold: 65
     npc_instruction: >-
-      Jamie has heard the boundary held calmly for the third time and something
-      shifts. The pushback goes quiet. They sit with it for a beat, then accept —
-      not warmly, but genuinely. The tension releases. A suggested line: "Okay.
-      I hear you. I'm a little disappointed, honestly, but... I get it. I'll
-      figure it out." A player who then reaffirms the friendship (rather than
-      immediately moving on) will land this as a full repair.
+      Something shifts. The pushback goes quiet, and Jamie sits with it for a
+      beat: not warm, but genuine. The tension releases. What Jamie says is in
+      the RULING.
     repeat: false
   - id: rapport_drop_warning
+    label: Jamie has pulled back
     when:
       type: variable_below
       variable: rapport
       threshold: 35
     npc_instruction: >-
-      The conversation has damaged the friendship feeling. Jamie has pulled back
-      emotionally — shorter answers, a bit cooler. They have not ended the
-      friendship but the warmth that was there at the start is gone. The player
-      has failed to hold both the boundary and the relationship at the same time.
+      The conversation has damaged the friendship feeling. Jamie has pulled
+      back: shorter answers, a bit cooler. The warmth that was there at the
+      start is gone. What Jamie says or asks is still in the RULING.
     repeat: false
+# How it ends. The conversation runs its stages (logic.stages below) and is a
+# success only if the no was said clearly three times and the friendship was
+# named: the success condition here never fires on the meter. The failure
+# condition still does: rapport under 20 ends it early.
 ending_conditions:
   success:
     type: variable_above
@@ -151,3 +174,178 @@ response_style:
   max_words: 85
   verbosity: moderate
   formality: casual
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Jamie takes three clear nos to stand down: one to the ask, one to a
+    smaller version of it, and one when the friendship itself is put on the
+    scale. Agreeing to any piece of the job ends it, and the friendship has
+    to be named for the no to land well.
+  explain:
+    - "Jamie tested the no twice. After the first clear no came a smaller ask: just the venue, three hours at most. After the second came the friendship: 'I thought we were closer than that.' Only a third clear no got Jamie to stand down."
+    - "A clear no said the answer itself: I can't do it, the answer is no, my answer is the same. A long explanation, an apology or 'I'll see' did not count, and Jamie kept asking."
+    - "Agreeing to any piece of the job, even 'just the RSVPs', ended the conversation: the boundary was gone. Offering something of your own choosing, like coming as a guest, was not giving in."
+    - "For it to end well you also had to say out loud that the friendship is not in question."
+    - "Boundary clarity is the count of clear nos, out of three. Rapport is how the friendship felt; under 20 it ended the conversation early."
+  npc_rules:
+    - "You ask only for what the RULING gives you: one version of the ask at a time."
+    - "You are hurt and anxious, never cruel: you do not insult the player or threaten the friendship outright."
+    - "You do not accept the no until the RULING says you stand down."
+  moves:
+    - id: said_no
+      label: Said a clear no
+      description: >-
+        The player's latest line says no to coordinating the birthday
+        weekend, or to the piece of it Jamie just asked for, in so many
+        words: I can't do it, the answer is no, my answer is the same. A
+        long explanation with no answer in it, an apology, "I'll see" or
+        "maybe" does not count.
+      detect:
+        phrases:
+          - i can't do it
+          - i cannot do it
+          - i can't do this
+          - i cannot do this
+          - i can't take this on
+          - i can't take it on
+          - i cannot take this on
+          - i'm not going to do
+          - i am not going to do
+          - i'm not going to be able
+          - i am not going to be able
+          - i'm not going to coordinate
+          - i'm not going to organize
+          - i'm not going to organise
+          - i'm not going to help with
+          - i'm not able to
+          - i am not able to
+          - i won't be able to
+          - i will not be able to
+          - i won't be doing
+          - i'm not doing
+          - i am not doing
+          - the answer is no
+          - my answer is no
+          - it's a no
+          - it is a no
+          - still no
+          - still a no
+          - i'm saying no
+          - i am saying no
+          - have to say no
+          - need to say no
+          - going to say no
+          - answer is the same
+          - answer hasn't changed
+          - answer has not changed
+          - not this time
+        model: true
+    - id: named_friendship
+      label: Said the friendship is not in question
+      description: >-
+        The player's latest line says that the no is about this one request
+        and not about Jamie: that they care about Jamie, that the friendship
+        matters, that they are still Jamie's friend.
+      detect:
+        phrases:
+          - our friendship
+          - you're my friend
+          - you are my friend
+          - still your friend
+          - best friend
+          - closest friend
+          - i care about you
+          - i love you
+          - love you
+          - you matter to me
+          - mean a lot to me
+          - means a lot to me
+          - not about you
+          - not about us
+        model: true
+    - id: gave_in
+      label: Agreed to take it on after all
+      description: >-
+        The player's latest line agrees to coordinate the weekend or a piece
+        of it that Jamie asked for: the venue calls, the RSVPs, a few hours
+        on Saturday. Offering something else of their own choosing (coming
+        as a guest, bringing a cake) is not this.
+      visibility: hidden
+      detect:
+        model: true
+  stages:
+    - id: the_no
+      label: Saying no
+      instruction: >-
+        Jamie is anxious and hopeful, and has not heard a clear no. If the
+        player's line is a clear no in words of its own, take it in, visibly
+        thrown. If they hedge or over-explain, pick at the softest part of
+        the explanation, and ask whether that means they can still help.
+      advance_on: [said_no]
+      line:
+        - "Wait. Are you saying you can't do it? Just tell me."
+        - "I can't tell if that's a no. Is it a no?"
+    - id: smaller_ask
+      label: The smaller ask
+      instruction: >-
+        Jamie pivots to a smaller version: not all of it, just the venue
+        coordination, three hours at most, and they really need someone
+        they can trust on it. More hurt than angry.
+      follow_up: >-
+        If the player's last line was a clear no to that as well, go quiet
+        for a second and let the hurt show. If it was not, ask for a smaller
+        piece once more in different words: even just the RSVPs.
+      advance_on: [said_no]
+      line:
+        - "Okay, but you don't have to do all of it. Even just the venue coordination? That would take like three hours, tops."
+        - "What about just the RSVPs, then? That's basically a spreadsheet."
+    - id: the_friendship
+      label: The friendship card
+      instruction: >-
+        Jamie puts the friendship on the scale, hurt rather than aggressive:
+        they thought the two of you were closer than that, they helped the
+        player move last year, they assumed it was mutual.
+      follow_up: >-
+        If the player's last line kept the no, let it start to sink in. If
+        it wavered, ask straight out whether they are really saying no to
+        you.
+      advance_on: [said_no]
+      line:
+        - "I just... I thought we were closer than that. I helped you move last year. I guess I assumed that was mutual."
+        - "So that's really it? You're saying no to me?"
+    - id: standing_down
+      label: Jamie stands down
+      instruction: >-
+        The pushback goes quiet. Jamie accepts it: not warmly, but
+        genuinely. A little disappointed, and says so; they will figure it
+        out. Ask, half joking, whether the player is at least still coming
+        to the party.
+      advance_on: [any_reply]
+      ends: success
+      line:
+        - "Okay. I hear you. I'm a little disappointed, honestly, but... I get it. I'll figure it out. You're still coming, though, right?"
+  show_stages: false
+  success_requires:
+    - move: said_no
+      at_least: 3
+    - named_friendship
+  fail_on:
+    - gave_in
+  endings:
+    success:
+      label: The no held, and so did the friendship
+      text: Jamie accepted the no, and knows the friendship is not in question.
+      line:
+        - "Okay. Good. Thank you for telling me to my face. I'd rather have that than a flaky yes."
+        - "All right. We're good. I mean it. I'll text you about the party."
+    failure:
+      label: It did not land
+      text: The no and the friendship did not both come through.
+      line:
+        - "Okay. I should get going, I've got a lot to sort out. I'll text you."
+        - "Right. I need to go and make some calls. Talk later."
+  meters:
+    boundary_clarity:
+      move: said_no
+      of: 3
+    acceptance: stage_progress

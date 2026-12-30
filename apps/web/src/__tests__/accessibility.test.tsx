@@ -14,7 +14,7 @@
  *   are covered in the per-component interaction test suites.
  */
 import React from 'react'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { render, fireEvent, screen } from '@testing-library/react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import axe from 'axe-core'
@@ -38,9 +38,11 @@ vi.mock('../api/client', () => ({
     endSession: vi.fn(),
     submitTurn: vi.fn(),
     generateDebrief: vi.fn().mockReturnValue(new Promise(() => {})),
+    getVoiceSetup: vi.fn().mockReturnValue(new Promise(() => {})),
     exportSession: vi.fn(),
     getLogbookProfile: vi.fn().mockReturnValue(new Promise(() => {})),
     exportLogbook: vi.fn().mockReturnValue(new Promise(() => {})),
+    getRollingSpeeds: vi.fn().mockResolvedValue({ ok: false, error: { kind: 'network', message: 'unavailable' } }),
     connectSession: vi.fn().mockReturnValue({ close: vi.fn() }),
     listSessions: vi.fn().mockResolvedValue({ ok: true, data: { sessions: [] } }),
     getDataFolder: vi.fn().mockResolvedValue({ ok: true, data: { path: '/tmp/data' } }),
@@ -68,51 +70,6 @@ vi.mock('../api/client', () => ({
     putCloudSettings: vi.fn(),
     // NPC relationship memory
     listRelationshipMemory: vi.fn().mockResolvedValue({ ok: true, data: { recaps: [], total: 0 } }),
-    // VoiceSetup
-    getVoiceSetupPlan: vi.fn().mockResolvedValue({
-      ok: true,
-      data: {
-        capabilities: [
-          { id: 'stt', label: 'Speak your turns', description: 'Transcribes what you say.', ready: false, required_engine_ids: ['whisper-cli'], asset_ids: ['whisper-base-en'] },
-          { id: 'tts', label: 'Hear the NPC', description: 'Reads replies aloud.', ready: false, required_engine_ids: ['kokoro-server'], asset_ids: [] },
-          { id: 'vad', label: 'Hands-free turn-taking', description: 'Detects when you stop.', ready: false, required_engine_ids: [], asset_ids: [] },
-        ],
-        assets: [
-          {
-            id: 'whisper-base-en', capability: 'stt', name: 'Whisper base.en',
-            description: 'Recommended balance of accuracy and speed.', language_note: 'English only',
-            recommended: true, selected: false, size_bytes: 147964211, license: 'MIT',
-            license_url: 'https://opensource.org/licenses/MIT',
-            source_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/abc/ggml-base.en.bin',
-            sha256: 'a'.repeat(64), install_path: '/tmp/models/stt/ggml-base.en.bin', installed: false,
-          },
-        ],
-        engines: [
-          {
-            id: 'whisper-cli', capability: 'stt', name: 'whisper.cpp',
-            why_manual: 'No checksummed binary is published for every platform.',
-            docs_url: 'https://github.com/ggml-org/whisper.cpp#quick-start',
-            command: 'brew install whisper.cpp', command_note: null,
-            startable: false, installed: false, found_at: null, serving: false,
-          },
-          {
-            id: 'kokoro-server', capability: 'tts', name: 'Kokoro TTS server',
-            why_manual: 'The NPC voice runs in a small local server.',
-            docs_url: 'https://github.com/remsky/Kokoro-FastAPI#readme',
-            command: 'docker run --rm -p 127.0.0.1:7358:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest',
-            command_note: null,
-            startable: true, installed: false, found_at: null, serving: false,
-          },
-        ],
-        platform: 'darwin', kokoro_state: 'stopped', onnxruntime_installed: false,
-        onnxruntime_installable: true, ffmpeg_installed: false, active_job_id: null,
-        default_asset_ids: ['whisper-base-en'], default_download_bytes: 147964211,
-      },
-    }),
-    startVoiceInstall: vi.fn(),
-    getVoiceInstallStatus: vi.fn(),
-    cancelVoiceInstall: vi.fn(),
-    startVoiceEngine: vi.fn(),
     workbench: {
       listPacks: vi.fn().mockResolvedValue({ ok: true, data: [] }),
       listFiles: vi.fn().mockResolvedValue({ ok: true, data: { tree: [] } }),
@@ -176,13 +133,14 @@ vi.mock('../hooks/useSteamAchievements', () => ({
 import Home from '../screens/Home'
 import ScenarioLibrary from '../screens/ScenarioLibrary'
 import Settings from '../screens/Settings'
-import VoiceSetup from '../screens/VoiceSetup'
 import Debrief from '../screens/Debrief'
 import CreatorWorkbench from '../screens/CreatorWorkbench'
 import FirstRunWizard from '../screens/FirstRunWizard'
 import AppLayout from '../layout/AppLayout'
 import MicButton from '../components/MicButton'
 import VadStatusIndicator from '../components/VadStatusIndicator'
+import HandsFreeStatus from '../components/HandsFreeStatus'
+import type { HandsFreeNotice, HandsFreePhase } from '../lib/handsFreeLoop'
 import DebugDrawer from '../components/DebugDrawer'
 import NpcTurnProgress from '../components/NpcTurnProgress'
 import TranscriptReviewPanel from '../components/TranscriptReviewPanel'
@@ -319,6 +277,48 @@ describe('Accessibility: AppLayout', () => {
     fireEvent.click(container.querySelector('a[href="/next"]')!)
     expect(document.activeElement).toBe(main)
   })
+
+  describe('where a page opens', () => {
+    const scrollTo = vi.fn()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+
+    beforeEach(() => {
+      scrollTo.mockClear()
+      focus.mockClear()
+      Object.defineProperty(document, 'scrollingElement', { value: { scrollTo }, configurable: true })
+    })
+    afterEach(() => {
+      delete (document as { scrollingElement?: unknown }).scrollingElement
+    })
+    afterAll(() => focus.mockRestore())
+
+    function follow(to: string) {
+      const { container } = render(
+        <MemoryRouter initialEntries={['/']}>
+          <Routes>
+            <Route element={<AppLayout />}>
+              <Route index element={<div><h1>Home</h1><Link to={to}>Next</Link></div>} />
+              <Route path="next" element={<h1>Next page</h1>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>,
+      )
+      expect(scrollTo).not.toHaveBeenCalled()
+      fireEvent.click(container.querySelector(`a[href="${to}"]`)!)
+    }
+
+    it('is at its top, header and all: moving focus does not scroll it', () => {
+      follow('/next')
+      expect(scrollTo).toHaveBeenCalledWith(0, 0)
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+    })
+
+    it('is left to the page when the address names a place on it', () => {
+      follow('/next#further-down')
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+      expect(scrollTo).not.toHaveBeenCalled()
+    })
+  })
 })
 
 describe('Accessibility: Home', () => {
@@ -350,15 +350,6 @@ describe('Accessibility: Settings', () => {
     )
     const btn = container.querySelector('button[aria-expanded]')
     expect(btn?.getAttribute('aria-controls')).toBe('settings-advanced-section')
-  })
-})
-
-describe('Accessibility: VoiceSetup', () => {
-  it('has no axe violations with every voice component missing', async () => {
-    const container = renderInRouter(<VoiceSetup />)
-    await screen.findByTestId('voice-setup-screen')
-    const violations = await runAxe(container)
-    expect(violations, formatViolations(violations)).toHaveLength(0)
   })
 })
 
@@ -448,6 +439,93 @@ describe('Accessibility: VadStatusIndicator', () => {
     const { container } = render(<VadStatusIndicator state="listening" />)
     const el = container.querySelector('[aria-label]')
     expect(el?.getAttribute('aria-label')).toMatch(/listening/i)
+  })
+})
+
+describe('Accessibility: HandsFreeStatus', () => {
+  function renderStatus(
+    phase: HandsFreePhase,
+    extra: { notice?: HandsFreeNotice; quietMs?: number; userPaused?: boolean; name?: string | null } = {},
+  ) {
+    return render(
+      <HandsFreeStatus
+        phase={phase}
+        notice={extra.notice ?? 'none'}
+        userPaused={extra.userPaused ?? phase === 'paused'}
+        quietMs={extra.quietMs ?? 0}
+        waitMs={3000}
+        counterpartName={extra.name === undefined ? 'Dana' : extra.name}
+        meterRef={React.createRef<HTMLSpanElement>()}
+        onTogglePause={vi.fn()}
+        onSendNow={vi.fn()}
+        onStartOver={vi.fn()}
+      />,
+    )
+  }
+
+  const phases: HandsFreePhase[] = [
+    'locked',
+    'opening',
+    'listening',
+    'hearing',
+    'pausing',
+    'sending',
+    'reviewing',
+    'paused',
+  ]
+
+  for (const phase of phases) {
+    it(`has no axe violations while ${phase}`, async () => {
+      const { container } = renderStatus(phase, { quietMs: phase === 'pausing' ? 1400 : 0 })
+      const violations = await runAxe(container)
+      expect(violations, formatViolations(violations)).toHaveLength(0)
+    })
+  }
+
+  it('has no axe violations with a notice showing', async () => {
+    const { container } = renderStatus('listening', { notice: 'not_heard' })
+    const violations = await runAxe(container)
+    expect(violations, formatViolations(violations)).toHaveLength(0)
+  })
+
+  it('is a named region with a polite live region for whose turn it is', () => {
+    renderStatus('listening')
+    expect(screen.getByRole('region', { name: 'Hands-free conversation' })).toBeInTheDocument()
+    const live = screen.getByTestId('hands-free-announce')
+    expect(live).toHaveAttribute('aria-live', 'polite')
+    // Nothing is read out while the microphone is open: a screen reader's
+    // voice would be recorded as the player's words. Whose turn it is stays
+    // on the screen, in text.
+    expect(live).toBeEmptyDOMElement()
+    expect(screen.getByTestId('hands-free-title')).toHaveTextContent('Your turn')
+  })
+
+  it('gives the count of quiet a timer role, a name and its value in text', () => {
+    renderStatus('pausing', { quietMs: 1400 })
+    const timer = screen.getByRole('timer', { name: 'Quiet time before your words are sent' })
+    expect(timer).toHaveTextContent('1.4 s / 3 s')
+    // The ring is decoration: the number says the same thing.
+    expect(timer.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('says the microphone is locked in words, not by colour or an icon alone', () => {
+    renderStatus('locked')
+    const mic = screen.getByRole('button', { name: 'Microphone locked while Dana replies' })
+    expect(mic).toBeDisabled()
+    expect(mic).toHaveTextContent('Mic locked')
+    expect(screen.getByTestId('hands-free-detail')).toHaveTextContent(
+      'Your mic is off so you can’t cut in. It opens by itself when they finish.',
+    )
+    expect(screen.getByTestId('hands-free-announce')).toHaveTextContent(
+      'Dana’s turn. Your microphone is off, and opens by itself when they finish.',
+    )
+  })
+
+  it('names its shortcuts on the controls that have them', () => {
+    renderStatus('hearing')
+    expect(screen.getByRole('button', { name: /pause listening/i })).toHaveAttribute('aria-keyshortcuts', 'Space')
+    expect(screen.getByRole('button', { name: /send now/i })).toHaveAttribute('aria-keyshortcuts', 'Enter')
+    expect(screen.getByRole('button', { name: /start over/i })).toHaveAttribute('aria-keyshortcuts', 'Escape')
   })
 })
 
@@ -564,9 +642,11 @@ describe('Accessibility: FirstRunWizard', () => {
         </Routes>
       </MemoryRouter>,
     )
-    // Clicking "Get started" transitions from welcome → loading; getModels is a pending
-    // promise in this test suite so the wizard stays on the loading step.
-    fireEvent.click(container.querySelector('button')!)
+    // Clicking the primary CTA transitions from welcome → loading; getModels is a
+    // pending promise in this test suite so the wizard stays on the loading step.
+    // Targeted by name, not position: the welcome step opens with the
+    // LLM-familiarity question (issue #501 §2).
+    fireEvent.click(screen.getByRole('button', { name: /set me up/i }))
     const newH1 = container.querySelector('h1')
     expect(document.activeElement).toBe(newH1)
   })
@@ -580,7 +660,7 @@ describe('Accessibility: FirstRunWizard', () => {
         </Routes>
       </MemoryRouter>,
     )
-    fireEvent.click(container.querySelector('button')!)
+    fireEvent.click(screen.getByRole('button', { name: /set me up/i }))
     const busyEl = container.querySelector('[aria-busy="true"]')
     expect(busyEl).not.toBeNull()
   })
@@ -647,7 +727,7 @@ describe('Accessibility: FirstRunWizard', () => {
 
     // Click "Set me up" — with an empty registry there is no starter model,
     // so the loading step falls back to the choose step.
-    fireEvent.click(container.querySelector('button')!)
+    fireEvent.click(screen.getByRole('button', { name: /set me up/i }))
 
     // Wait for the choose step to appear.
     await vi.waitFor(() => {

@@ -1,101 +1,72 @@
-// Guided voice setup (issue #487) — the contract behind /voice-setup.
+// SPDX-License-Identifier: Apache-2.0
 //
-// Mirrors the Pydantic models in
-// services/convsim-core/convsim_core/routers/voice_setup.py. The split between
-// `assets` (weight files the app downloads and verifies) and `engines` (native
-// programs the player installs with one command) is the whole point of the
-// flow: only the first kind can be automated, and the UI must not blur them.
+// One-click voice install. Mirrors the response models in
+// services/convsim-core/convsim_core/routers/voice_setup.py; see
+// docs/voice-setup.md.
 
-import type { SetupInstallStageState } from './models.js';
+/** The two things voice gives a player: a way to speak, a way to hear. */
+export type VoiceComponentId = 'stt' | 'tts';
 
-export type VoiceCapabilityId = 'stt' | 'tts' | 'vad';
-
-/** A weight file the app can download, with everything the confirmation step must disclose. */
-export interface VoiceAsset {
-  id: string;
-  capability: VoiceCapabilityId;
-  name: string;
-  description: string;
-  /** e.g. "English only" / "Multilingual"; empty when not language-specific. */
-  language_note: string;
-  /** The one-click default for its capability. */
-  recommended: boolean;
-  /** Currently the file the engine is pointed at. */
-  selected: boolean;
+/** One file a voice install fetches, as disclosed before the download. */
+export interface VoiceDownloadInfo {
+  url: string;
   size_bytes: number;
-  license: string;
-  license_url: string;
-  source_url: string;
   sha256: string;
-  install_path: string;
-  installed: boolean;
 }
 
-/** A native program voice needs that the app deliberately does not download. */
-export interface VoiceEngine {
+/** A unit that is installed as a whole: the engine, or one model. */
+export interface VoiceAssetStatus {
   id: string;
-  capability: VoiceCapabilityId;
-  name: string;
-  why_manual: string;
-  docs_url: string;
-  /** Install command for the player's platform; null when none is listed. */
-  command: string | null;
-  /** Step the command cannot do itself (putting a built binary on PATH); null when none. */
-  command_note: string | null;
-  /** The app can start it once the binary exists (the Kokoro server). */
-  startable: boolean;
+  label: string;
   installed: boolean;
-  found_at: string | null;
-  /**
-   * The capability is answering but the app did not locate the program itself —
-   * a Kokoro server started from Docker, say. There is nothing to install and
-   * nothing for the app to start, so the row must offer neither.
-   */
-  serving: boolean;
+  download_bytes: number;
+  /** SPDX identifier of the asset's own licence. */
+  license: string;
+  /** Licences of what it bundles, when that differs. */
+  license_note: string | null;
+  source_name: string;
+  source_url: string;
+  downloads: VoiceDownloadInfo[];
 }
 
-export interface VoiceCapability {
-  id: VoiceCapabilityId;
+export interface VoiceComponentStatus {
+  id: VoiceComponentId;
   label: string;
   description: string;
+  /** Usable right now, through this install or a setup the player made. */
   ready: boolean;
-  required_engine_ids: string[];
+  /** The files of the in-app install are on disk. */
+  installed: boolean;
+  /** What installing this component alone would still download. */
+  download_bytes: number;
+  /** Languages it handles (primary subtags), or null for any. */
+  languages: string[] | null;
   asset_ids: string[];
 }
 
-export interface VoiceSetupPlan {
-  capabilities: VoiceCapability[];
-  assets: VoiceAsset[];
-  engines: VoiceEngine[];
-  /** Node-style platform string from the server: 'darwin' | 'linux' | 'win32' | … */
-  platform: string;
-  kokoro_state: string | null;
-  onnxruntime_installed: boolean;
-  /**
-   * Whether `pip install onnxruntime` could reach this server. False in a
-   * packaged build, which bundles no `pip` and no interpreter to install into,
-   * so the row must explain rather than hand out a command that cannot work.
-   */
-  onnxruntime_installable: boolean;
-  ffmpeg_installed: boolean;
-  active_job_id: number | null;
-  default_asset_ids: string[];
-  /** Bytes the one-click path would transfer now; excludes what is already installed. */
-  default_download_bytes: number;
-}
+export type VoiceInstallStageState = 'pending' | 'running' | 'complete' | 'skipped' | 'failed';
+export type VoiceInstallJobStatus = 'pending' | 'running' | 'complete' | 'failed' | 'cancelled';
 
-export type VoiceInstallJobStatus =
-  | 'pending'
-  | 'running'
-  | 'cancelled'
-  | 'complete'
-  | 'failed';
+/** Why an install failed. NETWORK can be retried as-is; CHECKSUM means a file
+ *  arrived but was not the pinned one; DISK is a full or locked drive; ENGINE
+ *  means everything downloaded but the engine does not start on this machine. */
+export type VoiceInstallErrorCode =
+  | 'NETWORK'
+  | 'HTTP'
+  | 'CHECKSUM'
+  | 'DISK'
+  | 'ARCHIVE'
+  | 'ENGINE'
+  | 'UNSUPPORTED'
+  | 'UNKNOWN';
 
 export interface VoiceInstallStage {
-  /** The asset id this stage downloads. */
+  /** An asset id, or "check" for the final does-it-run step. */
   id: string;
   label: string;
-  state: SetupInstallStageState;
+  state: VoiceInstallStageState;
+  /** What a running stage is doing once its bytes are in. */
+  detail: 'downloading' | 'unpacking' | null;
   bytes_downloaded: number | null;
   bytes_total: number | null;
   error: string | null;
@@ -104,39 +75,36 @@ export interface VoiceInstallStage {
 export interface VoiceInstallJob {
   id: number;
   status: VoiceInstallJobStatus;
-  asset_ids: string[];
+  components: VoiceComponentId[];
   stages: VoiceInstallStage[];
   error_message: string | null;
+  error_code: VoiceInstallErrorCode | null;
   created_at: string;
   updated_at: string;
 }
 
-export interface StartVoiceEngineResponse {
-  engine_id: string;
-  state: string;
-  started: boolean;
-  message: string;
+export interface VoiceSetupStatus {
+  /** False where no engine build exists for this kind of computer. */
+  supported: boolean;
+  unsupported_reason: string | null;
+  /** Folder the engine and models are installed into. */
+  install_dir: string;
+  /** What installing every component that is not ready would download. */
+  download_bytes: number;
+  /** What the in-app install takes on disk now; 0 when nothing is installed.
+   *  Absent from an engine older than voice removal. */
+  installed_bytes?: number;
+  components: VoiceComponentStatus[];
+  assets: VoiceAssetStatus[];
+  /** The running job, or the most recent one. */
+  job: VoiceInstallJob | null;
 }
 
-/** Overall percentage across a job's stages, or null when nothing is known yet. */
-export function computeVoiceInstallPct(job: VoiceInstallJob | null): number | null {
-  if (job == null || job.stages.length === 0) return null;
-  const total = job.stages.length;
-  let done = 0;
-  for (const stage of job.stages) {
-    if (stage.state === 'complete' || stage.state === 'skipped') {
-      done += 1;
-    } else if (stage.state === 'running' && stage.bytes_total != null && stage.bytes_total > 0) {
-      done += Math.min(1, (stage.bytes_downloaded ?? 0) / stage.bytes_total);
-    }
-  }
-  return Math.round((done / total) * 100);
+export interface RemoveVoiceResponse {
+  freed_bytes: number;
 }
 
-/** Human-readable byte size for download disclosures ("142 MB", "1.2 GB"). */
-export function formatDownloadSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+export interface StartVoiceInstallRequest {
+  /** Empty or omitted: every component that is not ready. */
+  components?: VoiceComponentId[];
 }

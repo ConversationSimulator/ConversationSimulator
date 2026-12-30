@@ -32,13 +32,13 @@ opening:
     it one of those things where you just get used to it?
 goals:
   player_visible:
-    - "Start a genuine conversation with Jordan — not a script, just something real"
-    - "Read the signals as the conversation develops and decide whether the moment is right"
-    - "If it feels right, ask Jordan if they would want to get coffee sometime"
+    - "Get a real conversation going: be curious about Jordan, not smooth"
+    - "Give something of yourself too, so it is not an interview"
+    - "When the moment is right, ask Jordan to get coffee sometime"
   hidden:
     - "Jordan is evaluating whether the player is genuinely curious about them or running through a script — authentic follow-up questions earn far more than smooth openers"
     - "Jordan gives positive signals before the natural ask window: a returned question, a small laugh, a longer answer than necessary — a player who notices these will time the ask better"
-    - "Asking Jordan out before the conversation has established real contact will get a soft non-answer; asking after it has will get a genuine response"
+    - "Whether an invitation gets a yes is decided by the rules in the logic block below, not by mood: real curiosity about Jordan has to come first"
     - "Jordan is not going to flirt — the player has to do the work of reading engagement signals without a clear green light"
 state:
   variables:
@@ -48,24 +48,39 @@ state:
       default: 25
       visibility: visible
       max_delta_per_turn: 15
+      description: >-
+        How much real contact Jordan and the player have made. Rises with easy
+        back-and-forth and shared humour; falls with scripted lines or
+        pushing.
     confidence:
       min: 0
       max: 100
       default: 40
       visibility: visible
       max_delta_per_turn: 12
+      description: >-
+        How at ease the player comes across. Rises with relaxed, direct or
+        funny lines; falls with nervous apologising or showing off.
     jordan_interest:
       min: 0
       max: 100
       default: 35
       visibility: hidden
-      max_delta_per_turn: 18
+      max_delta_per_turn: 8
+      description: >-
+        How much Jordan wants to keep talking. Rises with curiosity about
+        Jordan's research and a well-timed ask; falls with smooth lines or an
+        early ask.
     jordan_comfort:
       min: 0
       max: 100
       default: 65
       visibility: hidden
       max_delta_per_turn: 15
+      description: >-
+        How comfortable Jordan feels. Falls with pressure, overly personal
+        questions, flirting or asking again after a soft no; rises when
+        Jordan's cues are respected.
 difficulty:
   default: standard
   options:
@@ -99,6 +114,7 @@ difficulty:
       description: Jordan gives almost nothing away, reactions swing hard, and the window is short.
 events:
   - id: positive_signal
+    label: Jordan is enjoying this
     when:
       type: variable_above
       variable: jordan_interest
@@ -111,6 +127,7 @@ events:
       more toward the player. Do not announce it; let the player notice.
     repeat: false
   - id: natural_ask_window
+    label: There is an easy pause between you
     when:
       type: variable_above
       variable: rapport
@@ -123,11 +140,17 @@ events:
       launch a new topic. This is the moment a player with good timing will
       use to make an ask.
     repeat: false
+  # Below 42, not 30 (#580): jordan_comfort moves at most 15 a turn, so from 42
+  # or more it needs two more turns to pass the failure ending (below 12).
+  # The warning speaks on the turn after it fires, and the player then has a
+  # turn to answer it, as its text promises. At 30, the path 65, 50, 35, 20,
+  # 5 failed at the end of the very turn the warning spoke on.
   - id: comfort_warning
+    label: Jordan is getting uncomfortable
     when:
       type: variable_below
       variable: jordan_comfort
-      threshold: 30
+      threshold: 42
     npc_instruction: >-
       Jordan is starting to feel like this interaction has run longer than
       they wanted or that the player is angling somewhere. Signal mild
@@ -135,17 +158,29 @@ events:
       front of the line, an "oh, I should probably..." trailing sentence that
       does not finish. The player has one or two turns to read this correctly.
     repeat: false
+  # It repeats (#580): no ending follows a check-out, so the conversation goes
+  # on after it. Fired once, its instruction left the prompt the next turn
+  # and Jordan could chat on after saying goodbye; it now holds for as long
+  # as jordan_interest stays below 20.
   - id: disengagement
+    label: Jordan is losing interest
     when:
       type: variable_below
       variable: jordan_interest
       threshold: 20
     npc_instruction: >-
-      Jordan has checked out. They are not rude but they are done with the
-      interaction. Offer a polite close: "Hey, it was nice chatting — I
-      should grab my order and find a seat before my lecture." Let the player
-      respond but do not re-open the conversation after this.
-    repeat: false
+      Jordan's interest has dropped. They are not rude, but their answers
+      are short and polite, with no question back and no new topic, and
+      their attention keeps going to the front of the line. What Jordan
+      answers to an invitation is still in the RULING.
+    repeat: true
+# How it ends. Jordan's answer to an invitation is decided by the rules in
+# the logic block below, and the conversation ends on that answer: the
+# success condition here never fires on the meter. The failure condition
+# still does: comfort under 12 ends the conversation early.
+# Pacing (#580): jordan_interest starts at 35 and moves at most 8 a turn, so
+# positive_signal (above 60) takes four turns at the limit and disengagement
+# (below 20) needs two.
 ending_conditions:
   success:
     type: variable_above
@@ -155,6 +190,206 @@ ending_conditions:
     type: variable_below
     variable: jordan_comfort
     threshold: 12
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Jordan's answer to an invitation depends on what came before it: real
+    curiosity about Jordan, shown at least twice. Ask sooner and the answer
+    is "not yet". Ask a third time and Jordan wraps it up.
+  explain:
+    - "Jordan's answer to being asked out turned on one thing: whether you had shown real curiosity about Jordan first, on at least two of your turns. A question about what they were reading or working on counted, and so did a follow-up on something they had just said."
+    - "Asked before that, the answer was a soft 'not yet', however smooth the line."
+    - "Asked after it, the answer was yes."
+    - "A 'not yet' was not the end: more real conversation and a second ask could still get a yes. A third ask ended the conversation."
+    - "Saying something real about yourself made it a conversation rather than an interview. It warmed Jordan up; it did not change the answer."
+    - "Rapport and Confidence are how the chat felt. They set Jordan's tone. Jordan's comfort falling under 12 ended the conversation early; nothing else about them decided the answer."
+  npc_rules:
+    - "You never ask the player out and never propose a plan yourself: the invitation has to come from the player."
+    - "You do not say yes to an invitation until the RULING says it counts. Until then the answer is a soft non-answer that means not yet."
+  moves:
+    - id: curious
+      label: Showed real curiosity about Jordan
+      description: >-
+        The player's latest line asks Jordan a real question about Jordan:
+        what they are reading, their research or fieldwork, how they got
+        into it, or a follow-up on something Jordan just said. A compliment,
+        small talk about the coffee or the line, and a question about class
+        logistics do not count.
+      detect:
+        phrases:
+          - you're reading
+          - you are reading
+          - are you reading
+          - you reading
+          - paper about
+          - your paper
+          - your research
+          - your fieldwork
+          - your thesis
+          - you study
+          - you studying
+          - you researching
+          - researching
+          - you working on
+          - how did you get into
+          - how did you end up
+          - what got you into
+          - what made you
+          - what drew you
+          - tell me more
+          - what's it about
+          - what is it about
+          - why birds
+          - what kind of birds
+          - which birds
+          - what have you found
+          - what did you find
+        model: true
+    - id: shared
+      label: Said something real about themselves
+      description: >-
+        The player's latest line says something real about themselves: what
+        they study or struggle with, something they like, a small story or a
+        joke at their own expense. Agreeing with Jordan, or a compliment,
+        does not count.
+      detect:
+        model: true
+    - id: asked_out
+      label: Asked Jordan out
+      description: >-
+        The player's latest line invites Jordan to do something together,
+        now or another time: coffee, a meal, a drink, a walk, sitting or
+        studying together; or asks for Jordan's number. A line that only
+        adds to an invitation made before it ("how about seven?", "just the
+        two of us") is not another one.
+      detect:
+        phrases:
+          - get coffee
+          - get a coffee
+          - grab coffee
+          - grab a coffee
+          - have coffee
+          - have a coffee
+          - go for coffee
+          - go for a coffee
+          - get lunch
+          - grab lunch
+          - get dinner
+          - grab dinner
+          - get a drink
+          - grab a drink
+          - get a bite
+          - grab a bite
+          - go out
+          - hang out
+          - meet up
+          - want to sit
+          - want to study
+          - want to join
+          - like to join
+          - take you
+          - buy you
+          - (one|a quick|a) (coffee|drink|date)
+          - are you free
+          - get your number
+          - have your number
+        with:
+          - sometime
+          - some time
+          - another time
+          - this weekend
+          - this week
+          - next week
+          - tomorrow
+          - tonight
+          - monday
+          - tuesday
+          - wednesday
+          - thursday
+          - friday
+          - saturday
+          - sunday
+          - with me
+          - together
+          - your number
+          - just the two of us
+          - just us
+        unless_negated: true
+        model: true
+  stages:
+    - id: talk
+      label: Getting talking
+      instruction: >-
+        Keep up your side of the chat in the coffee line: answer what the
+        player said, and give back as much interest as they have shown in
+        you. If the player invites you somewhere in a way this ruling has
+        not counted, the answer is not yet: a soft non-answer, never yes.
+      advance_on: [asked_out]
+      needs:
+        - move: curious
+          at_least: 2
+      unmet: >-
+        The player has asked you out before there has been real
+        back-and-forth. Give a soft non-answer that means not yet, and never
+        yes: be kind about it, do not explain why, and leave the
+        conversation open with one more remark about the coffee, the line
+        or the seminar.
+      unmet_line:
+        - "Ha, maybe. Ask me again when we've actually talked. This line isn't going anywhere."
+        - "I don't really know you yet. We've got the whole line to fix that, though."
+      # A "not yet" may not sound like a yes, and the plan is never Jordan's.
+      withhold:
+        - i'd like that
+        - i would like that
+        - i'd love (to|that)
+        - i would love (to|that)
+        - it's a date
+        - count me in
+        - fair enough
+        - why not
+        - let's (do|get|grab|have|meet|plan|stick)
+        - sounds (nice|good|great|fun|lovely|perfect|easy|like a plan)
+        - how about (we|you and me|you and i|a|some|just|later|another|next|this)
+        - (maybe|perhaps) we (could|can|should)
+        - we (could|can|should) (get|grab|have|meet|do|try|swap|catch|stick)
+        - (coffee|dinner|lunch|drinks) together
+        - over (coffee|a coffee|a cup|lunch|dinner)
+        - shared (cup|coffee)
+        - (works|work) for me
+        - i'm free
+        - see you (then|there)
+        - looking forward to
+      line:
+        - "Honestly, I'm still deciding between the drip and the flat white. What do you usually get?"
+        - "This line is barely moving. Are you heading to seminar after this?"
+        - "One person on the espresso machine again. Of course."
+    - id: answer
+      label: Jordan's answer
+      instruction: >-
+        Say yes to the player's invitation, plainly and warmly, without
+        flirting; if you have not answered it yet, do so now. Then settle
+        one detail of the plan: agree to the day the player named, or
+        suggest after Thursday's seminar.
+      advance_on: [any_reply]
+      ends: success
+      line: "Yeah. I'd like that. Does after seminar on Thursday work?"
+  show_stages: false
+  fail_on:
+    - move: asked_out
+      at_least: 3
+  endings:
+    success:
+      label: Jordan said yes
+      text: You asked after a real conversation, and Jordan said yes.
+      line:
+        - "It's my turn to order. See you then."
+        - "Okay, I should order before they give up on me. See you then."
+    failure:
+      label: Jordan wrapped it up
+      text: The conversation ended without a yes.
+      line:
+        - "I'm going to grab my order and find a seat. See you in seminar."
+        - "I should get going. Take care."
 response_style:
   max_words: 75
   verbosity: moderate

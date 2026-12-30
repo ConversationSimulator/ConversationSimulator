@@ -395,21 +395,24 @@ CREATE TABLE setup_install_jobs (
 );
 """
 
-# Voice onboarding job tracking (issue #487): one row per guided voice install,
-# so the client can poll per-asset download progress and a job orphaned by an
-# app kill can be retired instead of being polled forever. Separate from
-# setup_install_jobs because the LLM pipeline's restart-resume logic re-drives
-# the newest row of that table, and a voice job must never be mistaken for one.
-_VOICE_INSTALL_JOBS_SQL = """
-CREATE TABLE voice_install_jobs (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    status          TEXT    NOT NULL DEFAULT 'pending',
-    asset_ids       TEXT    NOT NULL DEFAULT '[]',
-    stages_json     TEXT    NOT NULL DEFAULT '[]',
-    error_message   TEXT,
-    created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
-    updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
-);
+# Machine-readable failure kind recorded next to the human error message on a
+# model install and on a setup-install job (NETWORK, HTTP, CHECKSUM, UNKNOWN).
+# The client decides what to offer from the code; the message is for people.
+# Before this column the client matched on prose, and the texts httpx renders
+# for a refused connection, a DNS failure or a read timeout never matched, so a
+# player who lost their connection mid-download was never offered Retry.
+_INSTALL_ERROR_CODE_SQL = """
+ALTER TABLE installed_models ADD COLUMN error_code TEXT;
+ALTER TABLE setup_install_jobs ADD COLUMN error_code TEXT;
+"""
+
+# Scenario logic: where a session's rules stand (the figure on the table, the
+# offers made, the stage reached, the moves counted), as the engine in
+# convsim_core.scenario_logic keeps it. NULL before a session's first turn, for
+# a scenario that declares no logic, and for a session played before this
+# column existed, which goes on without its scenario's rules.
+_SCENARIO_LOGIC_STATE_SQL = """
+ALTER TABLE turn_sessions ADD COLUMN logic_state_json TEXT;
 """
 
 MIGRATIONS: list[tuple[str, str]] = [
@@ -431,7 +434,8 @@ MIGRATIONS: list[tuple[str, str]] = [
     ("0016_relationship_memory", _RELATIONSHIP_MEMORY_SQL),
     ("0017_onboarding_outcome", _ONBOARDING_OUTCOME_SQL),
     ("0018_setup_install_jobs", _SETUP_INSTALL_JOBS_SQL),
-    ("0019_voice_install_jobs", _VOICE_INSTALL_JOBS_SQL),
+    ("0019_install_error_code", _INSTALL_ERROR_CODE_SQL),
+    ("0020_scenario_logic_state", _SCENARIO_LOGIC_STATE_SQL),
 ]
 
 

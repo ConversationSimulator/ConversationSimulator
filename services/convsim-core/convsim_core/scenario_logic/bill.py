@@ -15,10 +15,10 @@ many there are to be, unless the line asks for one more.
 from __future__ import annotations
 
 import functools
-import re
 from dataclasses import dataclass, replace
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from . import patterns as re
 from .bill_asked import read_asked
 from . import bill_corrected, bill_kana, bill_spaced
 from .bill_families import Family, SoFar, families, says_which, takes_milk, with_families

@@ -13,10 +13,10 @@ it ("ponme uno"), or put the money down.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import replace
 from typing import Callable, Dict, Mapping, Optional
 
+from . import patterns as re
 from .bill import BillRead, is_no, says_enough
 from .bill_corrected import ALL, KIND, MORE, asks_for
 from .bill_families import with_families

@@ -18,11 +18,10 @@ import sqlite3
 from pathlib import Path
 from typing import Optional
 
-import yaml
-
 from convsim_core.config import ServiceConfig
 from convsim_core.packs.importer import PackConflictError, import_from_folder
 from convsim_core.storage.repositories.pack_repo import get_pack_by_slug, remove_pack_by_slug
+from convsim_core.yaml_reader import safe_load
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +34,7 @@ def _quick_read_manifest_field(pack_dir: Path, field: str) -> Optional[str]:
             continue
         try:
             raw_text = path.read_text(encoding="utf-8")
-            data = json.loads(raw_text) if filename.endswith(".json") else yaml.safe_load(raw_text)
+            data = json.loads(raw_text) if filename.endswith(".json") else safe_load(raw_text)
             if isinstance(data, dict):
                 return data.get(field) or None
         except Exception:
@@ -120,7 +119,9 @@ def seed_official_packs(config: ServiceConfig, conn: sqlite3.Connection) -> int:
             _remove_installed_pack(existing.slug, packs_dir, conn)
 
         try:
-            result = import_from_folder(entry, packs_dir, conn)
+            # A player is waiting for the window, and these lines were checked
+            # when the app was built.
+            result = import_from_folder(entry, packs_dir, conn, check_lines=False)
             seeded += 1
             logger.info("Seeded official pack '%s' v%s", result.pack_slug, result.pack_version)
         except PackConflictError:

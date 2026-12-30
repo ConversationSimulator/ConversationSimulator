@@ -7,10 +7,10 @@ Shared by ``reading.py`` (figures, moves, a deal said in words) and
 from __future__ import annotations
 
 import functools
-import re
 import unicodedata
 from typing import List
 
+from . import patterns as re
 from .spelling import in_either_spelling
 
 _QUOTES = str.maketrans({
@@ -165,10 +165,12 @@ def phrase_pattern(phrase: str) -> re.Pattern[str]:
     if not body:
         raise ValueError("says nothing for certain: every word of it may be left out")
     body = in_either_spelling(body)
+    # Every word of it is escaped, so it will compile. Installing the packs
+    # makes the phrases of every scenario there is and looks for few of them.
     if all(ord(c) < 0x250 for c in folded):
-        return re.compile(rf"(?<![a-z0-9]){body}(?![a-z0-9])")
+        return re.compile_later(rf"(?<![a-z0-9]){body}(?![a-z0-9])")
     # Scripts written without spaces have no word boundary to ask for.
-    return re.compile(body)
+    return re.compile_later(body)
 
 
 def first_wording(phrase: str) -> str:

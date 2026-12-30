@@ -24,6 +24,7 @@ from convsim_core.runtime import build_runtime
 from convsim_core.runtime.sidecar import LlamaCppSidecar
 from convsim_core.runtime.kokoro_sidecar import KokoroSidecar
 from convsim_core.runtime.supervisor import ProcessSupervisor
+from convsim_core.scenario_logic import compile_in_background
 from convsim_core.services.session_events import SessionEventBus
 from convsim_core.services.speech_jobs import SpeechRegistry
 from convsim_core.storage.database import Database
@@ -177,6 +178,10 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         # background so the first conversation after a restart works without
         # a manual step. Failures are logged; health endpoints stay truthful.
         schedule_startup_autostart(app)
+        # The rules read what people say with patterns nobody needs until someone
+        # speaks. They are compiled from here, behind whatever the app asks for
+        # first, so that neither its window nor the first reply waits for them.
+        compile_in_background()
         yield
         await app.state.speech.shutdown()
         await app.state.voice_install.shutdown()

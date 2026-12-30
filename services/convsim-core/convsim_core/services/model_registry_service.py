@@ -23,6 +23,7 @@ from convsim_core.runtime.active import find_ready_model_path
 from convsim_core.runtime.launch import registry_id_for_model_path
 from convsim_core.runtime.types import SamplingDefaults
 from convsim_core.schema_paths import get_schema
+from convsim_core.yaml_reader import safe_load
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ def load_registry_yaml(path: Path) -> dict[str, Any]:
     """Parse and return the registry YAML file."""
     try:
         with open(path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = safe_load(f)
     except yaml.YAMLError as exc:
         raise RegistryValidationError(f"Registry file is not valid YAML: {path}: {exc}") from exc
     if not isinstance(data, dict):

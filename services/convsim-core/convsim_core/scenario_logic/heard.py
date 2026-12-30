@@ -23,9 +23,9 @@ words stay as they were heard, and the character asks.
 """
 from __future__ import annotations
 
-import re
 from typing import Callable, List, Match, Optional, Pattern, Tuple
 
+from . import patterns as re
 from .amounts import (
     _AFTER_COUNT, _AFTER_NON_PRICE, _AFTER_PERCENT, _NAMED_BEFORE, _PLACED_BEFORE, SCALE_HUNDREDS, SCALE_THOUSANDS,
     _relative, find_amounts, no_money,

@@ -15,10 +15,10 @@ and is not a name by itself, is such a word: "té" and "café" are no kinds of
 from __future__ import annotations
 
 import functools
-import re
 from dataclasses import dataclass, field
 from typing import Callable, Collection, Dict, List, Mapping, Optional, Tuple
 
+from . import patterns as re
 from .bill_names import NUMBER, ONE_PERSON, QUANTITIES, Named, is_absent, items_named, name_pattern
 from .model import Order, OrderItem
 from .text import fold

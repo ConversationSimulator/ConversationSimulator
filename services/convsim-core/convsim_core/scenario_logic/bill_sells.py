@@ -10,9 +10,9 @@ and then offered ("Lo más típico son los churros. ¿Te pongo unos?"), it is so
 """
 from __future__ import annotations
 
-import re
 from typing import Collection, List, Optional, Tuple
 
+from . import patterns as re
 from .bill_absent import ELSEWHERE, IN_A_TOWN, absent_in, in_what_there_is, kinds_in, with_absent
 from .bill_asked import AROUND, OFFERS, asks_if_wanted
 from .bill_kana import ITEM_MARK, KANA_COUNT, compact, is_japanese

@@ -6,9 +6,10 @@ summary: >-
   You are a non-native English speaker who has just sat down at a busy café
   in London. Alex Chen, a friendly regular, strikes up a casual conversation.
   Practice natural English small talk, turn-taking, and keeping a conversation
-  going comfortably. The target language is English (en). Difficulty controls
-  language correction: easy = none, normal = light (implicit recasting),
-  hard = explicit correction with practice prompts.
+  going comfortably. The target language is English (en). The level sets how
+  your mistakes are handled. Warm-up: never corrected. Standard: the right
+  form turns up in the reply. Hard: one error is pointed out and you try
+  again. Adversarial: no corrections and no hints.
 player_role:
   label: Language Learner
   brief: >-
@@ -32,9 +33,9 @@ opening:
     Do you come here often?
 goals:
   player_visible:
-    - "Keep the conversation going for several turns without letting it drop"
-    - "Ask Alex at least one question to show you are interested"
-    - "Try to express yourself even when you can't find the perfect word"
+    - "Keep the chat going: say something about yourself at least twice"
+    - "Ask Alex at least one question"
+    - "If you get lost, ask Alex to repeat or explain: that counts for you, not against you"
   hidden:
     - "Alex notices whether the player picks up on conversational cues and builds on them"
     - "Alex tracks whether the player uses repair strategies such as asking for clarification or paraphrasing"
@@ -46,25 +47,38 @@ state:
       max: 100
       default: 50
       visibility: visible
-      max_delta_per_turn: 15
+      max_delta_per_turn: 10
+      description: >-
+        How well Alex and the player understand each other in English. Rises
+        when the meaning gets across; falls when the player is lost or
+        switches to another language.
     confidence:
       min: 0
       max: 100
       default: 40
       visibility: visible
       max_delta_per_turn: 10
+      description: >-
+        How confidently the player uses English. Rises with full sentences and
+        questions of their own; falls with one-word answers.
     repair_count:
       min: 0
       max: 10
       default: 0
       visibility: hidden
       max_delta_per_turn: 1
+      description: >-
+        Times the player has asked Alex to repeat, slow down or explain.
+        Counted by the simulator from the player's own words.
     vocabulary_richness:
       min: 0
       max: 100
       default: 50
       visibility: hidden
       max_delta_per_turn: 10
+      description: >-
+        How varied the player's English is. Rises with words beyond the
+        basics; falls with the same stock phrases.
 difficulty:
   default: standard
   options:
@@ -73,18 +87,32 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: Alex is patient and keeps things easy, with no corrections, just conversation.
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: Alex recasts errors naturally and keeps the chat moving at an everyday pace.
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: Alex points out one error a turn and invites you to try again, and volunteers less.
+    adversarial:
+      patience: 10
+      volatility: 85
+      disclosure: 10
+      time_pressure: 75
+      label: Adversarial
+      description: "Alex talks at full speed and in idiom, volunteers nothing, and leaves you to keep up. No corrections and no hints."
 events:
   - id: comprehension_low
+    label: Alex is making it easier to follow
     when:
       type: variable_below
       variable: comprehension
@@ -96,6 +124,7 @@ events:
       relaxed and warm — you want them to feel comfortable, not pressured.
     repeat: false
   - id: repair_strategy_used
+    label: Alex is happy to say it again
     when:
       type: variable_above
       variable: repair_count
@@ -107,15 +136,20 @@ events:
       forward warmly.
     repeat: true
   - id: confidence_building
+    label: Alex is talking more freely with you
     when:
       type: variable_above
       variable: confidence
       threshold: 70
     npc_instruction: >-
-      The player is engaging well. Be more spontaneous — share something
-      slightly personal about yourself, use a British idiom, or ask a
-      more open-ended question about their life or plans in London.
+      The player is engaging well. Be more spontaneous: use a British idiom,
+      or add something slightly personal to what the RULING has you say. What
+      you ask, if anything, is in the RULING.
     repeat: false
+# How it ends. The chat runs its stages (logic.stages below) and is a success
+# only if the player asked Alex a question and said something about themselves
+# twice: the success condition here never fires on the meter. The failure
+# condition still does: comprehension under its threshold ends the chat early.
 ending_conditions:
   success:
     type: variable_above
@@ -129,3 +163,151 @@ response_style:
   max_words: 80
   verbosity: moderate
   formality: casual
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Alex steers the chat through five small-talk beats: hello, about you,
+    about Alex, plans, goodbye. Whether it counts as a real conversation is
+    a checklist: you asked Alex a question, and you said something about
+    yourself at least twice.
+  explain:
+    - "Alex led the chat through the same beats every time: hello, a question about you, something about Alex with a gap left for you, your plans, and goodbye."
+    - "It counted as a real conversation only with two things done: a question asked of Alex, and something said about yourself on at least two of your turns."
+    - "When Alex talked about themselves they asked nothing, on purpose: that gap was yours to fill with a question."
+    - "You could leave early: once Alex had told you something about themselves, your goodbye ended the chat, and it counted as it stood."
+    - "Asking Alex to repeat or explain never counted against you."
+    - "Comprehension and Confidence are how the chat felt. They set how simply Alex speaks. Comprehension under 20 ended the chat early; nothing else about them decided the outcome."
+  npc_rules:
+    - "Ask at most one question in a reply, and only when the RULING has you ask one."
+    - "Keep it everyday: no politics, no money, nothing about the player's accent or mistakes beyond the correction style in force."
+  moves:
+    - id: asked_question
+      label: Asked Alex a question
+      description: >-
+        The player's latest line asks Alex a question of their own about
+        Alex, the café or London. Asking Alex to repeat or explain does not
+        count.
+      detect:
+        question: true
+        model: true
+    - id: shared
+      label: Said something about themselves
+      description: >-
+        The player's latest line says something about themselves in a full
+        sentence: where they are from, what they do, what they like, what
+        they are doing in London. A bare "yes", "no" or "me too" does not
+        count.
+      detect:
+        model: true
+    - id: repaired
+      label: Asked Alex to repeat or explain
+      detect:
+        phrases:
+          - say that again
+          - can you repeat
+          - could you repeat
+          - repeat that
+          - more slowly
+          - speak slower
+          - slow down
+          - what does
+          - what do you mean
+          - i don't understand
+          - i do not understand
+          - didn't understand
+          - didn't catch
+          - pardon
+    - id: said_goodbye
+      label: Said goodbye
+      detect:
+        # A goodbye ends the chat, so only a real one counts: not "nice to
+        # meet you", "I see you are drawing" or "I have to go to work".
+        phrases:
+          - goodbye
+          - good bye
+          - bye
+          - see you (around|later|soon|again|tomorrow|next time|next week|another time|then)
+          - (nice|lovely|good|great) (talking|chatting|speaking) (to|with) you
+          - (nice|lovely|good|great) meeting you
+          - it was (so|really|very|) (nice|lovely|good|great) to (meet|talk|chat|speak)
+          - take care
+          - have a (good|nice|lovely|great) (day|one|evening|weekend|morning|afternoon|rest)
+          - i (should|must|have to|need to|better|had better) (go|run|leave|get going|be going|be off)
+          - (i've|i have|i) got to (go|run|leave|get going)
+          - (i'd|i) better (go|run|leave|get going|be off)
+        without:
+          - take care of
+          - (did|do|does) you have a
+          - (go|run|leave) (to|for|with|there|home early|on|in|by|see|and see|shopping)
+          - (have to|need to|must|should|got to) (go|run|leave) (every|each|at|on|early)
+  stages:
+    - id: hello
+      label: Saying hello
+      instruction: >-
+        Alex has just sat down and asked whether the player comes here
+        often. React to their answer in a friendly sentence.
+      advance_on: [any_reply]
+    - id: about_you
+      label: About you
+      instruction: >-
+        React to what the player said in a friendly sentence. Then ask
+        where they are from, or what brings them to London.
+      follow_up: >-
+        Pick up one thing from the player's answer and ask one follow-up
+        question about it. Keep your sentences short.
+      advance_on: [said_goodbye, any_reply]
+      after_replies: 2
+      counts_earlier: true
+    - id: about_alex
+      label: About Alex
+      instruction: >-
+        Share one small thing about yourself: you are a graphic designer,
+        you live round the corner, and you come here most mornings to
+        sketch. Ask no question this time: leave the player room to ask
+        one. If they are leaving, say a short goodbye with it.
+      follow_up: >-
+        If the player asked something, answer it. If they did not, mention
+        one more small thing about your morning. Still no question from
+        you.
+      advance_on: [said_goodbye, asked_question, any_reply]
+      after_replies: 2
+    - id: plans
+      label: Plans
+      instruction: >-
+        Answer the player's question if they just asked one. Then ask what
+        they are doing later today or at the weekend.
+      follow_up: >-
+        React to their plans, and recommend one thing nearby: the flower
+        market on Columbia Road on a Sunday morning.
+      advance_on: [said_goodbye, any_reply]
+      after_replies: 2
+      counts_earlier: true
+    - id: goodbye
+      label: Saying goodbye
+      instruction: >-
+        Say you had better get back to work, and that it was lovely to
+        chat.
+      advance_on: [said_goodbye, any_reply]
+      counts_earlier: true
+      ends: success
+  show_stages: true
+  success_requires:
+    - asked_question
+    - move: shared
+      at_least: 2
+  endings:
+    success:
+      label: A proper chat
+      text: You kept a friendly conversation going from hello to goodbye.
+      line:
+        - "Lovely chatting with you. See you around, I hope!"
+        - "Really nice to meet you. Enjoy the rest of your day!"
+    failure:
+      label: The chat ran out
+      text: The conversation reached goodbye with part of it left undone.
+      line:
+        - "Right, I'd better get on. Nice to meet you!"
+        - "Well, I should get back to work. Take care!"
+  meters:
+    repair_count:
+      count: repaired

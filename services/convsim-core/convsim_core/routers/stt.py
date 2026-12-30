@@ -8,6 +8,8 @@ from typing import Literal
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
+from convsim_core.routers.sessions import session_logic
+from convsim_core.scenario_logic import heard_figures, heard_order
 from convsim_core.stt.types import SttError, SttHealth, SttRequest, SttUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -77,6 +79,28 @@ def _save_audio_locally(data: bytes, audio_format: str, data_dir: str) -> None:
         logger.warning("Failed to save raw audio to disk", exc_info=True)
 
 
+def _as_it_was_said(
+    request: Request, session_id: str | None, transcript: str, language: str | None
+) -> str:
+    """The transcript with what the speech engine writes for another thing put right.
+
+    "Thirteen eight" comes back as "13/8", which is another figure altogether
+    (``scenario_logic.heard``), and "quita la tostada" as "quítala tostada"
+    (``scenario_logic.heard_order``). Without a session, or in one with
+    nothing to negotiate and no bill, the transcript stays as it is; so it
+    does when anything goes wrong here, because words that were heard are
+    worth more than tidy ones.
+    """
+    if not session_id:
+        return transcript
+    try:
+        logic = session_logic(request, session_id)
+        return heard_order(heard_figures(transcript, logic), logic, language)
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not put a transcript of session %s right", session_id)
+        return transcript
+
+
 @router.get("/api/stt/health", response_model=SttHealthResponse)
 async def stt_health(request: Request) -> SttHealthResponse:
     """Return availability status of the configured STT worker.
@@ -94,14 +118,19 @@ async def upload_audio(
     request: Request,
     audio: UploadFile = File(...),
     language: str | None = Form(None),
+    session_id: str | None = Form(None),
 ) -> SttUploadResponse:
-    """Accept a local audio recording and return a transcript via whisper.cpp.
+    """Accept a local audio recording and return its transcript.
 
     Audio is processed locally and never sent to remote services. If the STT
     runtime or model is unavailable, the endpoint returns status='unavailable'
     with a null transcript (text-only fallback) rather than an HTTP error.
     The optional `language` form field passes a BCP-47 / whisper language code
-    from scenario setup to the STT worker when provided.
+    from scenario setup to the STT worker when provided. The optional
+    `session_id` says which conversation the recording belongs to: where that
+    one is a negotiation, prices said short ("thirteen eight") are written in
+    full in the transcript ("13,800"), and where it is an order in Spanish,
+    "quítala tostada" is written "quita la tostada".
     """
     app_settings = request.app.state.app_settings
 
@@ -126,7 +155,7 @@ async def upload_audio(
             SttRequest(audio=data, audio_format=audio_format, language=language)
         )
         return SttUploadResponse(
-            transcript=result.transcript,
+            transcript=_as_it_was_said(request, session_id, result.transcript, language or result.language),
             status="ok",
             language=result.language,
             confidence=result.confidence,

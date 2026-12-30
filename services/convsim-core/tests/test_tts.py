@@ -77,6 +77,11 @@ def test_approved_voices_include_us_and_gb_locales():
     assert "en-GB" in locales
 
 
+@pytest.mark.parametrize("language", ["es", "fr"])
+def test_the_languages_taught_have_a_native_voice(language):
+    assert [v for v in APPROVED_VOICES.values() if v.locale.startswith(language)]
+
+
 def test_all_approved_voice_ids_pass_validation():
     for voice_id in APPROVED_VOICES:
         info = validate_voice_id(voice_id)

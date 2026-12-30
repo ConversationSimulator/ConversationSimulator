@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import App from '../App'
 
@@ -63,6 +63,50 @@ function renderAt(initialPath: string) {
   )
 }
 
+describe('App shell — setup left unfinished', () => {
+  const unfinished = (...missing: string[]) => ({
+    kind: 'incomplete', missing, onboarding_outcome: { outcome: 'completed-with-model', recorded_at: '2026-12-28' },
+  })
+
+  it('says so above every screen', async () => {
+    mockSetupStatus(unfinished('llm-present'))
+    renderAt('/library')
+    expect(await screen.findByRole('status', { name: /finish setup/i })).toBeInTheDocument()
+  })
+
+  it('leaves it to Home, where getting the model ready is the first thing on the page', async () => {
+    mockSetupStatus(unfinished('llm-present'))
+    renderAt('/')
+    // Let the answer arrive and be drawn before saying the banner is not there.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(screen.getByRole('heading', { name: /conversation simulator/i })).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: /finish setup/i })).not.toBeInTheDocument()
+  })
+
+  it('leaves it to the model manager too, which is where its button leads', async () => {
+    mockSetupStatus(unfinished('llm-present'))
+    renderAt('/model-manager')
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(screen.queryByRole('status', { name: /finish setup/i })).not.toBeInTheDocument()
+  })
+
+  it('stops saying so on the next page once setup is finished', async () => {
+    const answer = unfinished('llm-present')
+    mockSetupStatus(answer)
+    renderAt('/settings')
+    expect(await screen.findByRole('status', { name: /finish setup/i })).toBeInTheDocument()
+    mockSetupStatus({ ...answer, kind: 'ready', missing: [] })
+    fireEvent.click(screen.getByRole('link', { name: /^support$/i }))
+    await waitFor(() => expect(screen.queryByRole('status', { name: /finish setup/i })).not.toBeInTheDocument())
+  })
+
+  it('still says so on Home when it is something else that is missing', async () => {
+    mockSetupStatus(unfinished('packs-seeded'))
+    renderAt('/')
+    expect(await screen.findByRole('status', { name: /finish setup/i })).toBeInTheDocument()
+  })
+})
+
 describe('App shell', () => {
   it('renders Home screen at /', () => {
     renderAt('/')
@@ -83,7 +127,9 @@ describe('App shell', () => {
   it('renders Conversation at /conversation/:id', () => {
     renderAt('/conversation/sess-001')
     expect(screen.getByRole('heading', { name: /conversation/i })).toBeInTheDocument()
-    expect(screen.getByText(/sess-001/)).toBeInTheDocument()
+    // The session id is a technical-wording detail now (issue #501 §2), so the
+    // route is identified by the screen it mounted, not by the id in its header.
+    expect(screen.getByTestId('conversation-page')).toBeInTheDocument()
   })
 
   it('renders Debrief at /debrief/:id', () => {
@@ -111,13 +157,13 @@ describe('App shell', () => {
   it('shows healthy status when backend returns ok', async () => {
     mockFetch({ status: 'ok' })
     renderAt('/')
-    expect(await screen.findByText('Local runtime: Ready')).toBeInTheDocument()
+    expect(await screen.findByText('AI engine: Ready')).toBeInTheDocument()
   })
 
   it('shows unavailable status when backend is unreachable', async () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('Network error'))))
     renderAt('/')
-    expect(await screen.findByText('Local runtime: Unavailable')).toBeInTheDocument()
+    expect(await screen.findByText('AI engine: Unavailable')).toBeInTheDocument()
   })
 })
 

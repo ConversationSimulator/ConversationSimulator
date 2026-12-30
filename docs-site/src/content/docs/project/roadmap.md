@@ -49,6 +49,97 @@ criteria.
 
 ## Status
 
+> Live status lives on the **[delivery board](https://github.com/orgs/outrightmental/projects/12)** — every issue this project has ever
+> shipped, organized into phases, with the open backlog extending from there. The
+> snapshot below is narrative; the board is the record.
+
+### Now — the demo's first conversation (v0.4 — Demo, milestone due Nov 21, 2026)
+
+The target for the free demo: a player sits down and, surprisingly soon, is
+talking out loud with a believable character. A walk from a fresh profile on
+2026-11-16 measured the gap and set this list, in order of what it costs the
+player:
+
+- **The graphics card does the work:** the shipped engine ran on the
+  processor only, so on a laptop with a capable graphics card the first reply
+  took 55 s. The graphics-card engine now ships beside the processor one and
+  is used by default, with a fallback (#530, #531, v0.4.10: the first words
+  in under a second on that laptop); what remains is verifying it on the
+  other hardware rows (#532)
+- **Replies start in seconds:** the prompt is laid out for the engine's cache
+  and read ahead while the player listens (#524, #525), the character starts
+  speaking with the first sentence (#544, #533), and each turn writes less
+  (#543)
+- **Voice arrives with the model:** first run offers voice, ticked, beside
+  "Set me up" (#464), and voice is confirmed in the packaged builds on all
+  three platforms (#534)
+- **Believable characters:** the D-05 gate played on reference hardware
+  (#580), an ending that agrees with what the character said (#586), and an
+  output check that stops rejecting innocent lines (#526)
+- **On the store:** the demo's Steam artwork (#551), then the demo set live
+  (#495)
+
+### Next — v1.0 Paid launch (milestone due Nov 28, 2026)
+
+The $9.99 Steam edition goes live. Grouped by what it changes for the player:
+
+- **Replies start sooner:** one honest speed definition replaces the conflicting targets (#522, #520)
+- **The engine fits the machine:** settings take effect (#529), the engine tunes itself (#521, #535, #536), and Ollama gets the selected model (#528)
+- **Turns never go wrong twice:** a turn never runs twice and keeps the player's words on failure (#541), a reply can be stopped (#540), output repair is non-blocking (#527)
+- **Reply speed is the player's choice:** one control with plain presets, changeable mid-conversation and shown before the start (#546, #547, #548)
+- **A real-model gate in CI:** the nightly conversation runs the engine players run and gates turn-speed regressions (#457, #542)
+- **Store and business:** the $9.99 registration and premium DLC (#361, #364, #366), the real store URL on the download page (#362), the full achievement set (#494), and copy that calls them simulated characters (#595)
+- **Housekeeping before launch:** everything the app writes under the data root (#562), the Windows developer setup (#564), First Words defined once (#553), the Steam promote workflow (#576)
+- **Launch epics:** public beta readiness (#315) and the signature experience (#316)
+
+### Then — v1.1 Post-launch (milestone due Jan 16, 2027)
+
+Off the demo's path, deliberately: auto-update (#461), the accessibility audit (#462), performance targets on reference hardware (#463), the community pack browser and pack signing (#465, #466), Flyting (#454), NPCs that escalate and eject a saboteur (#552), an Intel build of the macOS depot (#575), short model names (#555), what this computer can run (#537), per-reply speed (#549), the debrief as a continuation of the conversation (#545), the turn-speed epic (#518), the whole conversation kept as chat turns (#596), and small setup inconsistencies (#566).
+
+### Done — shipped in v0.4.1 to v0.4.10
+
+- [x] The demo characters hold a conversation: replayable D-05 gate, prompt rules, rewritten characters, the rubric end to end, state and events driving the turn, a repetition guard, and the Qwen3-4B-Instruct-2507 starter (#581, #578)
+- [x] Voice installs with one click from inside the app, in the demo too (#487, #582), and can be removed from Settings
+- [x] The reply's text never waits for its voice (#533), and each character has a voice of their own (#583)
+- [x] A conversation ends on a closing line, not on a question the player cannot answer (#586, in part)
+- [x] Repeats are caught in Japanese, which has no spaces between words
+- [x] The full game plays the official pack version of every conversation a pack defines
+- [x] The prompt is laid out for the engine's cache and read ahead while the player listens; the character speaks while the rest of the reply is still being written (#524, #525, #544)
+- [x] First run offers voice beside "Set me up", downloading alongside the model (#464)
+- [x] The graphics card writes the replies, falling back to the processor when it cannot, and every engine download is checked against a pinned SHA-256 (#530, #531)
+
+### Done — shipped in v0.4.0
+
+- [x] The reply arrives as it is written: sentence-by-sentence streaming over a WebSocket served by convsim-core, with released text committed (#538)
+- [x] The wait says what it is doing: staged turn panel, reading bar, reply-start estimate from this machine's measured speeds (#539)
+- [x] Every turn records what it cost: engine timings, stage times, extra calls, rolling speeds endpoint (#519)
+- [x] The engine launches for one conversation: one slot, registry context size, 256-token batches, 1 GiB prompt cache bound (#523)
+- [x] The first session explains itself: resume, reply speed, plain wording, meter clarity, whole-turn counting (#501)
+- [x] The Conversation Brief leads with the mission: numbered goals, two decisions, the mechanical settings in one card (#500, building on #486)
+- [x] The demo has its own icon set and Steamworks icons (#499)
+- [x] Copy diagnostics works on macOS; a rejected request names the field (#508)
+- [x] Model downloads show the real model folder and offer Retry when the connection drops (#568)
+- [x] Slow turns wait instead of failing; convsim-core runs as a supervised sidecar and shuts down its whole process tree (#489, #456, #485)
+- [x] Screenshots and a demo recording from a real local-model session (#455); diagnostics name the release version (#490); tracker structure declared and validated in CI (#491)
+- [x] The store copy, QA matrix, depot template and publishing docs say the macOS build is Apple Silicon only, and CI fails if they claim Intel again (#563; Intel tracked in #575)
+- [x] README, website and docs stop stating a pack count that drifts, stop claiming Steam Deck Verified, name the AppImage the build produces, and describe the desktop app's data folder (#565)
+- [x] Screenshots and the README demo recording recaptured from a real local-model session on the v0.4 conversation screen (#554)
+- [x] The free demo edition — one model, five curated conversations, its own Steam app — is built from this release (#495)
+
+### Done — the v0.3 onboarding overhaul (shipped through v0.2.x; v0.3.0 was never tagged)
+
+- [x] Onboarding overhaul — first conversation in 60 seconds, zero error walls (#388)
+  - Welcome screen: "Set me up" vs "Try it right now" (two-card, one decision)
+  - Play while it downloads: scripted tutorial starts in < 15 s, real model arrives in background
+  - One-click resumable install pipeline (engine → model → verify → warmup → packs)
+  - Windows native engine provisioning — no WSL2 required
+  - Self-healing checks: auto-fixable failures silent, remediation cards only for genuine user decisions
+  - Dead-loop fixed: no fix action ever redirects back to Welcome
+  - Server-authoritative setup state (`GET /api/setup/status`)
+  - Voice invite deferred to after first real AI conversation
+  - Setup docs describe the actual shipped UI; CI drift-prevention check enforces it
+  - Onboarding e2e suite (P1–P8 wiped-profile journeys) as merge and release gate
+
 ### Done — shipped in v0.1.0-alpha.1
 
 - [x] Monorepo skeleton — directory structure, licensing, tooling
@@ -76,7 +167,7 @@ criteria.
 ### Remaining polish — before Milestone 1 tag
 
 - [x] Real UI screenshots and demo recording, captured from a local-model playthrough
-- [ ] Desktop app with bundled backend (Tauri sidecar for `convsim-core`)
+- [x] Desktop app with bundled backend (Tauri sidecar for `convsim-core`)
 - [x] Automated real-model CI smoke test
 
 ### Post-alpha — Milestone 2+
@@ -155,5 +246,5 @@ must not compromise offline-first, local-model, or open-source principles.
 - [Privacy and data policy](/trust/privacy/) — what stays local and how to verify it
 - [Steam edition roadmap](/dev/steam-roadmap/) — release principles, release train, and platform targets for the paid ($9.99) Steam edition
 - [Steam MVP scope and release gates](/dev/steam-mvp-scope/) — minimum playable release features, optional targeted features, pass/fail gates, and post-launch deferrals
-- [GitHub Milestones](https://github.com/outrightmental/ConversationSimulator/milestones) — issue tracking
+- [GitHub Milestones](https://github.com/ConversationSimulator/ConversationSimulator/milestones) — issue tracking
 - [Full specification](/reference/spec/) — technical requirements per milestone

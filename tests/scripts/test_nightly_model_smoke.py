@@ -534,6 +534,7 @@ def _turn(**overrides: object) -> dict:
         "model_generated": True,
         "npc_excerpt": "Tell me more about that platform.",
         "used_fallback": False,
+        "engine_line": False,
     }
     turn.update(overrides)
     return turn
@@ -705,6 +706,38 @@ class TestEvaluateTurns:
         assert failures == []
         assert len(warnings) == 2
 
+    def test_one_line_of_the_engines_own_only_warns(self) -> None:
+        failures, warnings = smoke.evaluate_turns(
+            [_turn(engine_line=True), _turn(turn_number=2)]
+        )
+        assert failures == []
+        assert any("replaced 1 of 2" in w for w in warnings)
+        assert not any("fell back" in w for w in warnings)
+
+    def test_a_conversation_of_the_engines_own_lines_fails(self) -> None:
+        # used_fallback is false on every turn and every line is non-empty, and
+        # nothing the model said was heard.
+        failures, _ = smoke.evaluate_turns(
+            [_turn(engine_line=True), _turn(turn_number=2, engine_line=True)]
+        )
+        assert len(failures) == 1
+        assert "The engine replaced all 2" in failures[0]
+
+    @pytest.mark.parametrize("other", ["used_fallback", "replayed_opening"])
+    def test_engine_lines_count_towards_the_composed_failure(self, other: str) -> None:
+        failures, _ = smoke.evaluate_turns(
+            [_turn(engine_line=True), _turn(turn_number=2, **{other: True})]
+        )
+        assert len(failures) == 1
+        assert "Not one of the 2" in failures[0]
+
+    def test_missing_parse_events_warn_that_the_engine_line_check_did_not_run(self) -> None:
+        turn = _turn()
+        del turn["engine_line"]
+        failures, warnings = smoke.evaluate_turns([turn, _turn(turn_number=2)])
+        assert failures == []
+        assert any("engine-line check did not run" in w and "1 of 2" in w for w in warnings)
+
     def test_the_composed_check_does_not_double_report_all_fallbacks(self) -> None:
         turns = [_turn(used_fallback=True), _turn(turn_number=2, used_fallback=True)]
         failures, _ = smoke.evaluate_turns(turns)
@@ -747,11 +780,66 @@ class TestEvaluateTurns:
         assert warnings == []
 
 
+class TestReadParseEvents:
+    """Whose words the player got, from the engine's own account of the turn."""
+
+    @staticmethod
+    def _read(*events: tuple) -> dict:
+        return smoke._read_parse_events(
+            [{"event_type": t, "category": None, "reason": r} for t, r in events]
+        )
+
+    def test_a_clean_turn_is_the_models(self) -> None:
+        assert self._read() == {
+            "parse_events": [], "output_unreadable": False, "engine_line": False,
+        }
+
+    @pytest.mark.parametrize("event", sorted(smoke.ENGINE_LINE_EVENTS))
+    def test_a_replaced_reply_is_the_engines(self, event: str) -> None:
+        said = self._read(("logic_violation_detected", "x"), (event, "y"))
+        assert said["engine_line"] is True
+        assert said["output_unreadable"] is False
+        assert said["parse_events"][1] == {"event_type": event, "reason": "y"}
+
+    def test_unreadable_output_is_a_fallback_whoever_filled_in(self) -> None:
+        said = self._read(("safe_fallback_used", "both failed"), ("logic_line_used", "stands in"))
+        assert said["output_unreadable"] is True
+        assert said["engine_line"] is False, "one turn, one cause"
+
+    def test_a_repair_that_kept_some_of_the_reply_is_still_the_models(self) -> None:
+        kept = "the sentences that obeyed the ruling were kept and the ruling's line finished them"
+        none = "no sentence obeyed the ruling; its own line was used"
+        assert self._read(("logic_reply_repaired", kept))["engine_line"] is False
+        assert self._read(("logic_reply_repaired", none))["engine_line"] is True
+
+    @pytest.mark.parametrize(
+        "event",
+        ["logic_line_added", "logic_reply_put_right", "logic_reply_cut", "logic_retry_kept",
+         "closing_line_added", "repetition_trimmed", "structural_repair_success"],
+    )
+    def test_a_reply_the_engine_only_touched_is_still_the_models(self, event: str) -> None:
+        assert self._read((event, "x"))["engine_line"] is False
+
+    @pytest.mark.parametrize("events", [None, "nope", {}])
+    def test_an_unreadable_list_proves_nothing(self, events: object) -> None:
+        assert smoke._read_parse_events(events) == {}
+
+    def test_the_engine_still_uses_these_names(self) -> None:
+        # Matched by name against another package's output: a rename there would
+        # quietly turn the check off.
+        pipeline = (REPO_ROOT / "services/convsim-core/convsim_core/services/turn_pipeline.py"
+                    ).read_text(encoding="utf-8")
+        parser = (REPO_ROOT / "packages/prompt-composer/src/convsim_prompt/turn_output.py"
+                  ).read_text(encoding="utf-8")
+        for name in {smoke.UNREADABLE_OUTPUT_EVENT, smoke.REPAIRED_EVENT} | smoke.ENGINE_LINE_EVENTS:
+            assert f'"{name}"' in pipeline + parser, name
+        assert f'"{smoke.REPAIRED_WHOLE_REASON}; its own line was used"' in pipeline
+
+
 class TestReplaysOpening:
     """Reciting the authored opening is real model output that is not a reply.
 
-    Every nightly run of the previous single-turn harness logged an NPC reply
-    whose leading characters were byte-identical to the scenario's
+    Every nightly up to 2026-11-11 logged an NPC reply whose leading characters were byte-identical to the scenario's
     ``opening_npc_says``. ``used_fallback`` stays false for those turns — the
     utterance is neither empty nor the canned safe one — so without this check
     "the model produced real NPC turns" rests on the reply being non-empty.
@@ -839,6 +927,7 @@ class TestReplaysOpening:
 def _debrief(**overrides: object) -> dict:
     doc = {
         "scores": {"structure": 56.0, "evidence": 48.0},
+        "dimension_names": {"structure": "Structure", "evidence": "Evidence", "tone": "Tone"},
         "overall_score": 52.0,
         "summary": "You gave concrete examples but hedged on the trade-off question.",
         "turning_points": [{"turn_number": 2, "description": "d", "impact": "i"}],
@@ -865,25 +954,16 @@ class TestEvaluateDebrief:
         assert any("not numeric" in f for f in failures)
 
     def test_unscored_debrief_carries_its_own_note_not_the_class_remedy(self) -> None:
-        # The scores come only from rubric_observations the model volunteers,
-        # and nothing in the prompt asks for them (the built-in scenario defines
-        # no rubric and no prompt layer names one), so an empty array satisfies
-        # the turn schema. `pipeline`'s stock advice — inspect the per-turn
-        # used_fallback flags — would send triage hunting a parse failure that
-        # never happened, so the failure has to carry its own note.
+        # `pipeline`'s stock advice, inspect the per-turn flags, would send triage
+        # hunting a parse failure that need not have happened.
         failures, _ = smoke.evaluate_debrief(_debrief(scores={}))
         no_scores = next(f for f in failures if "no rubric dimension scores" in f)
         assert smoke.UNSCORED_DEBRIEF_NOTE in no_scores
         assert "real-model-smoke.md" in no_scores
 
     def test_no_observations_anywhere_is_named_and_still_worth_chasing(self) -> None:
-        # The run checked, and the model volunteered nothing to score: the
-        # failure can state that outright instead of listing both possibilities.
-        # It must not go on to excuse itself, though — the thin prompt coverage
-        # makes this reachable, but the real starter model answers the schema's
-        # bare hint on every turn, so a run that hits it changed something. A
-        # note that read "product gap, not a regression" would close the
-        # investigation the nightly exists to open.
+        # The run checked, and nothing judged any dimension: the failure can
+        # state that outright, and must not excuse itself.
         failures, _ = smoke.evaluate_debrief(
             _debrief(scores={}), rubric_observations_seen=0
         )
@@ -892,15 +972,11 @@ class TestEvaluateDebrief:
         assert smoke.UNSCORED_DEBRIEF_NOTE in no_scores
         assert smoke.UNSCORED_WITH_OBSERVATIONS_NOTE not in no_scores
         assert "not the normal outcome" in no_scores
-        assert "before writing this off" in no_scores
+        assert "dimension_bands" in no_scores
 
     def test_a_zero_caused_by_fallbacks_is_not_blamed_on_rubric_prompting(self) -> None:
-        # A turn that fell back carries the canned safe utterance and an empty
-        # rubric_observations list whatever the prompt asked for, so this zero
-        # says nothing about rubric coverage. UNSCORED_DEBRIEF_NOTE would send
-        # triage after "the OUTPUT_SCHEMA layer, the starter model pin,
-        # sampling" while the fallback failure in the same verdict points
-        # somewhere else entirely.
+        # Such a turn carries no observations whatever the prompt asked for, so
+        # this zero says nothing about what reaches the model.
         failures, _ = smoke.evaluate_debrief(
             _debrief(scores={}), rubric_observations_seen=0, turns_all_fell_back=True
         )
@@ -937,8 +1013,7 @@ class TestEvaluateDebrief:
     def test_observations_that_never_reached_the_debrief_are_a_regression(self) -> None:
         # The opposite case, and the one the harness exists to catch: the turns
         # returned observations and the debrief scored nothing, so the model did
-        # its part and the debrief engine dropped the result. Printing the
-        # "nothing asked the model for them" note here would excuse a real bug.
+        # its part and the debrief engine dropped the result.
         failures, _ = smoke.evaluate_debrief(
             _debrief(scores={}), rubric_observations_seen=4
         )
@@ -1006,8 +1081,8 @@ class TestEvaluateDebrief:
         fallback = next(w for w in warnings if "fallback" in w)
         # The debrief is generated once, so a fallback means no model-written
         # debrief prose was produced at all and this is the only job that would
-        # notice. The run still passes -- the scores do not come from this
-        # generation -- so the warning has to say what the green verdict did not
+        # notice. The run still passes -- the turns' observations score the rubric
+        # without this generation -- so the warning has to say what the green verdict did not
         # prove, or the limitation is invisible.
         assert "proves nothing about real-model debrief generation" in fallback
         assert "Recurring across nightlies" in fallback
@@ -1018,38 +1093,38 @@ class TestEvaluateDebrief:
         assert any("turning points" in w for w in warnings)
 
 
+    def test_a_debrief_without_a_rubric_fails(self) -> None:
+        for names in ({}, None):
+            failures, _ = smoke.evaluate_debrief(_debrief(dimension_names=names))
+            assert any("rubric did not load" in f for f in failures)
+
+    def test_a_dimension_the_rubric_does_not_declare_fails(self) -> None:
+        # Issue #578: the model used to make the ids up, and the debrief scored them.
+        failures, _ = smoke.evaluate_debrief(_debrief(scores={"structure": 50.0, "charm": 60.0}))
+        assert failures == ["Debrief scored dimensions the rubric does not declare: ['charm']"]
+
+    def test_a_dimension_nobody_judged_may_be_missing(self) -> None:
+        assert smoke.evaluate_debrief(_debrief(scores={"structure": 50.0}, overall_score=50.0)) == ([], [])
+
+
 class TestUnscoredDebriefRemedyIsStillTrue:
-    """The unscored-debrief note explains *why* nothing asks for observations.
+    """The unscored-debrief notes name product source this harness does not import."""
 
-    That explanation is the whole value of the note -- it is what keeps triage
-    off the two wrong tracks (a parse failure, or a different scenario) -- and it
-    is a claim about product source this harness does not import. If the product
-    grows a rubric route into the turn prompt, the note starts handing out advice
-    for a weakness that no longer exists, and nothing else in this file notices.
-    """
+    def test_the_turn_prompt_names_the_rubric(self) -> None:
+        layers = (REPO_ROOT / "packages/prompt-composer/src/convsim_prompt/layers.py"
+                  ).read_text(encoding="utf-8")
+        assert "def build_rubric_layer(" in layers
 
-    _PROMPT_SRC = REPO_ROOT / "packages" / "prompt-composer" / "src" / "convsim_prompt"
+    def test_the_debrief_scores_from_bands_and_from_the_stored_raw_output(self) -> None:
+        engine = (REPO_ROOT / "services/convsim-core/convsim_core/services/debrief_engine.py"
+                  ).read_text(encoding="utf-8")
+        assert '_parse_rubric_observations(turn["raw_output_json"])' in engine
+        assert "_compute_scores(npc_turn_rows, rubric, dimension_bands)" in engine
 
-    def test_no_prompt_layer_names_a_rubric_dimension(self) -> None:
-        layers = (self._PROMPT_SRC / "layers.py").read_text(encoding="utf-8")
-        assert "rubric" not in layers.lower(), (
-            "a prompt layer now mentions a rubric, so UNSCORED_DEBRIEF_NOTE's "
-            "'no prompt layer names the rubric dimensions' may no longer hold"
-        )
-
-    def test_a_scenario_cannot_carry_a_rubric_into_the_turn_prompt(self) -> None:
-        # Why the note must NOT say "or play a scenario that defines one": the
-        # official job-interview-basic pack's behavioral_interview does define a
-        # rubric, and composing a turn prompt from it would change nothing,
-        # because the dataclass the composer is handed has nowhere to put it.
-        types_src = (self._PROMPT_SRC / "types.py").read_text(encoding="utf-8")
-        start = types_src.index("class ScenarioData:")
-        body = types_src[start:types_src.index("\n@", start)]
-        assert "rubric" not in body.lower(), (
-            "ScenarioData now carries a rubric, so a rubric-defining scenario may "
-            "reach the turn prompt after all -- revisit UNSCORED_DEBRIEF_NOTE and "
-            "the 'Unscored debrief' section of docs/real-model-smoke.md"
-        )
+    def test_the_scenario_played_declares_a_rubric(self) -> None:
+        # The full edition plays the official pack's version of an id a pack defines.
+        scenario = REPO_ROOT / "packs/official/job-interview-basic/scenarios" / f"{smoke.SCENARIO_ID}.yaml"
+        assert "\nrubric:" in scenario.read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -2076,7 +2151,7 @@ def _fake_core(debrief: dict, *, debug_turns: list | None = None, turn: dict | N
         if url.endswith("/debug"):
             return {"turns": debug_turns if debug_turns is not None else [
                 {"turn_number": n, "used_fallback": False,
-                 "used_native_structured_output": True}
+                 "used_native_structured_output": True, "parse_events": []}
                 for n in range(1, len(smoke.SCRIPTED_PLAYER_TURNS) + 1)
             ]}
         if url.endswith("/end"):
@@ -2228,6 +2303,42 @@ class TestRunSmokeOrchestration:
         # Recorded per turn, so triage can see which turns did it without
         # re-reading the excerpts.
         assert all(t["replayed_opening"] for t in results["turns"][1:])
+
+    def _run_with_events(
+        self, staged_model, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, events: list
+    ) -> tuple[int, dict]:
+        models_dir, model_id, digest = staged_model
+        monkeypatch.setattr(smoke, "_request_json", _fake_core(_debrief(), debug_turns=[
+            # As the engine reports a turn it answered itself: used_fallback false.
+            {"turn_number": n, "used_fallback": False,
+             "used_native_structured_output": True, "parse_events": events}
+            for n in range(1, len(smoke.SCRIPTED_PLAYER_TURNS) + 1)
+        ]))
+        report = tmp_path / "report.json"
+        code = smoke.run_smoke(model_id, 20.0, report, model_sha256=digest, models_dir=models_dir)
+        return code, json.loads(report.read_text(encoding="utf-8"))
+
+    def test_a_conversation_the_engine_wrote_does_not_pass(
+        self, staged_model, fake_servers, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        events = [{"event_type": "logic_line_used", "category": "scenario_logic", "reason": "why"}]
+        code, results = self._run_with_events(staged_model, monkeypatch, tmp_path, events)
+        assert code == smoke.EXIT_CODES[smoke.FailureClass.PIPELINE]
+        assert any("The engine replaced all" in f for f in results["failures"])
+        assert results["turns"][1]["parse_events"] == [
+            {"event_type": "logic_line_used", "reason": "why"}
+        ]
+
+    def test_unreadable_output_is_a_fallback_even_when_the_scenario_filled_in(
+        self, staged_model, fake_servers, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        events = [{"event_type": "safe_fallback_used", "reason": "unreadable"},
+                  {"event_type": "logic_line_used", "reason": "stands in"}]
+        code, results = self._run_with_events(staged_model, monkeypatch, tmp_path, events)
+        assert code == smoke.EXIT_CODES[smoke.FailureClass.PIPELINE]
+        assert all(t["used_fallback"] for t in results["turns"][1:])
+        assert any("fell back to the canned" in f for f in results["failures"])
+        assert not any("The engine replaced all" in f for f in results["failures"])
 
     def test_a_healthy_run_records_that_no_turn_recited_the_opening(
         self, staged_model, fake_servers, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -26,7 +26,7 @@ traditions:
   *game mechanic* — exchanges you could win, lose, and get better at. Ritualized verbal
   duels are far older (flyting goes back to Norse and Scots tradition), but this was the
   proof that scored dialogue is genuinely fun. (See the flyting proposal in
-  [#454](https://github.com/outrightmental/ConversationSimulator/issues/454).)
+  [#454](https://github.com/ConversationSimulator/ConversationSimulator/issues/454).)
 - **2005 — Façade** (Michael Mateas & Andrew Stern). The first natural-language
   interactive drama: free-text input steering a live social situation with reactive
   characters and social state. It proved the experience could be compelling — and that
@@ -100,10 +100,10 @@ experiment — it is a pattern with a track record:
 
 What Conversation Simulator borrows, per
 [README → How it's distributed](../README.md#how-its-distributed) and
-[DLC_MODEL.md](DLC_MODEL.md): the engine and four official packs are free forever
+[DLC_MODEL.md](DLC_MODEL.md): the engine and the official packs are free forever
 (Apache-2.0 / CC BY 4.0); the $9.99 Steam edition sells *packaging* — signed, notarized,
-auto-updating, Steam Deck–verified — never gated features; premium scenario packs are
-additive first-party DLC from a private repo; **nothing that ships free is ever relocked.**
+auto-updating — never gated features; premium scenario packs are additive first-party
+DLC from a private repo; **nothing that ships free is ever relocked.**
 
 What it refuses: open-core feature hostage-taking, telemetry-funded free tiers, and any
 cloud dependency for core play.
@@ -115,7 +115,7 @@ cloud dependency for core play.
 1. **The free build is the top of the funnel.** Every minute of friction between
    `git clone` and a first conversation is a revenue problem, not just a DX problem —
    which is why the v0.3 onboarding overhaul
-   ([#388](https://github.com/outrightmental/ConversationSimulator/issues/388)) was
+   ([#388](https://github.com/ConversationSimulator/ConversationSimulator/issues/388)) was
    treated as release-gating work.
 2. **The Steam page is the cash register.** Deck verification, achievements, store
    assets, and review-response hygiene are product work, not chores
@@ -123,8 +123,8 @@ cloud dependency for core play.
 3. **Packs are the content engine.** Creator tooling compounds: community packs grow the
    audience that buys first-party DLC, and the eventual marketplace
    ([marketplace-architecture.md](marketplace-architecture.md),
-   [#465](https://github.com/outrightmental/ConversationSimulator/issues/465),
-   [#466](https://github.com/outrightmental/ConversationSimulator/issues/466)) turns
+   [#465](https://github.com/ConversationSimulator/ConversationSimulator/issues/465),
+   [#466](https://github.com/ConversationSimulator/ConversationSimulator/issues/466)) turns
    creators into stakeholders.
 4. **Trust is the brand.** The local-first promise must remain *auditable* — offline
    smoke tests in CI, no-egress guarantees, reproducible builds where possible. One

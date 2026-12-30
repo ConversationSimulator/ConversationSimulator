@@ -11,7 +11,9 @@
 # Q4_K_M, ~2.5 GB) with SHA-256 verification, start llama-cpp-python's
 # OpenAI-compatible server on it, start convsim-core wired to that server
 # (CONVSIM_RUNTIME_ID=llama_cpp), play a scripted multi-turn conversation
-# through convsim-core's REST API, and assert a SCORED debrief comes back.
+# through convsim-core's REST API, check the model's own words reached the player
+# (the engine may say a line of its own when a reply breaks the scenario's
+# rules), and assert a SCORED debrief comes back.
 # Latency is checked against the documented budgets.  Full detail, including
 # the local repro command: docs/real-model-smoke.md.
 #
@@ -38,7 +40,8 @@
 # 10 min gap is deliberate margin, not an accounting of known work: the steps
 # before the smoke (checkout, pip install, cache restore and, on a cache miss,
 # the download plus the cache save) run against the same job clock and are
-# invisible to the script's own deadline, but they measure 31–51 s in total.
+# invisible to the script's own deadline, but they usually measure under a
+# minute in total.
 # The margin is sized for the network-bound part of that, which a slow
 # Hugging Face or Actions-cache night can stretch by minutes.  The download is
 # the one of those steps that could stretch without limit, so it carries its own
@@ -52,28 +55,22 @@
 #   cache save (cache miss only)             ~10 s
 #   SHA-256 re-verify before load            <10 s    — bounded, see below
 #   model load + core start + session        ~8 s
-#   3 scripted turns                         ~6 min   — projected, see below
-#   debrief generation                       ~4 min   — projected, see below
-#   ------------------------------------------------
-#   total                                   ~11 min, warm cache or cold
+#   3 scripted turns + debrief               not measured yet, see below
 #
-# The non-inference figures are measured, from this job's own logs for the
-# twelve nightlies whose logs GitHub still held on 2026-10-03.  Two of them are
-# counter-intuitive and worth knowing before tuning anything: a cache MISS is no
-# more expensive than a cache HIT — ~10 s to fetch and hash the GGUF plus ~10 s
-# to save it, against ~19–28 s to restore the same bytes — so the cache saves
-# the network and not the clock; and everything before the conversation is
-# 31–51 s of a 30 min job, so the budget is inference and nothing else.
-# The re-verify row is the one with no direct measurement — the previous
-# single-turn harness did not re-verify — and is bounded by the cold row above,
-# where downloading 2.3 GiB *and* hashing it together took 10 s.
+# The non-inference figures are measured, from this job's own logs.  A cache MISS
+# is no more expensive than a cache HIT, so the cache saves the network and not
+# the clock.  The re-verify row is bounded by the cold row above it, where
+# downloading 2.3 GiB *and* hashing it together took 10 s.
 #
-# The inference figures are projected from the one latency this job has
-# actually measured — a single behavioral-interview turn, twelve nightlies:
-# 66/71/93/94/98/103/104/111/112/114/115/115 s — rounded up to ~120 s per turn
-# because turns 2 and 3 render a longer transcript than turn 1, with the
-# debrief allowed twice a turn.  Replace both with real per-phase durations
-# from the first green nightly's report artifact.
+# No runner has played three turns yet.  What is known, from the single-turn
+# harness: a turn measured 64–116 s up to 2026-11-16 and 172–330 s since, when
+# the scenario's longer pack version came in and the engine began reading the
+# next prompt ahead with max_tokens 0, which llama-cpp-python's server takes as
+# "no limit": each turn waited for a whole reply nobody read.  The adapter now
+# asks for one token; how much that takes back is not measured.  Even at the
+# later medians (268 s a turn, 208 s for everything else) three turns and a
+# debrief come to ~17 min.  Put the real phase_durations_s here from the first
+# green nightly's report artifact.
 #
 # If the smoke step creeps past ~15 min — or the job past ~25 min — reduce
 # SCRIPTED_PLAYER_TURNS rather than raising either ceiling: a nightly that
@@ -85,19 +82,14 @@
 #
 #   CI budget = documented budget × CI_HARDWARE_FACTOR (currently 20)
 #
-# The factor is calibrated empirically: a full behavioral-interview turn on
-# this runner has measured 66–115 s across the twelve nightlies whose logs
-# GitHub still held on 2026-10-03 (median ~104 s — large grammar-constrained
-# prompt, 4B-Q4 model, CPU-only), i.e. ~11.5× the 10 s documented budget at the
-# slow end, which is the end the factor is set from.  20× gives a
-# 10 s × 20 = 200 s CI budget and, with the script's 1.20 regression tolerance,
-# a 240 s ceiling — roughly 2× headroom over the observed latency so normal
-# runner-to-runner variance does not flap the nightly, while a genuine >2×
-# regression still fails.  The headline full_response_ms is the MEDIAN of the
-# scripted turns, so one unlucky turn cannot flap the job.  This factor only
-# models CI-hardware slowness; the product's 10 s target-hardware SLO is
-# unchanged.  Re-measure and re-tune if the runner class or starter model
-# changes.
+# The factor was calibrated on the 58 nightlies up to 2026-11-16: one
+# behavioral-interview turn, 64–116 s, median 103 s.  20× gives a 200 s CI budget
+# and, with the script's 1.20 regression tolerance, a 240 s ceiling: roughly 2×
+# the slow end, so runner-to-runner variance does not flap the nightly while a
+# genuine >2× regression still fails, as 28 of the 42 nights since did.  The prompt has grown since then, so re-measure on
+# the first nightlies of this version before touching the factor.  The headline
+# full_response_ms is the MEDIAN of the scripted turns, so one unlucky turn
+# cannot flap the job.  The product's 10 s target-hardware SLO is unchanged.
 
 name: Model smoke nightly
 

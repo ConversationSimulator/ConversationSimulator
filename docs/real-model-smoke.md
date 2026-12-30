@@ -21,7 +21,7 @@ on a **real local model** end-to-end — registry download → llama.cpp →
 | Model | registry role `starter` — Qwen3 4B Instruct Q4\_K\_M, ~2.5 GB, Apache-2.0 |
 | Runtime budget | **< 30 min** (`timeout-minutes: 30`); the harness self-limits to 20 min |
 
-> Nightly, not per-PR, on purpose: a 2.5 GB download plus ~11 min of CPU-only
+> Nightly, not per-PR, on purpose: a 2.5 GB download plus many minutes of CPU-only
 > inference cannot sit in the PR path. The fake-runtime counterpart is the
 > playthrough in `tests/e2e/test_scripted_playthrough.py` — run at release time
 > by `scripts/release-smoke.sh`, not on pull requests — which uses the *same
@@ -35,60 +35,51 @@ on a **real local model** end-to-end — registry download → llama.cpp →
 1. The pinned starter model downloads and its bytes match the registry SHA-256.
 2. `llama-server` loads the GGUF and `convsim-core` reports
    `runtime_id == "llama_cpp"` — the smoke refuses to run on a fake runtime.
-3. A real model drives a multi-turn conversation on the built-in
-   `behavioral_interview` scenario, producing NPC turns that satisfy
-   `turn-output.schema.json`.
+3. A real model drives a multi-turn conversation on `behavioral_interview`,
+   producing NPC turns that satisfy `turn-output.schema.json`. The job runs the
+   full edition, which plays the official `job-interview-basic` pack's version:
+   Dana's, with its rubric, its stages and its enforced rules.
 4. The session ends and produces a **scored** debrief: at least one rubric
-   dimension scored, a numeric `overall_score` in `[0, 100]`, and a non-empty
-   summary. The scores come from the rubric observations the model volunteered
-   on each turn, so this asserts the scoring path; the debrief *narrative* is a
-   separate model call, and a run where it fell back to the deterministic
-   template still passes — with a warning that says so, because the scores are
-   unaffected and one unlucky generation must not red the nightly. Recurring
-   across nightlies is a regression in the debrief prompt or its schema.
+   dimension scored, none that the scenario's rubric does not declare, a numeric
+   `overall_score` in `[0, 100]`, and a non-empty summary. A run where the
+   debrief text fell back to the deterministic template still passes, scored on
+   the turns' observations alone, with a warning that says so. Recurring across
+   nightlies, that is a regression in the debrief prompt or its schema.
 5. End-to-end turn latency stays within the documented budget, scaled for CI
    hardware.
 
 The NPC *opening* line is authored scenario text, not a generation — so the
 scripted player turns, not the opening, are what prove the model is working.
 
-A turn that is real model output is not automatically a *reply*, and the
-per-turn parse flags cannot tell the difference. All twelve nightly runs of the
-previous single-turn harness whose logs GitHub still held on 2026-10-03 logged
-an NPC answer whose leading characters were byte-identical to the scenario's
-`opening_npc_says` — the model reciting the opening question back instead of
-answering it. `used_fallback` stays false for those turns (the utterance is
-neither empty nor the canned safe one), so the run went green on a conversation
-that never happened. The harness therefore records `replayed_opening` per turn
-and applies the same policy it applies to fallbacks: one such turn warns,
-*every* generated turn doing it fails, because then the model answered nothing
-and the run proves nothing.
+### Whose words the player got
 
-Read that twelve-for-twelve with its cause attached, because it is not evidence
-that the starter model always recites. The single player turn those runs
-submitted was `"Reply with exactly one sentence: Hello, I am ready."` — an instruction
-addressed to the model rather than something an interview candidate says — and
-this job replaces it with the three in-character turns in
-`SCRIPTED_PLAYER_TURNS`, which the real starter model answered properly in local
-verification. So the recital is a known failure mode of the *old* prompt, and
-the baseline rate under the new script is simply not yet known: expect zero, and
-treat the first recital warning as new information rather than as the documented
-status quo.
+A non-empty NPC line is not proof of a reply. Three things can stand in for one,
+and the harness records each per turn:
 
-The two policies also compose, because a conversation can be *split* between
-them — one turn recites the opening, the others fall back — and trip neither
-"all of them" check while still containing no reply at all. Each check warns
-rather than fails on its own only because a run that recovers from one bad turn
-is the product working; when nothing recovered there is nothing to credit, so a
-run with no turn that is both real model output *and* an answer fails as well.
+| Per-turn field | Means |
+|---|---|
+| `used_fallback` | The model's output could not be read. The player got the canned safe line, or the scenario's own line in its place |
+| `engine_line` | The output was read, but the whole reply was replaced: the engine [enforces the scenario's rules](scenario-logic.md) and the output check, and said a line of its own |
+| `replayed_opening` | The model's own words, but they recite the authored opening back instead of answering |
+
+`used_fallback` here is wider than the flag of that name in the engine's `/debug`
+payload, which is false once a line of the scenario's fills in. The harness reads
+the turn's parse events as well, and keeps them in the report as `parse_events`.
+A reply the engine only trimmed, finished with a sentence or put a figure right
+in is still the model's, and counts as one.
+
+One such turn among several only warns, because recovering from a bad turn is the
+product working. If every generated turn is one of the three, in any mix, nobody
+answered the player and the run fails. If the debug payload is missing the flags
+or the parse events, the run warns that the check did not run.
+
+The recital is a real failure mode: every nightly up to 2026-11-11 opened its one
+reply with the authored opening, and none has since. Expect zero.
 
 What counts as a recital is a *leading prefix* match, `REPLAY_PREFIX_CHARS`
 (40 collapsed characters) of the authored opening reproduced at the head of the
-reply — not the whole opening. Those nightly logs printed only `npc_text[:80]`
-against a 122-character opening, so what they establish is that the reply
-*began* as the opening; whether the copy ran to the end or veered into the
-model's own words after a sentence or two was never recorded, and a check that
-demanded the entire line would have gone unreachable on the second case. Forty
+reply — not the whole opening, since a copy may veer into the model's own words
+after a sentence or two. Forty
 characters of the scenario's own text at the head of an answer is not something
 a reply arrives at by chance — the transcript the turn prompt renders is the
 only place it can come from — and the threshold is capped at the opening's own
@@ -115,7 +106,7 @@ log, and a remedy printed next to it:
 | 2 | `download` | Model could not be fetched — network, HTTP, a transfer that stalled past its 5 min budget, or an empty cache | `python scripts/validate-registry.py --url-check`, then re-run |
 | 3 | `checksum` | **SHA-256 drift**: on-disk bytes ≠ `model-registry/registry.yaml` | See [Checksum drift](#checksum-drift) — never relax the check |
 | 4 | `runtime` | `llama-server` or `convsim-core` crashed, hung, or returned 5xx — or one of the two ports was already taken, so neither could be started | Read the child stderr tail printed above the banner — but only if a child actually exited. The banner says which case it is and carries the matching remedy: a port conflict started no child (see [Running it locally](#running-it-locally)), and a 5xx from a server that is still running is usually [a cut-off generation](#a-5xx-from-a-live-server), not a crash |
-| 5 | `pipeline` | Servers healthy, but an end-to-end assertion failed | Inspect the per-turn `used_fallback` and `replayed_opening` flags in the report artifact — except for an unscored debrief, see [Unscored debrief](#unscored-debrief) |
+| 5 | `pipeline` | Servers healthy, but an end-to-end assertion failed | Inspect the per-turn `used_fallback`, `engine_line` and `replayed_opening` flags and `parse_events` in the report artifact — except for an unscored debrief, see [Unscored debrief](#unscored-debrief) |
 | 6 | `timeout` | Wall-clock budget exhausted; the failing phase is named | Check `phase_durations_s` before raising the budget |
 
 The distinction that matters most in practice is **2/3 vs 4 vs 5**: a download or
@@ -172,8 +163,8 @@ at `--ci-hardware-factor 20` — so that a slow turn is measured and reported as
 `budget` rather than killed and misreported as a crash. But that moves the cliff
 rather than removing it: a turn slower than 540 s is still cut off, and with
 1200 s of wall clock still unspent neither `timeout` nor `budget` takes the class
-over. So exit 4 with both children alive and a 504 in the message means inference
-roughly 5× slower than the nightlies have ever measured — a latency regression.
+over. So exit 4 with both children alive and a 504 in the message means one
+generation slower than any nightly has measured — a latency regression.
 Start from `measured_ms` and `phase_durations_s` in the report artifact, not from
 an OOM.
 
@@ -189,52 +180,28 @@ for you: each NPC turn's `rubric_observation_count` is recorded in the report
 artifact, totalled as `rubric_observations_seen`, and the failure message names
 which of the causes below applies.
 
-The debrief's dimension scores are accumulated entirely from
-`rubric_observations` that the model volunteers on each NPC turn. Nothing asks
-it for them: no prompt layer names any rubric dimensions, and the only hint the
-model gets is the bare `rubric_observations` array in the embedded output
-schema — whose empty list the schema accepts. Nor could a scenario supply one.
-`ScenarioData` (in `convsim_prompt.types`) has no rubric field at all, so the
-official `job-interview-basic` pack's `behavioral_interview` — which *does*
-define a rubric — would compose the identical turn prompt; and the full edition
-resolves the built-in catalogue before installed packs, so this job always plays
-the rubric-less built-in scenario regardless. The fake runtime always returns
-`[]`, which is why the release-time playthrough asserts only that `scores` *is*
-a dict.
+A dimension is scored from two things: the band the debrief model places it in,
+and the `rubric_observations` the model made on each NPC turn. Either is enough.
+Both are asked for by the rubric's own ids, in the `RUBRIC` prompt layer and in
+the two output schemas, and each of the 42 nightlies that checked scored three of
+this rubric's four dimensions. (The fourth is Self-Awareness, which one turn gives
+nothing to judge.) So an unscored debrief is a signal, and it means one of four
+things:
 
-That thin prompt coverage is the standing weakness that makes an unscored
-debrief reachable at all. It is *not*, however, the expected outcome: in local
-verification against the real starter model — Qwen3 4B Q4\_K\_M, the same pin
-the nightly uses, under the turn-output schema — every one of six scripted turns
-across two runs volunteered at least one observation, and the debrief scored
-three to four dimensions with an `overall_score` near 50. Treat zero
-observations as a signal, not as the resting state.
-
-So an unscored debrief means one of four quite different things:
-
-- **`rubric_observations_seen` is 0 and every generated turn fell back.** Then
-  this failure is downstream of the fallback failure reported beside it and
-  carries no independent signal: a turn that fell back returns the canned safe
-  utterance and an empty `rubric_observations` list whatever the prompt asked
-  for, so the debrief would have had nothing to accumulate even with a rubric
-  layer in place. Start from the per-turn `parse_events` in the `/debug`
-  payload — they say why the model's output was rejected — and judge the
-  scoring path on the next run. The harness detects this case and says so
-  rather than printing the next bullet's note, which would be the wrong
-  investigation.
-- **`rubric_observations_seen` is 0 with turns that did not fall back — the
-  model volunteered nothing.** Only the prompt's bare schema hint was ever
-  asking, so this is reachable by design —
-  but since the starter model does normally answer that hint, first check what
-  changed about what reaches the model: the `OUTPUT_SCHEMA` prompt layer, the
-  registry's `starter` pin, the adapter's JSON-schema constraint, sampling
-  settings. Then fix the weakness itself in the product — the turn prompt needs
-  a rubric layer *and* a rubric to put in it, since `ScenarioData` carries none
-  — not by relaxing the assertion, and not by pointing the smoke at a
-  rubric-defining scenario, which would compose the same prompt.
+- **`rubric_observations_seen` is 0 and every generated turn fell back.** A
+  consequence of the fallback failure reported beside it: such a turn carries no
+  observations, and the debrief had only canned lines to judge. Start from the
+  per-turn `parse_events` in the report, which say why the model's output was
+  rejected.
+- **`rubric_observations_seen` is 0 with turns that did not fall back.** Neither
+  the turns nor the debrief model judged any dimension. Read `dimension_bands` and
+  `used_fallback` under `debrief` in the report (a template debrief places no
+  bands), then check what changed about what reaches the model: the `RUBRIC`
+  prompt layer, the rubric ids in the schemas, the registry's `starter` pin,
+  sampling.
 - **`rubric_observations_seen` is above 0 — a real regression.** The turns
   returned observations and the debrief scored none of them, so the model did
-  its part. The debrief engine does not score the validated observations the
+  its part. The debrief engine does not count the validated observations the
   turn pipeline handed it: `_parse_rubric_observations` in
   `services/convsim-core/.../debrief_engine.py` re-reads each NPC turn's *stored
   raw model output* with a plain `json.loads`, so output that needed repair — or
@@ -255,13 +222,12 @@ So an unscored debrief means one of four quite different things:
   could not read may have carried plenty.
 
 In every case the run is red: *"scored debrief"* is the acceptance criterion for
-[#457](https://github.com/outrightmental/ConversationSimulator/issues/457).
-No cause is a reason to weaken the check. The one that is *also* a standing
-product gap is **zero observations with turns that did not fall back**: that one
-is worth a tracking issue for the missing rubric prompt layer *and* an
-investigation of the run that hit it. The all-fell-back case is not — it says
-nothing about rubric prompting, and the harness says so rather than sending you
-after the prompt layer.
+[#457](https://github.com/ConversationSimulator/ConversationSimulator/issues/457).
+No cause is a reason to weaken the check.
+
+*"Debrief named no rubric dimensions"* is a different failure: the scenario's
+rubric did not load, so start from the official pack and its import, not from the
+model.
 
 ---
 
@@ -277,7 +243,7 @@ The 10-minute gap between the two is deliberate margin, not an accounting of
 known work. `timeout-minutes` covers the whole job, and the harness only starts
 after checkout, three `pip install` steps, the model cache restore and — on a
 cache miss — the download and the cache save that follows it, which together
-measure **31–51 s** on the nightlies run so far, not the several
+usually measure **under a minute**, not the several
 minutes a 2.5 GB transfer sounds like. The gap is sized for the part of that
 work that is network-bound rather than for its measured cost: a slow
 Hugging Face or Actions-cache night can cost minutes that the harness's own
@@ -295,23 +261,19 @@ On `ubuntu-latest` (CPU-only, 4B Q4\_K\_M):
 | Cache save (2.3 GiB, its own step before the smoke) | ~10 s | — |
 | SHA-256 re-verify before the weights are loaded ‡ | <10 s | <10 s |
 | `llama-server` model load + `convsim-core` start + session create | ~8 s | ~8 s |
-| 3 scripted turns † | ~6 min | ~6 min |
-| Debrief generation † | ~4 min | ~4 min |
-| **Total** | **~11 min** | **~11 min** |
+| 3 scripted turns + debrief † | not measured yet | not measured yet |
 
-The non-inference rows are measured, from the job's own logs for the twelve
-nightlies whose logs GitHub still held on 2026-10-03 — the cold-cache rows from
-the one of those that missed the cache. Two things in them are worth knowing
-before tuning anything:
+The rows with figures are measured, from the job's own logs. Two things in them
+are worth knowing before tuning anything:
 
 - **A cache miss costs no more than a cache hit.** Fetching the GGUF from
   Hugging Face and hashing it takes ~10 s, and saving it to the Actions cache
   another ~10 s; restoring the same bytes on a hit takes 19–28 s. Caching the
   model saves the *network*, not the clock, and abandoning a poisoned cache
   entry costs nothing.
-- **Everything before the conversation is noise.** All of it together measured
-  31–51 s across those twelve runs, in a 30 min job. The budget is inference,
-  and only inference.
+- **Everything before the conversation is noise.** All of it together had a
+  median of 44 s over the last hundred nightlies, in a 30 min job (the slowest
+  took 4½ min). The budget is inference, and only inference.
 
 ◊ The download is the one pre-smoke step that could stretch without limit, and
 it runs where the harness's own deadline cannot see it, so it carries its own
@@ -328,18 +290,16 @@ previous single-turn harness did not, so this row has no direct measurement.
 The bound comes from the cold-cache row above: downloading 2.3 GiB *and*
 hashing it took 10 s in total, so the hash alone is a few seconds.
 
-† The two inference rows are *projected*, because the multi-turn conversation
-and the debrief have never run on a runner. The projection comes from the only
-latency this job has measured — one behavioral-interview turn, twelve
-nightlies: 66 / 71 / 93 / 94 / 98 / 103 / 104 / 111 / 112 / 114 / 115 / 115 s —
-rounded up to ~120 s per turn, since turns 2 and 3 render a longer transcript
-than turn 1, and a
-debrief allowed twice a turn (`DEBRIEF_SLOWDOWN_FACTOR`). Replace both rows with
-the real `phase_durations_s` from the first green nightly's report artifact.
-
-At ~11 min projected against a 20 min harness budget there is roughly 2×
-headroom, and the harness's clock covers only the rows from the re-verify
-downwards.
+† No runner has played three turns and a debrief yet. What the single-turn harness
+measured is one turn: 64–116 s on the 58 nightlies up to 2026-11-16, and 172–330 s
+on the 42 since. Two changes landed together that day. The full edition began
+playing the official pack's version of this scenario, whose prompt is longer. And
+the engine began reading the next turn's prompt ahead (#525) with `max_tokens: 0`,
+which llama-cpp-python's server, the one this job runs, takes as "no limit": it
+wrote a whole reply nobody read, and the turn waited behind it. The adapter now asks
+for one token. How much of the jump that takes back has not been measured. Even at the later medians (268 s a turn, 208 s for
+everything else in the run) three turns and a debrief come to ~17 min, inside the
+20. Put the real `phase_durations_s` here from the first green nightly's report.
 
 The model is cached between runs under the key
 `model-gguf-v1-<registry-sha256>`, so the download only recurs when the registry
@@ -361,15 +321,13 @@ CI ceiling = documented budget × CI_HARDWARE_FACTOR × REGRESSION_TOLERANCE
            = 10 000 ms        × 20                 × 1.20   = 240 000 ms
 ```
 
-`CI_HARDWARE_FACTOR` (20) is calibrated empirically: a full behavioral-interview
-turn on this runner has measured 66–115 s across the twelve nightlies whose
-logs GitHub still held on 2026-10-03 (median ~104 s), i.e. ~11.5× the 10 s
-documented budget at the slow end. The factor is set from that slow end, not the
-median, and still leaves
-roughly 2× headroom — note the 66 s run against the 115 s one, which is the
-night-to-night spread a single-sample calibration would have missed. A genuine
->2× regression still fails. The headline `full_response_ms` is the **median** of
-the scripted turns, so one unlucky turn cannot flap the job either.
+`CI_HARDWARE_FACTOR` (20) was calibrated on the 58 nightlies up to 2026-11-16: one
+behavioral-interview turn, 64–116 s, median 103 s. Set from the slow end, it leaves
+roughly 2× headroom over runner-to-runner variance, and a genuine >2× regression
+still fails, as 28 of the 42 nights since did. The prompt has grown since that
+calibration, so look at the first nightlies of this version before
+touching the factor. The headline `full_response_ms` is the **median** of the
+scripted turns, so one unlucky turn cannot flap the job either.
 
 This factor models CI slowness only — the product's 10 s target-hardware budget
 is unchanged. Re-measure and re-tune it if the runner class or the starter model
@@ -430,14 +388,14 @@ python scripts/nightly-model-smoke.py --print-registry-model starter
 
 # 3. Download it (~2.5 GB) into ~/.convsim/models/llm/, verifying the checksum
 python scripts/nightly-model-smoke.py --download-only \
-  --model-id qwen3-4b-instruct-q4_k_m \
+  --model-id "<model_id from step 2>" \
   --model-url "<model_url from step 2>" \
   --model-sha256 "<model_sha256 from step 2>"
 
 # 4. Run the smoke. --ci-hardware-factor 1 holds your machine to the real
 #    product budget; use 20 to reproduce what CI accepts.
 python scripts/nightly-model-smoke.py \
-  --model-id qwen3-4b-instruct-q4_k_m \
+  --model-id "<model_id from step 2>" \
   --model-sha256 "<model_sha256 from step 2>" \
   --ci-hardware-factor 1 \
   --report-path /tmp/smoke-report.json

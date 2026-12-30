@@ -2,7 +2,7 @@
 # Platform notes
 
 Platform-specific differences for building, running, and distributing
-Conversation Simulator on macOS and Windows.
+Conversation Simulator on macOS, Windows and Linux.
 
 ---
 
@@ -16,8 +16,8 @@ Steam store page and the Stage 3/4 release gates.
 | | Minimum | Recommended |
 |---|---|---|
 | **OS** | macOS 14 Sonoma | macOS 15 Sequoia or newer |
-| **Architecture** | Apple Silicon (arm64) or Intel (x86-64) | Apple Silicon (M2 or newer) |
-| **CPU** | Apple M1 / Intel Core i5 (8th gen or newer) | Apple M2 or newer |
+| **Architecture** | Apple Silicon (arm64) only — the Steam build has no Intel (x86-64) slice | Apple Silicon (M2 or newer) |
+| **CPU** | Apple M1 or newer | Apple M2 or newer |
 | **RAM** | 8 GB | 16 GB |
 | **Storage** | 2 GB free (app) + 3 GB per downloaded model | 5 GB free |
 | **GPU / ANE** | Integrated GPU | Apple Neural Engine (M1+) for fast inference |
@@ -25,16 +25,18 @@ Steam store page and the Stage 3/4 release gates.
 
 Notes:
 - macOS 12 Monterey may work but is **not tested** and is excluded from QA coverage.
-- A universal binary (arm64 + x86-64) is the target; separate arm64 and x86-64
-  `.dmg` files are acceptable for Stage 3 private beta.
-- As of late 2024, the GitHub-hosted `macos-13` Intel runner is deprecated; CI
-  builds on `macos-latest` (Apple Silicon / arm64). Intel builds require a
-  self-hosted runner or cross-compilation (`--target x86_64-apple-darwin`).
+- The Steam build is Apple Silicon only (issue #563): the release is built for
+  macOS on one leg, `macos-latest` (arm64), because the GitHub-hosted `macos-13`
+  Intel runner is gone. An Intel build would need a second leg or
+  cross-compilation (`--target x86_64-apple-darwin`), its own frozen
+  convsim-core sidecar and notarisation, and a universal merge; that is #575.
 
 ### Supported versions
 
-macOS 14 Sonoma or newer. Apple Silicon (M1+) and Intel are both supported
-with separate installer builds (`.dmg` files differ by architecture).
+macOS 14 Sonoma or newer, on Apple Silicon (M1 or newer) for the Steam build.
+An Intel Mac can still build and run the app from source at a release tag
+(the engine download has a `macos-x64` asset), but Steam installs nothing it
+can run.
 
 ### Build prerequisites
 
@@ -77,7 +79,8 @@ unsigned build:
 
 For distributable (Stage 3+) builds, sign and notarise with an Apple Developer
 ID certificate. Set the following environment variables before running
-`tauri build` (or let the CI release workflow set them from secrets):
+`tauri build` (the studio's release build sets them from its own credentials,
+none of which are held in this repository):
 
 ```bash
 # Base64-encoded Developer ID Application .p12 certificate
@@ -101,13 +104,6 @@ The `convsim-core` PyInstaller sidecar also reads `APPLE_SIGNING_IDENTITY`
 at build time (see `convsim-core.spec`) and signs its embedded Python extensions
 with the same entitlements before Tauri wraps them in the bundle.
 
-> **These are environment-variable names, not secret names.** Tauri requires them
-> verbatim, but the org secrets that feed them in CI are named differently
-> (`MACOS_CODESIGN_CERT_BASE64` → `APPLE_CERTIFICATE`, `APPLE_ID_PASSWORD` →
-> `APPLE_PASSWORD`). See [Apple secrets](#apple-secrets-macos-signing-and-notarisation)
-> below for the full mapping. In CI, `APPLE_SIGNING_IDENTITY` is *derived* from the
-> imported certificate rather than configured — you only set it by hand locally.
-
 See [tauri.app/distribute/sign/macos](https://tauri.app/distribute/sign/macos)
 for more details on the Tauri signing process.
 
@@ -127,38 +123,49 @@ instead of prompting when voice input first requests the microphone.
 
 ### Data directories
 
-The platform data root is `~/Library/Application Support/com.outrightmental.convsim/`
-(set by `convsim_core/paths.py`; passed to the sidecar as `CONVSIM_DATA_ROOT`
-via the Tauri shell's `app_local_data_dir()`). Subdirectories:
+The desktop app keeps its data in
+`~/Library/Application Support/com.outrightmental.convsim/`. The Tauri shell
+builds that path in `shared_data_root()` (`apps/desktop/src-tauri/src/lib.rs`)
+from the full app's bundle identifier, so the demo uses the same folder, and
+passes it to convsim-core as `CONVSIM_DATA_ROOT`. convsim-core run without the
+shell falls back to the same folder on macOS (`convsim_core/paths.py`).
 
-```
-~/Library/Application Support/com.outrightmental.convsim/
-  db/         — SQLite session database
-  data/       — exports and pack cache
-  logs/       — runtime logs
-  models/     — downloaded model weights
-  exports/    — exported transcripts
-  data/audio/ — recorded audio clips (only when "save raw audio" is enabled; off by default)
-  crashes/    — crash bundles
-```
+Inside it are `db/`, `data/`, `logs/`, `models/llm/`, `packs/`, `exports/`,
+`cache/` and `crashes/`; [Data locations](install.md#data-locations) says
+what each holds. Nothing writes to `exports/` or `cache/` yet: a session export
+is a download the UI builds, not a file convsim-core saves. A few files still
+live under `~/.convsim/`, listed on the same page.
 
 This directory is not synced to iCloud (it is outside `~/Library/Mobile Documents`)
 and is explicitly excluded from Steam Cloud via `.nosteamcloudpath` sentinel files.
 
-If you have data from an older build that used `~/.convsim/`, run the app once to
-trigger the one-time migration (`convsim_core/data_migration.py` copies existing
-data to the new location on first launch).
+Older builds kept their data in `~/.convsim/`. On startup convsim-core copies
+(never moves) `data/`, `db/`, `packs/`, `logs/`, `exports/`, `cache/` and
+`crashes/` from there into the data folder, but only when the data folder is
+still empty (`convsim_core/data_migration.py`). The desktop shell creates
+`logs/` in it before it starts convsim-core, so in the desktop app the copy
+does not happen. [Troubleshooting](troubleshooting.md#data-directory) says how
+to bring old sessions across by hand. Model files are never copied.
 
-Override the entire data root with the `CONVSIM_DATA_ROOT` environment variable.
+`CONVSIM_DATA_ROOT` moves the whole tree only when convsim-core runs without
+the desktop shell, because the shell always sets it. Single folders move with
+`CONVSIM_DB_DIR`, `CONVSIM_DATA_DIR`, `CONVSIM_LOG_DIR`, `CONVSIM_MODELS_DIR`
+and the other `CONVSIM_*_DIR` variables, which the shell passes through.
 
 ### Port conflicts
 
-The app uses ports 7354–7358 (all bound to `127.0.0.1`). Find and stop
-conflicting processes:
+Everything binds to `127.0.0.1`. convsim-core listens on 7355 and the
+`llama-server` it starts listens on 7356. A source build also serves the web UI
+from the Vite dev server on 7354; the desktop app opens no port for its window.
+The voice output worker connects to a Kokoro server on 7358 when one is
+running, and the app does not start one. Nothing listens on 7357: speech-to-text
+runs `whisper-cli` as a subprocess for each request. Find and stop conflicting
+processes:
 
 ```bash
 lsof -i :7354
 lsof -i :7355
+lsof -i :7356
 kill <PID>
 ```
 
@@ -217,10 +224,9 @@ To run an unsigned build:
 
 For distributable and Steam release builds, signing uses **Google Cloud KMS +
 jsign** so the private key never resides on the build runner. The certificate
-is issued against the KMS key (see the CSR flow in
-[`publishing/WINDOWS_CODE_SIGNING.md`](../publishing/WINDOWS_CODE_SIGNING.md)).
+is issued against the KMS key.
 
-#### Authenticode signing in CI (Release workflow)
+#### Authenticode signing in the release build
 
 Signing runs in two phases controlled by `scripts/jsign-sign.ps1`:
 
@@ -235,29 +241,22 @@ Signing runs in two phases controlled by `scripts/jsign-sign.ps1`:
 
 Both phases share the same script and the same signing priority:
 
-| Priority | Credential secrets | Notes |
-|----------|--------------------|-------|
-| 1. GCP KMS | `GCP_SA_KEY_JSON` + `GCP_KMS_KEY` + `WINDOWS_CODESIGN_CERT` | Org-level; key stays in Cloud HSM |
-| 2. PFX fallback | `WINDOWS_SIGN_CERT_PFX` + `WINDOWS_SIGN_CERT_PASSWORD` | Legacy; key decoded to `RUNNER_TEMP` per build |
+| Priority | Credentials (environment variables) | Notes |
+|----------|-------------------------------------|-------|
+| 1. GCP KMS | `GCP_SA_KEY_JSON` + `GCP_KMS_KEY` + `WINDOWS_CODESIGN_CERT` | Key stays in Cloud HSM |
+| 2. PFX fallback | `CERT_PFX_BASE64` + `CERT_PASSWORD` | Legacy; key decoded to a temporary directory per build |
 | 3. Skip | (neither set) | Fork-friendly; produces unsigned artifact |
 
 Signing is **required** before the Stage 3 private beta gate (G3-01 in
 `docs/steam-mvp-scope.md`).
 
-#### Setting up KMS signing
-
-See [`publishing/WINDOWS_CODE_SIGNING.md`](../publishing/WINDOWS_CODE_SIGNING.md)
-for the full runbook including:
-- Cloud KMS key ring and key creation
-- CSR generation and CA submission
-- Org-level secret configuration
-- Key-version rotation procedure
-- SmartScreen reputation notes
+The key, the certificate and their rotation are the studio's; that runbook is
+kept with the store files, outside this repository.
 
 #### Local signing (manual / one-off)
 
 ```powershell
-# Set environment variables (values from org-level secrets)
+# Set environment variables (your own signing credentials)
 $env:GCP_SA_KEY_JSON       = Get-Content path\to\sa-key.json -Raw
 $env:GCP_KMS_KEY           = 'projects/P/locations/global/keyRings/convsim-signing/cryptoKeys/windows-codesign'
 $env:WINDOWS_CODESIGN_CERT = [Convert]::ToBase64String([IO.File]::ReadAllBytes('fullchain.pem'))
@@ -284,29 +283,33 @@ prompted, or grant it in **Settings → Privacy & Security → Microphone**.
 
 ### Data directories
 
-The desktop app stores all mutable user data under the platform-native
-application data directory.  On Windows this is `%LOCALAPPDATA%`, which is
-**not** synced by Windows Roaming Profiles or OneDrive by default, keeping
-data local as required by the local-first privacy promise.
+The desktop app keeps its data in `%LOCALAPPDATA%\com.outrightmental.convsim\`.
+The Tauri shell builds that path in `shared_data_root()`
+(`apps/desktop/src-tauri/src/lib.rs`) and passes it to convsim-core as
+`CONVSIM_DATA_ROOT`. `%LOCALAPPDATA%` is **not** synced by Windows Roaming
+Profiles or OneDrive by default, keeping data local as required by the
+local-first privacy promise. convsim-core run without the shell, as in a source
+build started with `scripts\dev.ps1`, uses `%LOCALAPPDATA%\outrightmental\convsim\`
+instead (`convsim_core/paths.py`).
 
-```
-%LOCALAPPDATA%\outrightmental\convsim\db\       — SQLite session database
-%LOCALAPPDATA%\outrightmental\convsim\data\     — exports and pack cache
-%LOCALAPPDATA%\outrightmental\convsim\logs\     — runtime logs
-%LOCALAPPDATA%\outrightmental\convsim\models\   — downloaded model weights
-%LOCALAPPDATA%\outrightmental\convsim\exports\  — exported transcripts
-%LOCALAPPDATA%\outrightmental\convsim\data\audio\  — recorded audio clips (only when "save raw audio" is enabled; off by default)
-%LOCALAPPDATA%\outrightmental\convsim\crashes\  — crash bundles
-```
+Inside it are `db\`, `data\`, `logs\`, `models\llm\`, `packs\`, `exports\`,
+`cache\` and `crashes\`; [Data locations](install.md#data-locations) says
+what each holds. Nothing writes to `exports\` or `cache\` yet: a session export
+is a download the UI builds, not a file convsim-core saves. A few files still
+live under `%USERPROFILE%\.convsim\`, listed on the same page.
 
-The `CONVSIM_DATA_ROOT` environment variable overrides the entire root path.
+`CONVSIM_DATA_ROOT` moves the whole tree only when convsim-core runs without
+the desktop shell, because the shell always sets it. Single folders move with
+the `CONVSIM_*_DIR` variables, which the shell passes through.
 
-> **Migration from earlier builds:** If `~\.convsim\` exists from a pre-1.0
-> alpha install, `convsim-core` automatically copies sessions, packs, logs,
-> exports, and the database to the new location on first launch.  Model weights
-> are **not** migrated; re-download them via the Model Manager after migration.
-> A `.convsim_migrated_to_platform_dir` marker is written when migration
-> completes.
+> **Migration from earlier builds:** Older builds kept their data in
+> `%USERPROFILE%\.convsim\`. When the data folder is still empty at startup,
+> convsim-core copies the data folders from there into it and writes a
+> `.convsim_migrated_to_platform_dir` marker into `%USERPROFILE%\.convsim\`.
+> The desktop shell creates `logs\` in the data folder before it starts
+> convsim-core, so in the desktop app the copy does not happen.
+> [Troubleshooting](troubleshooting.md#data-directory) says how to bring old
+> sessions across by hand. Model files are never copied.
 
 **Steam Cloud exclusion:** each data subdirectory contains a `.nosteamcloudpath`
 file that tells the Steam client not to sync it.  Transcripts, session history,
@@ -339,12 +342,16 @@ additional tooling).
 | CPU | 64-bit x86 processor, 8+ cores (for faster CPU inference) |
 | RAM | 16 GB |
 | Disk | 20 GB free (for multiple models and session history) |
-| GPU | NVIDIA GPU with 4+ GB VRAM (enables GPU-accelerated inference via llama.cpp's CUDA backend) |
+| GPU | A separate (discrete) NVIDIA, AMD or Intel graphics card with a current driver. Used automatically through the bundled Vulkan engine |
 
-> **Note on GPU acceleration:** GPU acceleration is not required and not
-> automatically enabled.  If a supported NVIDIA GPU is present the player can
-> opt in via the Model Manager.  CUDA toolkit is not required — the bundled
-> `llama-server.exe` includes the CUDA runtime.
+> **Note on GPU acceleration:** the Windows Steam build bundles two llama.cpp
+> engines: the CPU build and the Vulkan build, which runs on NVIDIA, AMD and
+> Intel graphics through the driver's own Vulkan support (#530). By default the
+> app uses the graphics card when the Vulkan engine lists a discrete one, and
+> the processor otherwise, falling back to the processor when the card fails
+> (#531); **Settings → Graphics card** shows which is in use. CUDA builds are
+> not offered: Vulkan accelerates NVIDIA cards too. See
+> [local-models.md](local-models.md#graphics-card).
 
 #### Verified Steam client version
 
@@ -444,8 +451,8 @@ Run setup and then the Linux build script:
 
 Tauri produces:
 - **`.AppImage`** — portable, runs on any x86_64 Linux with glibc ≥ 2.35
-  without installation. This is the primary Steam depot artifact and the
-  recommended format for Steam Deck / SteamOS installs.
+  without installation. This is what the Steam depot ships for Linux, and
+  the recommended format for Steam Deck / SteamOS installs.
 - **`.deb`** — Debian/Ubuntu package for system-wide installation on
   Ubuntu 22.04+ and Debian 12+.
 
@@ -456,8 +463,9 @@ The `.deb` package declares them as `Depends:` and installs them via apt.
 
 Linux builds are **not code-signed**. There is no Linux equivalent of macOS
 Gatekeeper or Windows SmartScreen; no signature is required for distribution.
-The AppImage and `.deb` are distributed with SHA-256 checksums listed in the
-GitHub release and verified by the Steam depot audit before upload.
+The release build prints the SHA-256 checksum of each AppImage and `.deb` in
+its log. GitHub releases carry no binaries; the Linux build reaches players
+through Steam.
 
 ### Microphone (PipeWire / PulseAudio)
 
@@ -473,30 +481,40 @@ sudo apt-get install -y xdg-desktop-portal xdg-desktop-portal-gtk
 
 ### Data directories
 
-```
-~/.local/share/convsim/db/       — SQLite session database
-~/.local/share/convsim/data/     — general application data
-~/.local/share/convsim/packs/    — installed scenario packs
-~/.local/share/convsim/exports/  — exported transcripts
-~/.local/share/convsim/logs/     — runtime logs
-~/.local/share/convsim/cache/    — regenerable caches
-~/.local/share/convsim/models/   — downloaded model weights
-```
+The desktop app, including the Steam build on Steam Deck, keeps its data in
+`~/.local/share/com.outrightmental.convsim/`, or in
+`$XDG_DATA_HOME/com.outrightmental.convsim/` when `XDG_DATA_HOME` is set. The
+Tauri shell builds that path in `shared_data_root()`
+(`apps/desktop/src-tauri/src/lib.rs`) and passes it to convsim-core as
+`CONVSIM_DATA_ROOT`. convsim-core run without the shell, as in a source build
+started with `scripts/dev.sh`, uses `~/.local/share/convsim/` (or
+`$XDG_DATA_HOME/convsim/`) instead (`convsim_core/paths.py`).
 
-The root is `$XDG_DATA_HOME/convsim` when `XDG_DATA_HOME` is set, otherwise
-`~/.local/share/convsim`. If `~/.convsim/` exists from a pre-release dev
-install, the app migrates data on first launch. Every subdirectory can be
-redirected via a `CONVSIM_*` environment variable — e.g. `CONVSIM_DB_DIR`,
-`CONVSIM_DATA_DIR`, `CONVSIM_LOG_DIR`, `CONVSIM_MODELS_DIR` — or relocate the
-whole tree at once with `CONVSIM_DATA_ROOT`.
+Inside it are `db/`, `data/`, `logs/`, `models/llm/`, `packs/`, `exports/`,
+`cache/` and `crashes/`; [Data locations](install.md#data-locations) says
+what each holds. Nothing writes to `exports/` or `cache/` yet: a session export
+is a download the UI builds, not a file convsim-core saves. A few files still
+live under `~/.convsim/`, listed on the same page. convsim-core copies data
+from an older `~/.convsim/` only when the data folder is still empty when it
+starts, and in the desktop app it never is: the shell creates `logs/` there
+first. [Troubleshooting](troubleshooting.md#data-directory) says how to bring
+old sessions across by hand.
+
+Every subdirectory can be redirected via a `CONVSIM_*` environment variable,
+for example `CONVSIM_DB_DIR`, `CONVSIM_DATA_DIR`, `CONVSIM_LOG_DIR` or
+`CONVSIM_MODELS_DIR`, and the shell passes them through. `CONVSIM_DATA_ROOT`
+relocates the whole tree only when convsim-core runs without the shell, because
+the shell always sets it.
 
 ### Port conflicts
 
-The app binds ports 7354–7358 on `127.0.0.1`. Find and stop conflicting
-processes:
+The ports are the same as on macOS: convsim-core on 7355, `llama-server` on
+7356, the Vite dev server on 7354 in a source build only, and a Kokoro server
+on 7358 if you run one. All bind to `127.0.0.1`, and nothing listens on 7357.
+Find and stop conflicting processes:
 
 ```bash
-ss -tlnp | grep -E '7354|7355|7356|7357|7358'
+ss -tlnp | grep -E '7354|7355|7356|7358'
 # or
 fuser 7354/tcp 7355/tcp
 kill <PID>
@@ -512,120 +530,16 @@ and verification checklist required for the Steam Deck Verified tier.
 
 ---
 
-## CI secrets and rotation procedures
+## Signing credentials
 
-All secrets live in **GitHub → Settings → Secrets and variables → Actions → Secrets**.
-Variables (non-secret, visible in logs) live under **→ Variables**.
+This repository holds no signing or store credential. Release builds are
+signed in the studio's publishing pipeline, which keeps the Apple and Windows
+credentials, and the procedures for rotating them, with its own runbooks.
 
-### Apple secrets (macOS signing and notarisation)
-
-These are **org-level** secrets on `outrightmental`, shared across repos. Their
-names deliberately differ from the environment variables Tauri reads: the org
-names describe the *credential*, the env vars are dictated by the *tool*. The
-release workflow maps one onto the other in its step `env:` blocks.
-
-| Org secret | Env var it supplies | Contents | Expiry |
-|------------|---------------------|----------|--------|
-| `MACOS_CODESIGN_CERT_BASE64` | `APPLE_CERTIFICATE` | Base64-encoded Developer ID Application `.p12` certificate | Certificates expire after 5 years |
-| `MACOS_CODESIGN_CERT_PASSWORD` | `APPLE_CERTIFICATE_PASSWORD` | Passphrase for the `.p12` file | No expiry |
-| `APPLE_ID` | `APPLE_ID` | Apple ID email of the dedicated notarisation account | No expiry |
-| `APPLE_ID_PASSWORD` | `APPLE_PASSWORD` | App-specific password for the Apple ID | Apple revokes app-specific passwords periodically; rotate when prompted |
-| `APPLE_TEAM_ID` | `APPLE_TEAM_ID` | 10-character Apple Developer Team ID | Permanent (tied to the developer account) |
-
-There is **no `APPLE_SIGNING_IDENTITY` secret.** The identity string
-(`Developer ID Application: NAME (TEAMID)`) is a property of the certificate, so
-CI reads it back out of the keychain with `security find-identity` after importing
-the `.p12` and exports it via `GITHUB_ENV`. Keeping a second secret in sync with
-the first only creates a way for them to disagree — and a typo'd identity is
-invisible until Tauri fails with "no identity found". Set it by hand only for
-**local** signing (see the `export` block earlier in this document).
-
-**Obtaining a certificate:**
-
-1. Log in to [developer.apple.com](https://developer.apple.com) as the team admin.
-2. Navigate to **Certificates, Identifiers & Profiles → Certificates**.
-3. Click **+** and choose **Developer ID Application**. (A Mac Development or
-   Apple Distribution certificate will *not* notarise — CI rejects it.)
-4. Generate a CSR with Keychain Access, upload it, and download the resulting `.cer` file.
-5. Double-click the `.cer` to import it into Keychain Access.
-6. In Keychain Access, find the imported certificate, right-click → **Export** → save as a `.p12` file with a strong passphrase.
-7. Base64-encode it: `base64 -i certificate.p12 | pbcopy`
-8. Store the result as the `MACOS_CODESIGN_CERT_BASE64` org secret.
-9. Store the passphrase as `MACOS_CODESIGN_CERT_PASSWORD`.
-
-**Obtaining an app-specific password:**
-
-1. Sign in to [appleid.apple.com](https://appleid.apple.com).
-2. Navigate to **Sign-In and Security → App-Specific Passwords**.
-3. Click **+**, name it `convsim-notarise-ci`, and copy the generated password.
-4. Store it as the `APPLE_ID_PASSWORD` org secret.
-
-**Rotation procedure (certificate expiry):**
-
-1. Generate a new Developer ID Application certificate on developer.apple.com (step above).
-2. Update `MACOS_CODESIGN_CERT_BASE64` and `MACOS_CODESIGN_CERT_PASSWORD` in org secrets.
-3. Nothing else to update — CI re-derives the signing identity from the new certificate.
-4. Run the **Release preflight** workflow to confirm every credential is present,
-   then trigger a build to confirm signing and notarisation succeed.
-5. Document the rotation date in the compliance register (`publishing/STEAM_COMPLIANCE_AND_RISK_REGISTER.md`).
-
-**Rotation procedure (app-specific password revoked by Apple):**
-
-1. Generate a new app-specific password on appleid.apple.com.
-2. Update `APPLE_ID_PASSWORD` in org secrets.
-3. Verify that a notarisation run in CI completes without authentication errors.
-
----
-
-### Windows secrets (Authenticode signing)
-
-Signing uses **Google Cloud KMS + jsign** (org-level secrets). The legacy PFX
-secrets remain recognised as a fallback.
-
-| Secret | Level | Contents | Expiry |
-|--------|-------|----------|--------|
-| `GCP_SA_KEY_JSON` | Org | GCP service-account key JSON with KMS signing permissions | Rotate on compromise or per org policy |
-| `GCP_KMS_KEY` | Org | Fully-qualified Cloud KMS key resource path | Permanent (update on key rename) |
-| `WINDOWS_CODESIGN_CERT` | Org | Base64-encoded PEM certificate chain (leaf first) | 1–3 years depending on CA and cert type |
-| `WINDOWS_SIGN_CERT_PFX` | Repo | Base64-encoded PFX file (legacy fallback) | OV: 1–3 yr; EV: 1–2 yr |
-| `WINDOWS_SIGN_CERT_PASSWORD` | Repo | PFX passphrase (legacy fallback) | No expiry |
-
-**Setup and rotation:** See [`publishing/WINDOWS_CODE_SIGNING.md`](../publishing/WINDOWS_CODE_SIGNING.md)
-for the full CSR flow, Cloud KMS configuration, and rotation runbook.
-
-**Rotation procedure summary (KMS path):**
-
-1. If the *certificate* expires but the *KMS key version* is unchanged: issue a new cert
-   against the same key version, update `WINDOWS_CODESIGN_CERT`.
-2. If the *KMS key version* is rotated: create a new key version, issue a new cert
-   against it, update `WINDOWS_CODESIGN_CERT`. The key-version pinning logic in
-   `scripts/jsign-sign.ps1` automatically selects the new version.
-3. Trigger a dispatch build and confirm the "Verify Windows Authenticode signature" step passes.
-4. Document the rotation date in the compliance register.
-
----
-
-### Optional secrets
-
-| Secret | Contents | Used by |
-|--------|----------|---------|
-| `VIRUSTOTAL_API_KEY` | VirusTotal Public API v3 key | Malware scan step in `release.yml` and `desktop-distro.yml` |
-
-**VirusTotal setup:**
-
-1. Create a free account at [virustotal.com](https://www.virustotal.com).
-2. Navigate to your profile → **API Key**.
-3. Copy the key and add it as `VIRUSTOTAL_API_KEY` in repository secrets.
-4. Free tier: 4 file uploads/minute, 500/day.  The malware scan step is
-   non-blocking — VirusTotal detections on freshly compiled Rust/Tauri
-   binaries are often heuristic false positives.  Review results manually
-   and submit false-positive reports through the VirusTotal partner portal
-   or your AV vendor if detections appear on signed release builds.
-
-**Rotation procedure:**
-
-1. Go to your VirusTotal profile → **API Key** → **Regenerate**.
-2. Update `VIRUSTOTAL_API_KEY` in repository secrets.
+A build made from source without credentials is unsigned: the macOS bundle
+carries no Developer ID signature unless the `APPLE_*` variables above are set,
+and `scripts/jsign-sign.ps1` skips Windows signing when it finds no
+credentials.
 
 ---
 
@@ -638,7 +552,8 @@ for the full CSR flow, Cloud KMS configuration, and rotation runbook.
 | Runtime warning | Gatekeeper dialog | SmartScreen dialog | None |
 | WebView engine | WKWebView (Safari) | WebView2 (Chromium) | WebKitGTK |
 | Microphone prompt | System Settings | Windows Security | `xdg-desktop-portal` |
-| Data directory | `~/Library/Application Support/com.outrightmental.convsim/` | `%LOCALAPPDATA%\outrightmental\convsim\` | `$XDG_DATA_HOME/convsim/` |
+| Data directory (desktop app) | `~/Library/Application Support/com.outrightmental.convsim/` | `%LOCALAPPDATA%\com.outrightmental.convsim\` | `~/.local/share/com.outrightmental.convsim/` (under `$XDG_DATA_HOME` if set) |
+| Data directory (convsim-core without the shell) | same as the desktop app | `%LOCALAPPDATA%\outrightmental\convsim\` | `~/.local/share/convsim/` (under `$XDG_DATA_HOME` if set) |
 | Dev script | `./scripts/dev.sh` | `.\scripts\dev.ps1` | `./scripts/dev.sh` |
 | First-run check | `./scripts/first-run-check.sh` | `.\scripts\first-run-check.ps1` | `./scripts/first-run-check.sh` |
 

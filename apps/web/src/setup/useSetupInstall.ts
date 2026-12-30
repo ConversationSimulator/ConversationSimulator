@@ -47,7 +47,10 @@ export function useSetupInstall(jobId: number | null): SetupInstallJob | null {
     return stopPoll
   }, [jobId])
 
-  return job
+  // After a retry the last answer is still the old job's, for as long as the
+  // new one has not been asked about. Shown under the new id it put the first
+  // failure back on the screen, over a setup that was running.
+  return job?.id === jobId ? job : null
 }
 
 /**

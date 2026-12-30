@@ -17,7 +17,7 @@ sidebar:
   ────────────────────────────          ────────────                ───────────────
   ConversationSimulator/                 Base app — $9.99            ConversationSimulator-DLC/
    • engine (Apache-2.0)         ───▶     (packaged build of ───┐     • premium pack YAML
-   • 4 official packs (CC BY 4.0)         the open source)      │     • pack art / audio
+   • official scenario packs (CC BY 4.0)  the open source)      │     • pack art / audio
    • docs, this contract                                        │     • pack-build script
    • DLC ownership integration           Premium DLC packs  ◀───┘  (never merged to public)
    • DLC depot VDF template               (one Steam DLC per        │
@@ -42,7 +42,6 @@ never relocked as paid DLC. DLC is only ever *additional* content.
 |----------|:---:|:---:|
 | Engine, app, official free packs, docs | ✅ | — |
 | DLC ownership check (Steamworks integration) | ✅ | — |
-| DLC depot VDF template (`steam/depot_dlc_scenariopacks.vdf.tpl`) | ✅ | — |
 | Premium pack content (scenarios, NPCs, rubrics, art, audio) | ❌ **never** | ✅ |
 | Premium pack build/packaging + Steam upload workflow | — | ✅ |
 | DLC App IDs / depot IDs | ✅ (as CI variables, non-secret) | ✅ |
@@ -94,8 +93,7 @@ with its own **depot** for content. For each premium expansion pack:
    with the base app. Set its price.
 2. **Author + validate** the pack in the private repo.
 3. **Build + upload** the DLC depot from the private repo's deploy workflow, using
-   the depot VDF template shape defined in the public repo
-   (`steam/depot_dlc_scenariopacks.vdf.tpl`), pointed at the DLC depot ID and the
+   the studio's DLC depot template, pointed at the DLC depot ID and the
    private pack content.
 4. **Install location.** When a player owns and installs the DLC, Steam places its
    content under the DLC depot's install path inside the base app's install
@@ -138,7 +136,7 @@ Steam or any server (see [Steam integration](/dev/steam-integration/)).
 ## Guardrails (must stay true)
 
 - No premium/DLC pack content is ever committed to the public repository.
-- The base app builds and runs fully from open source with **all four official packs
+- The base app builds and runs fully from open source with **every official pack
   free**; DLC absence is never an error or a nag beyond a normal "available to buy"
   affordance.
 - The DLC ownership check degrades to "not owned" in every non-Steam context.

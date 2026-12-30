@@ -34,28 +34,52 @@ Licensing summary by content type (SPDX identifiers):
            docs/assets/screenshots/04-debrief.png
            docs/assets/screenshots/05-creator-workbench.png
            docs/assets/screenshots/06-model-manager.png
+           docs/assets/screenshots/07-hands-free.png
            (web copies of the screenshots, resized to 1x and quantised to 256
-            colours, under website/static/images/screenshots/ and
-            docs-site/public/images/screenshots/)
-    Content: Captured from a real session against a local model. All NPCs and
-             scenario data are fictional. No real people, voices, faces, or
-             private data. See docs/screenshots.md for the capture environment.
+            colours, under docs-site/public/images/screenshots/)
+    Content: Captured from real sessions against a local model. All NPCs and
+             scenario data are fictional, and the player heard in the voice
+             session is one of the app's own synthetic voices. No real people,
+             voices, faces, or private data. See docs/screenshots.md for the
+             capture environment.
 
-  Brand assets (docs/assets/brand/, site favicons and logos in website/,
-    docs-site/, apps/web/public/):
+  Brand assets (docs/assets/brand/, site favicons and logos in docs-site/,
+    apps/web/public/; the app icons generated from them in
+    apps/desktop/src-tauri/icons*/):
     SPDX-License-Identifier: CC-BY-4.0
     https://creativecommons.org/licenses/by/4.0/
+    The "DEMO" lettering on the demo icon is drawn as vector outlines of the
+    Carlito Bold typeface (Copyright 2013 The Carlito Project Authors,
+    https://github.com/googlefonts/carlito; SPDX-License-Identifier: OFL-1.1).
+    No font file is distributed.
 
-  Fraunces typeface (website/static/fonts/, docs-site/public/fonts/):
+  Fraunces typeface (docs-site/public/fonts/):
     Copyright 2020 The Fraunces Project Authors
     (https://github.com/undercasetype/Fraunces)
     SPDX-License-Identifier: OFL-1.1
     SIL Open Font License 1.1 — https://openfontlicense.org/
 
   Model weights:
-    Not bundled in this repository.
-    Downloaded by the user through explicit action only.
-    License for each model is displayed to the user before download.
+    Not bundled in this repository or in its GitHub releases.
+    Store builds carry the starter model, with its license beside it (see
+    docs/model-download-policy.md). Every other model is downloaded by the
+    user through explicit action only, with its license displayed first.
+
+  Voice (see docs/voice-setup.md):
+    Not bundled in this repository or in its GitHub releases.
+    The Steam and Microsoft Store builds carry it, with the licenses below and
+    the source the GPL asks for. Elsewhere it is downloaded by the user
+    through explicit action only, from the publishers below, with each license
+    displayed first. Either way it runs as a separate program.
+      sherpa-onnx speech engine — https://github.com/k2-fsa/sherpa-onnx
+        SPDX-License-Identifier: Apache-2.0
+        Includes ONNX Runtime (MIT) and eSpeak NG (GPL-3.0-or-later).
+      Whisper base, converted for sherpa-onnx (OpenAI)
+        SPDX-License-Identifier: MIT
+      Kokoro-82M v1.0 voices, converted for sherpa-onnx (hexgrad)
+        SPDX-License-Identifier: Apache-2.0
+      eSpeak NG pronunciation data — https://github.com/espeak-ng/espeak-ng
+        SPDX-License-Identifier: GPL-3.0-or-later
 
   User-generated scenario packs:
     License chosen by the creator; must be declared in pack manifest.yaml.

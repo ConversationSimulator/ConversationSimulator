@@ -1,5 +1,6 @@
 import type { ScenarioDifficulty } from './scenario.js';
 import type { InputMode } from './setup.js';
+import type { LogicReport, LogicView } from './logic.js';
 
 export type SessionState =
   | 'NotStarted'
@@ -18,6 +19,39 @@ export type SessionState =
   | 'Error';
 
 export type EndingType = 'player_exit' | 'success' | 'failure' | 'timeout' | 'safety_stop';
+
+/** States a session can be picked back up from — the resumable set (issue #501
+ *  §1). `NotStarted` is excluded on purpose: nothing has been said yet, so
+ *  there is no conversation to resume.
+ *
+ *  Mirrors `RESUMABLE_FLOW_STATES` in convsim-core's sessions router, which is
+ *  the one copy this cannot import — a pytest guard asserts the two agree.
+ *  Everything on the TypeScript side reads it from here: the proxy's
+ *  `status=in_progress` filter and Settings' per-session Resume button, which
+ *  picks unfinished conversations out of a full listing client-side. A list
+ *  that disagreed with the filter would offer to resume a conversation that
+ *  had already ended, or hide one that had not. */
+export const RESUMABLE_SESSION_STATES = [
+  'PlayerTurnListening',
+  'PlayerTurnReview',
+  'NpcThinking',
+  'NpcSpeaking',
+  'ScenarioEvent',
+] as const satisfies readonly SessionState[];
+
+/** States a session has finished in. `Ended` is only the first: generating the
+ *  debrief moves the row to `DebriefGenerating` and then `DebriefReady`, and a
+ *  failed debrief leaves `Error`. Mirrors `ENDED_FLOW_STATES` in convsim-core. */
+export const ENDED_SESSION_STATES = [
+  'Ended',
+  'DebriefGenerating',
+  'DebriefReady',
+  'Error',
+] as const satisfies readonly SessionState[];
+
+export function isResumableSessionState(state: string): boolean {
+  return (RESUMABLE_SESSION_STATES as readonly string[]).includes(state);
+}
 
 export interface SessionCreateRequest {
   scenario_id: string;
@@ -49,10 +83,27 @@ export interface SessionCreateResponse {
   state: SessionState;
   created_at: string;
   setup: SessionCreateRequest;
-  // Included in list responses (GET /api/sessions) but absent from creation responses
   ending_type?: EndingType | null;
+  /** Whole turns completed — one player message plus the NPC's reply. */
   turn_count?: number;
   ended_at?: string | null;
+  /** Current meter values, minus the variables the scenario keeps hidden.
+   *  Only GET /api/sessions/{id} reports it; a resuming conversation screen
+   *  reads its meters back from here. Absent means "not reported". */
+  visible_state?: Record<string, number> | null;
+  /** Where the scenario's rules stand, as the player may see it. Reported with
+   *  `visible_state`, for the same reason: a resumed conversation reads its
+   *  objectives and the figures on the table back from here. Null for a
+   *  scenario that declares no rules. */
+  logic?: LogicView | null;
+}
+
+/** Filter for GET /api/sessions. 'in_progress' is the resumable set: started
+ *  and not ended, which is what the resume entry points offer (issue #501). */
+export type SessionListStatus = 'all' | 'in_progress' | 'ended';
+
+export interface SessionListResponse {
+  sessions: SessionCreateResponse[];
 }
 
 export interface SessionEvent {
@@ -123,11 +174,26 @@ export interface SessionDebriefResponse {
   missed_opportunities?: string[];
   replay_suggestions?: string[];
   scores?: Record<string, number>;
+  /**
+   * Rubric dimension id → the rubric's name for it (issue #578). Present for a
+   * scenario with a rubric; the scorecard labels its rows with these names.
+   * Absent or empty for a scenario with none, whose rows are named from ids.
+   */
+  dimension_names?: Record<string, string>;
+  /** Rubric dimension id → the band the debrief placed it in. */
+  dimension_bands?: Record<string, 'low' | 'medium' | 'high' | 'not_observed'>;
   overall_score?: number;
   turning_points?: DebriefTurningPoint[];
   used_fallback?: boolean;
   transcript_saving_disabled?: boolean;
   metrics?: DebriefMetrics;
+  /**
+   * How the conversation was decided: the rules in plain words, each turn's
+   * ruling and why, and what the scenario kept back until now. Worked out by
+   * the engine from the turns themselves, so it is the same whether or not
+   * the written debrief fell back. Null for a scenario that declares no rules.
+   */
+  logic?: LogicReport | null;
 }
 
 export interface SessionTranscriptResponse {

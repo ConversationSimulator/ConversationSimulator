@@ -767,3 +767,24 @@ async def test_chat_stream_never_pins_a_slot(runtime):
     sent_payload = client.stream.call_args.kwargs["json"]
     assert "id_slot" not in sent_payload
     assert "slot_id" not in sent_payload
+
+
+# ---------------------------------------------------------------------------
+# Reading ahead (issue #525)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_prewarm_asks_for_one_token_whatever_the_request_says(runtime):
+    # max_tokens 0 means "no limit" to llama-cpp-python's server: it wrote a
+    # whole reply nobody read, and the player's turn waited behind it.
+    client = _mock_client()
+    client.post = AsyncMock(return_value=MagicMock(is_success=True, status_code=200))
+    request = ChatRequest(messages=[ChatMessage(role="user", content="Hi")], max_tokens=0)
+
+    with patch("convsim_core.runtime.llama_cpp.httpx.AsyncClient", return_value=client):
+        assert await runtime.prewarm(request) is True
+
+    client.post.assert_awaited_once()
+    payload = client.post.await_args.kwargs["json"]
+    assert payload["max_tokens"] == 1
+    assert payload["stream"] is False

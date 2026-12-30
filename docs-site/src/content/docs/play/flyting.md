@@ -37,6 +37,14 @@ The setup screen also shows the scenario's difficulty multiplier, whether verse
 is scored, whether overt rudeness is a foul in this room, and your personal
 best for the format you have selected.
 
+**What decides it** lists the rules of the run in plain sentences. The simulator
+applies them, not the model: the model gives four marks out of ten and says
+which weakness it saw you hit, and the rules decide whether the hit is real,
+what the line is worth, when the run ends and who has won. The debrief shows the
+same rules again under **How it was decided**.
+
+You type your lines. Flyting does not use the microphone or spoken replies.
+
 ---
 
 ## The two formats
@@ -71,7 +79,8 @@ drills:
 
 A per-volley **shot clock** (20 seconds by default, tunable per scenario) keeps
 it a reflex drill rather than an essay contest. When it expires, whatever is in
-the box is submitted for you, and that counts as a whiff.
+the box is submitted for you, and that counts as a whiff. Neither this clock nor
+the ninety seconds of the Timed drill runs while your line is being scored.
 
 Consecutive volleys scoring 60 or more build a **heat** multiplier from ×1.0 to
 ×2.0 in steps of 0.1. Anything scoring less than 60 drops it straight back to
@@ -225,7 +234,7 @@ two in Batting Practice (the judge, and the target's reaction) and three in a
 Bout (the judge, the opponent's line, and the judge again on it). On modest
 hardware a volley therefore takes noticeably longer than a conversation turn;
 see [Performance & hardware](/play/performance/) for what to expect from your
-machine, and consider the Set drill over the Timed one on slower setups.
+machine. The clocks stand still meanwhile, so a slower one costs you no points.
 
 A flyting run needs a model configured before it will start — without one
 there is no judge, and the app says so rather than opening a run it cannot

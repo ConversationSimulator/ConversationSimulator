@@ -217,6 +217,17 @@ export interface RevealedAttackSurfaceTrait extends AttackSurfaceTraitBrief {
 }
 
 /** The setup payload: everything the format picker and the brief need. */
+/** What decides a run, in sentences the engine makes from the values it plays by. */
+export interface FlytingRules {
+  summary: string;
+  /** What holds in every format. */
+  always: string[];
+  /** What each format the scenario offers adds. */
+  formats: Partial<Record<PlayFormat, string[]>>;
+  /** What the model decides, and where that stops. */
+  model: string;
+}
+
 export interface FlytingScenarioSetup {
   scenario_id: string;
   pack_id: string | null;
@@ -252,6 +263,7 @@ export interface FlytingScenarioSetup {
   audience: { label: string } | null;
   personal_bests: Record<string, number | null>;
   goals: string[];
+  rules: FlytingRules;
   limits: {
     max_volley_chars: number;
     set_volleys: number;
@@ -348,6 +360,8 @@ export interface FlytingRunSummaryResponse {
   volleys: FlytingVolleyLogEntry[];
   high_score_rank: number | null;
   personal_best: number | null;
+  /** The rules the run was decided by; null when its scenario is gone. */
+  rules?: FlytingRules | null;
 }
 
 export interface FlytingHighScore {

@@ -27,7 +27,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-import yaml
 from convsim_prompt import (
     AttackSurfaceTrait,
     JudgeRubric,
@@ -48,6 +47,7 @@ from convsim_core.services.safety_policy_service import (
     SafetyPolicyValidationError,
     load_safety_policy,
 )
+from convsim_core.yaml_reader import safe_load
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ class FlytingScenario:
 
 
 def _read_yaml(path: Path) -> Dict[str, Any]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = safe_load(path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else {}
 
 

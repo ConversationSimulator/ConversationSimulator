@@ -43,31 +43,8 @@ state:
       max: 100
       default: 50
       visibility: visible
+      description: How far the crowd is on your side, out of 100. The simulator works it out from the scores.
       max_delta_per_turn: 15
-difficulty:
-  default: standard
-  options:
-    standard:
-      patience: 50
-      volatility: 55
-      disclosure: 50
-      time_pressure: 45
-      label: Midwinter
-      description: A packed hall and a rival in good voice.
-    hard:
-      patience: 25
-      volatility: 75
-      disclosure: 25
-      time_pressure: 70
-      label: The Jarl Is Watching
-      description: He is fast, metrical, and the jarl has stopped eating.
-    adversarial:
-      patience: 10
-      volatility: 90
-      disclosure: 15
-      time_pressure: 85
-      label: Ale-Tongue Unbound
-      description: Relentless, inventive, and entirely without proportion.
 flyting:
   formats: [bout, batting_practice]
   bout:

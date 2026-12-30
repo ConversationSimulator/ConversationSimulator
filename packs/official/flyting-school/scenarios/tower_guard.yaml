@@ -44,31 +44,8 @@ state:
       max: 100
       default: 50
       visibility: visible
+      description: How far the crowd is on your side, out of 100. The simulator works it out from the scores.
       max_delta_per_turn: 15
-difficulty:
-  default: standard
-  options:
-    warm:
-      patience: 80
-      volatility: 30
-      disclosure: 70
-      time_pressure: 15
-      label: Quiet Watch
-      description: One knight, infinite patience, hints on.
-    standard:
-      patience: 55
-      volatility: 50
-      disclosure: 50
-      time_pressure: 40
-      label: Full Party
-      description: Four knights, one bridge, and a garrison that wants a show.
-    hard:
-      patience: 30
-      volatility: 70
-      disclosure: 30
-      time_pressure: 60
-      label: Siege Weather
-      description: Rain, cold stone, and a knight who has started taking notes.
 flyting:
   formats: [bout, batting_practice]
   bout:

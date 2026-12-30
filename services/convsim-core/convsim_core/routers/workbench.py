@@ -578,6 +578,14 @@ async def start_test_session(request: Request, kind: str, slug: str) -> Workbenc
             status_code=422,
         ) from exc
 
+    if scenario_info.mode == "flyting":
+        raise ConvsimError(
+            "WRONG_MODE",
+            "This pack's first scenario is a flyting one. Try its lines in the "
+            "test volley box instead.",
+            status_code=422,
+        )
+
     # A scenario preview is only meaningful against a real model (issue #476).
     # The setup dict below carries no runtime_id pin, so turns on this session
     # resolve to the shared app runtime — the config-default "fake" on a

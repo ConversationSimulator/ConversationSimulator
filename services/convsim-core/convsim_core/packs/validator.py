@@ -585,6 +585,21 @@ class _PackValidator:
         in a way that could contradict it.
         """
         block = scenario_data.get("logic")
+        if scenario_data.get("mode") == "flyting":
+            # The engine never reads a logic block here: the scoring is the
+            # logic (convsim_core.flyting.rules). One that would do nothing
+            # must not look like one that is enforced.
+            if block is not None:
+                self._error(
+                    "LOGIC_NOT_ENFORCEABLE",
+                    rel,
+                    "/logic",
+                    "A flyting scenario is decided by its scoring rules, and a "
+                    "'logic' block in one would never be applied.",
+                    "Remove the logic block and set the rules in 'flyting' instead. "
+                    "See docs/flyting.md.",
+                )
+            return
         if block is None:
             return
         state = scenario_data.get("state")
@@ -771,7 +786,7 @@ class _PackValidator:
         """
         path = self._pack_dir / "manifest.yaml"
         try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+            raw = safe_load(path.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError):
             return []
         if not isinstance(raw, dict):

@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import type {
   FlytingHighScore,
+  FlytingRules,
   FlytingRunSummary,
   FlytingVolleyLogEntry,
 } from '@convsim/shared'
@@ -24,6 +25,7 @@ import { api } from '../api/client'
 import type { ApiError } from '../api/errors'
 import { ApiErrorView } from '../components/ApiErrorView'
 import HighScoreTable from '../flyting/HighScoreTable'
+import RulesList from '../flyting/RulesList'
 import VolleyScorecard from '../flyting/VolleyScorecard'
 import {
   bandColor,
@@ -217,6 +219,7 @@ export default function FlytingDebrief() {
   const [scenarioId, setScenarioId] = useState<string | null>(null)
   const [rank, setRank] = useState<number | null>(null)
   const [personalBest, setPersonalBest] = useState<number | null>(null)
+  const [rules, setRules] = useState<FlytingRules | null>(null)
   const [board, setBoard] = useState<FlytingHighScore[]>([])
   const [error, setError] = useState<ApiError | null>(null)
   const [loading, setLoading] = useState(true)
@@ -239,6 +242,7 @@ export default function FlytingDebrief() {
       setScenarioId(r.data.scenario_id)
       setRank(r.data.high_score_rank)
       setPersonalBest(r.data.personal_best)
+      setRules(r.data.rules ?? null)
       void api.flyting
         .highScores(r.data.scenario_id, r.data.summary.play_format, r.data.summary.batting_format)
         .then((b) => {
@@ -429,6 +433,12 @@ export default function FlytingDebrief() {
           )}
         </div>
       </Section>
+
+      {rules && (
+        <Section title="How it was decided">
+          <RulesList rules={rules} format={summary.play_format} />
+        </Section>
+      )}
 
       <Section title="Your board" hint="Stored on this computer only.">
         <HighScoreTable entries={board} highlightSessionId={sessionId ?? null} />

@@ -16,6 +16,7 @@ import { api } from '../api/client'
 import type { ApiError } from '../api/errors'
 import { ApiErrorView } from '../components/ApiErrorView'
 import HighScoreTable from '../flyting/HighScoreTable'
+import RulesList from '../flyting/RulesList'
 import { BATTING_FORMAT_LABELS, PLAY_FORMAT_LABELS, Stat, Tag } from '../flyting/primitives'
 
 const BATTING_FORMAT_HINTS: Record<BattingFormat, string> = {
@@ -326,7 +327,7 @@ export default function FlytingSetup() {
         )}
       </Section>
 
-      <Section title="Format">
+      <Section title="Format" hint="You type your lines here. The microphone and spoken replies are not used.">
         <div style={{ display: 'grid', gap: '0.4rem' }}>
           {scenario.formats.map((format) => (
             <RadioCard
@@ -386,6 +387,13 @@ export default function FlytingSetup() {
             Save the transcript on this computer
           </label>
         </div>
+      </Section>
+
+      <Section
+        title="What decides it"
+        hint="Fixed rules, applied by the simulator to both sides."
+      >
+        <RulesList rules={scenario.rules} format={playFormat} />
       </Section>
 
       <Section title="Your board" hint="Stored on this computer only.">

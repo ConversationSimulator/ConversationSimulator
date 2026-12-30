@@ -17,7 +17,7 @@ import { useBundledModelId, useDemoModelBundled, useIsDemo } from '../edition'
 import { GET_INCLUDED_MODEL_READY } from '../setup'
 import FeaturedConversations, { useFeaturedCards } from '../components/FeaturedConversations'
 import DemoUpsellCard from '../components/DemoUpsellCard'
-import { useResumableSession } from '../hooks/useResumableSession'
+import { resumePath, useResumableSession } from '../hooks/useResumableSession'
 import type { BadgeStatus } from '@convsim/ui'
 
 const DOCS_URL = 'https://docs.conversationsimulator.com/'
@@ -231,7 +231,7 @@ export default function Home() {
             banner above every screen. */}
         {!isDemo && resumable.result.state === 'ready' && (
           <Link
-            to={`/conversation/${resumable.result.session.session_id}`}
+            to={resumePath(resumable.result.session)}
             data-testid="home-resume-link"
             style={{ fontWeight: 600 }}
           >

@@ -12,8 +12,15 @@ and becomes a chat with a model.
 So each scenario states what the conversation turns on in a `logic` block, and
 the engine (`services/convsim-core/convsim_core/scenario_logic/`) enforces it
 in code. Every scenario in the official packs and the sample pack has one,
-except the scripted tutorial, and a test keeps it that way
-(`services/convsim-core/tests/test_pack_scenario_logic.py`).
+except the scripted tutorial and the scenarios played for score, and a test
+keeps it that way (`services/convsim-core/tests/test_pack_scenario_logic.py`).
+
+A `mode: flyting` scenario takes no `logic` block, and the validator refuses one
+(`LOGIC_NOT_ENFORCEABLE`), because nothing would read it. Its scoring is its
+logic: code gates every line, checks each claimed hit against the player's own
+words, does the arithmetic, keeps the clocks and decides who has won. The rules
+are shown on the brief and the debrief, written from the values they are played
+by. See [Flyting](flyting.md).
 
 ## How a turn goes
 

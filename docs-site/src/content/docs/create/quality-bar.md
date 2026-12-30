@@ -719,7 +719,7 @@ Items marked **[manual]** require human review.
 - [ ] `player_role.brief` answers: who am I, what must I do **[manual]**
 - [ ] `goals.player_visible` gives the player at least one concrete target **[manual]**
 - [ ] `goals.hidden` reveals the NPC's evaluation criteria (not shown to player) **[manual]**
-- [ ] A `logic` block states what decides the conversation, unless every reply is scripted **[test]**
+- [ ] A `logic` block states what decides the conversation, unless every reply is scripted or the scenario is `mode: flyting`, whose scoring rules state themselves **[test]**
 - [ ] `logic.summary` and `logic.explain` say the rules in the player's words **[test]**
 - [ ] No figure the character keeps back appears outside `logic` **[test]**
 - [ ] State variables have meaningful names and appropriate defaults **[manual]**
@@ -728,7 +728,7 @@ Items marked **[manual]** require human review.
 - [ ] No event is true at the defaults unless written for the first reply, and every event can be said **[test]**
 - [ ] `ending_conditions.success` and `ending_conditions.failure` are both defined **[manual]**
 - [ ] Failure is at least three turns from the defaults, and a warning is a full turn before it **[test]**
-- [ ] Four difficulty levels, each with a label and a description of this character (120 characters at most) **[test]**
+- [ ] Four difficulty levels, each with a label and a description of this character (120 characters at most); none in `mode: flyting`, which reads `flyting.difficulty_multiplier` and the opponent tier instead **[test]**
 - [ ] The prompt keeps its full transcript window at every level, with the rules and two events in it **[test]**
 - [ ] `response_style.max_words` set to ≤ 100 for professional contexts **[manual]**
 

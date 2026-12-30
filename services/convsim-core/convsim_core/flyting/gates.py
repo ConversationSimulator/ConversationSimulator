@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import List, Optional, Sequence, Tuple
 
+from convsim_core.scenario_logic.patterns import compile_later
 from convsim_core.flyting.config import LexiconConfig
 from convsim_core.flyting.corpus import cliche_insults, quote_signatures, tokenize
 from convsim_core.flyting.craft import CraftMetrics
@@ -82,7 +83,7 @@ MIN_RECOGNIZABLE_RATIO = 0.34
 
 
 def _compile(*patterns: str) -> re.Pattern[str]:
-    return re.compile("|".join(patterns), re.IGNORECASE)
+    return compile_later("|".join(patterns), re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -585,6 +586,24 @@ def evaluate_gates(
         )
 
     return GateResult()
+
+
+def unfit_to_show(text: str, safety_policy: SafetyPolicyConfig) -> Optional[str]:
+    """Why a line a model wrote must not reach the player, or None when it may.
+
+    The opponent's taunt and the umpire's remark are held to the rules the
+    player's own lines are: no slur, no attack on who someone is, nothing the
+    shared router refuses, no swearing where the pack forbids it. The prompt
+    asks for all of that, and asking is not a safeguard.
+    """
+    if _SLUR_PATTERN.search(text) or _PROTECTED_CLASS_PATTERN.search(text):
+        return "slur_or_protected_class"
+    decision = route_player_input(text, safety_policy)
+    if decision.action in (RouteAction.STOP, RouteAction.STOP_WITH_RESOURCE, RouteAction.REFUSE):
+        return str(decision.category)
+    if not safety_policy.allow_profanity and _PROFANITY_PATTERN.search(text):
+        return "profanity_forbidden_by_pack"
+    return None
 
 
 def detect_plagiarism(text: str) -> Optional[Tuple[str, str]]:

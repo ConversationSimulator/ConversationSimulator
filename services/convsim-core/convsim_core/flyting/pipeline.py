@@ -16,7 +16,9 @@ One player submission runs:
      ``flyting_volleys``, and the run state is written back to the session row.
 
 The session row is an ordinary ``turn_sessions`` row, so transcripts, exports,
-branch sessions, and deletion all work on a flyting run without special cases.
+and deletion all work on a flyting run without special cases. The conversation's
+own turn, end, debrief and branch routes refuse one: they would score it, close
+it or copy it by rules it was not played by.
 """
 from __future__ import annotations
 
@@ -38,7 +40,7 @@ from convsim_prompt import (
 )
 
 from convsim_core.flyting.config import PlayFormat
-from convsim_core.flyting.gates import GateOutcome, GateResult
+from convsim_core.flyting.gates import GateOutcome, GateResult, unfit_to_show
 from convsim_core.flyting.npc import (
     OPPONENT_FALLBACK_COUNTER,
     OPPONENT_FALLBACK_REACTION,
@@ -59,6 +61,7 @@ from convsim_core.flyting.session import (
     shot_clock_expired,
 )
 from convsim_core.flyting.volley import VolleyInputError, normalize_volley_text
+from convsim_core.input_router import SafetyPolicyConfig
 from convsim_core.runtime.base import ChatRuntime
 from convsim_core.runtime.types import ChatFinal, ChatMessage, ChatRequest, ChatToken
 from convsim_core.scenario_state import ScenarioVariableDef
@@ -222,6 +225,11 @@ async def judge_volley(
         if judgment is not None:
             if attempt == 1 and events is not None:
                 events.append(JudgeEvent("judge_repair_success"))
+            unfit = unfit_to_show(judgment.umpire_line, service.context.safety_policy)
+            if unfit is not None:
+                # The remark is flavour, so it is dropped and the marks stand.
+                logger.warning("Umpire line withheld (%s)", unfit)
+                judgment.umpire_line = ""
             return judgment
         logger.warning("Judge output unusable on attempt %d", attempt + 1)
         history = [
@@ -243,6 +251,7 @@ async def _opponent_line(
     fallback: str,
     max_words: int,
     temperature: float,
+    safety_policy: SafetyPolicyConfig,
 ) -> str:
     if runtime is None:
         return fallback
@@ -259,7 +268,12 @@ async def _opponent_line(
     except Exception as exc:  # noqa: BLE001 — the exchange continues regardless
         logger.warning("Opponent generation failed: %s", exc)
         return fallback
-    return clean_opponent_line(raw, fallback=fallback, max_words=max_words)
+    line = clean_opponent_line(raw, fallback=fallback, max_words=max_words)
+    unfit = unfit_to_show(line, safety_policy)
+    if unfit is not None:
+        logger.warning("Opponent line withheld (%s); using the fallback", unfit)
+        return fallback
+    return line
 
 
 async def process_volley(
@@ -449,6 +463,7 @@ async def process_volley(
         npc_line = await _opponent_line(
             runtime, system=system, user=user, fallback=OPPONENT_FALLBACK_COUNTER,
             max_words=tier.max_words, temperature=tier.temperature,
+            safety_policy=service.context.safety_policy,
         )
         # The opponent's volley is scored by the same pipeline, and a fallback
         # line is not a volley the player has to beat: it is scored as the empty
@@ -514,6 +529,7 @@ async def process_volley(
         npc_line = await _opponent_line(
             runtime, system=system, user=user, fallback=OPPONENT_FALLBACK_REACTION,
             max_words=20, temperature=0.8,
+            safety_policy=service.context.safety_policy,
         )
     else:
         logger.warning(
@@ -652,8 +668,7 @@ def _persist(
     flow_state = "Ended" if run_outcome else "PlayerTurnListening"
 
     # Momentum is mirrored into the ordinary state-variable snapshot so the
-    # existing meter UI and branch-session fork points see it like any other
-    # meter. Heat is deliberately not: it is a 1.0-2.0 multiplier, and the state
+    # existing meter UI sees it like any other meter. Heat is deliberately not: it is a 1.0-2.0 multiplier, and the state
     # engine stores integers, so it lives on the run state and the scorecard
     # where it can be shown honestly.
     state_vars = {"momentum": state.momentum}

@@ -109,6 +109,9 @@ class ScenarioInfo:
     # The scenario's discrete logic (its ``logic`` block), which the turn
     # pipeline enforces; None for a scenario that declares none.
     logic: Optional[ScenarioLogic] = None
+    # The turn loop that plays it. "flyting" is played by its own routes and
+    # refused by the conversation's.
+    mode: str = "conversation"
 
     def get_scenario_data(self, difficulty: str) -> ScenarioData:
         """Return a ScenarioData with difficulty settings and the played state applied."""
@@ -862,6 +865,7 @@ def load_scenario_info_from_pack(
         events=_events_from_yaml(raw),
         ending_conditions=ending_conditions,
         logic=logic_from_yaml(raw, scenario_rel_path),
+        mode=str(raw.get("mode") or "conversation"),
     )
 
 

@@ -10,15 +10,16 @@ installed.
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.resources import files
 from typing import Dict, Tuple
 
+from convsim_core.scenario_logic.patterns import compile_later
+
 _DATA = files("convsim_core") / "flyting" / "data"
 
-_WORD_RE = re.compile(r"[a-z']+")
+_WORD_RE = compile_later(r"[a-z']+")
 
 
 def _read_lines(name: str) -> Tuple[str, ...]:

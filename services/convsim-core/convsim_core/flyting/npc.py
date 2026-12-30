@@ -26,7 +26,6 @@ verbatim, and a pack can be sideloaded or edited after import.
 from __future__ import annotations
 
 import logging
-import re
 from typing import Optional, Sequence, Tuple
 
 from convsim_prompt import (
@@ -38,6 +37,7 @@ from convsim_prompt import (
     validate_npc_output,
 )
 
+from convsim_core.scenario_logic.patterns import compile_later
 from convsim_core.flyting.config import FlytingConfig, TierProfile
 
 logger = logging.getLogger(__name__)
@@ -182,7 +182,7 @@ def compose_reaction_prompt(
 # and no comma. "Lord Bellingham", "THE GUARD" and "Rival Skald" are labels;
 # "Mark me, sir", "Hear me, you fool" and "A word of advice" are the volley's
 # own opening clause, and the launch pack encourages exactly that shape.
-_SPEAKER_LABEL_RE = re.compile(
+_SPEAKER_LABEL_RE = compile_later(
     r"[A-Z][\w'’.\-]*(?: +[A-Z][\w'’.\-]*){0,4}"
 )
 

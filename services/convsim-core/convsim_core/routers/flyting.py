@@ -29,6 +29,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from convsim_core.edition import EDITION_RESTRICTED, is_demo
+from convsim_core.errors import ConvsimError
 from convsim_core.flyting.config import (
     BattingFormat,
     PlayFormat,
@@ -44,6 +45,7 @@ from convsim_core.flyting.loader import (
     resolve_flyting_scenario,
 )
 from convsim_core.flyting.pipeline import FlytingRunOver, process_volley
+from convsim_core.flyting.rules import describe_rules
 from convsim_core.flyting.service import VolleyScoringService
 from convsim_core.flyting.session import (
     ENDLESS_MAX_WHIFFS,
@@ -53,6 +55,7 @@ from convsim_core.flyting.session import (
     summarize_run,
 )
 from convsim_core.flyting.volley import MAX_VOLLEY_CHARS, VolleyInputError
+from convsim_core.routers.sessions import _turn_lock
 from convsim_core.runtime.active import unpinned_session_runtime_is_model_free
 from convsim_core.runtime.base import ChatRuntime
 from convsim_core.scenario_state import ScenarioVariableDef, build_variable_defs
@@ -160,6 +163,8 @@ class RunSummaryResponse(BaseModel):
     volleys: List[Dict[str, Any]]
     high_score_rank: Optional[int] = None
     personal_best: Optional[int] = None
+    # The rules the run was decided by. None when its scenario is gone.
+    rules: Optional[Dict[str, Any]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -343,6 +348,8 @@ def _scenario_payload(scenario: FlytingScenario, conn: Any) -> Dict[str, Any]:
         ),
         "personal_bests": boards,
         "goals": list(scenario.player_visible_goals),
+        # What decides a run here, in words made from the values it is played by.
+        "rules": describe_rules(flyting, scenario.rubric, scenario.attack_surface),
         "limits": {
             "max_volley_chars": MAX_VOLLEY_CHARS,
             "set_volleys": SET_FORMAT_VOLLEYS,
@@ -543,6 +550,22 @@ async def submit_volley(
     session_id: str, body: VolleySubmitRequest, request: Request
 ) -> VolleyResponse:
     _require_full_app(request)
+    _session_or_404(request, session_id)
+    lock = _turn_lock(request, session_id)
+    if lock.locked():
+        # Two at once would both read the run as it was and one would be lost.
+        raise ConvsimError(
+            code="TURN_IN_PROGRESS",
+            message="Your last volley is still being scored. Wait for its scorecard.",
+            status_code=409,
+        )
+    async with lock:
+        return await _score_volley(session_id, body, request)
+
+
+async def _score_volley(
+    session_id: str, body: VolleySubmitRequest, request: Request
+) -> VolleyResponse:
     row = _session_or_404(request, session_id)
     scenario = _scenario_or_404(request, row["scenario_id"])
     conn = request.app.state.db.connection()
@@ -594,6 +617,16 @@ async def end_run(
 ) -> RunSummaryResponse:
     """Finish a run and return its debrief, recording the score on the board."""
     _require_full_app(request)
+    _session_or_404(request, session_id)
+    # Waits for a volley still being scored, so the debrief has it in it and
+    # the volley's own write cannot reopen a run that was just closed.
+    async with _turn_lock(request, session_id):
+        return _finish_run(session_id, request, body)
+
+
+def _finish_run(
+    session_id: str, request: Request, body: Optional[RunEndRequest]
+) -> RunSummaryResponse:
     row = _session_or_404(request, session_id)
     conn = request.app.state.db.connection()
     scenario = resolve_flyting_scenario(row["scenario_id"], conn)
@@ -653,6 +686,11 @@ async def end_run(
         volleys=flyting_repo.list_volleys(conn, session_id),
         high_score_rank=rank,
         personal_best=best,
+        rules=(
+            describe_rules(scenario.flyting, scenario.rubric, scenario.attack_surface)
+            if scenario
+            else None
+        ),
     )
 
 

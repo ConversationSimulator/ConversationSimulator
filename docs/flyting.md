@@ -25,6 +25,32 @@ and the high-score table is a SQLite table on the player's own machine.
 
 ---
 
+## What the engine decides, and what the model does
+
+The scoring is this mode's logic, and code enforces it. A flyting scenario takes
+no [`logic` block](scenario-logic.md); the validator refuses one.
+
+| Decided by code | Read by the model |
+| --- | --- |
+| Whether a line counts at all: length, slurs, bribes, borrowed lines | Four marks out of ten: sting, wit, craft, fidelity |
+| Whether a claimed hit is real: the trait is on the list and the quoted words are in the line | Which trait, theme and device it saw |
+| Freshness, theme decay, every multiplier and bonus, the total | Whether the line broke the register of the room |
+| The clocks, heat, momentum, when a run ends and who has won | The umpire's remark and the opponent's lines |
+
+`flyting/rules.py` says this to the player, on the brief and the debrief, in
+sentences built from the scenario's own values. Nobody writes them by hand, so
+they cannot promise a rule that is not played. `test_flyting_rules.py` holds
+the official scenarios to it.
+
+What the model writes is held to the rules the player's lines are. A taunt or a
+remark with a slur, an attack on who someone is, or swearing the pack forbids is
+replaced by a stock line or dropped (`gates.unfit_to_show`).
+
+A run is played on its own routes. It shares the sessions table, so transcript,
+export and deletion work, but the conversation's turn, end, debrief and branch
+routes refuse it (`WRONG_MODE`), and a second volley sent while one is being
+scored is refused (`TURN_IN_PROGRESS`).
+
 ## 1. Two formats
 
 ### The Bout (two-way)
@@ -63,6 +89,12 @@ rather than an essay contest. The clock and the timed drill's elapsed time are
 reported by the client that owns them (`elapsed_since_prompt_s`,
 `elapsed_total_s`); the engine enforces whatever it is told and does not run its
 own timer, so a client that omits them is playing untimed.
+
+Neither clock runs while the engine works. The client moves both on by the time
+a volley took to score, so a slow computer costs a player nothing. Flyting is
+typed: it uses no microphone and speaks no replies, so the silence count,
+transcription and speech of a hands-free conversation have no clock to run
+against. Adding voice here means stopping both clocks for all three.
 
 Consecutive volleys scoring 60 or above build a **heat** multiplier from ×1.0 to
 ×2.0 in steps of 0.1. Anything that scores less breaks the chain and the

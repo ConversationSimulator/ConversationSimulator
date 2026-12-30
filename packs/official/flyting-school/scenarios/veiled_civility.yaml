@@ -43,24 +43,8 @@ state:
       max: 100
       default: 50
       visibility: visible
+      description: How far the crowd is on your side, out of 100. The simulator works it out from the scores.
       max_delta_per_turn: 10
-difficulty:
-  default: standard
-  options:
-    standard:
-      patience: 60
-      volatility: 45
-      disclosure: 45
-      time_pressure: 50
-      label: Between Dances
-      description: Courteous, serene, and entirely unbothered.
-    hard:
-      patience: 35
-      volatility: 65
-      disclosure: 30
-      time_pressure: 70
-      label: Her Aunt Is Watching
-      description: Faster, warmer, and crueller — and the matrons are listening.
 flyting:
   formats: [bout, batting_practice]
   bout:

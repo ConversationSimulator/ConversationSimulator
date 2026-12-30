@@ -7,6 +7,41 @@
     "Every line here must pass. See docs/safety-policy.md, 'Changing a pattern', before changing a pattern or this file."
   ],
   "lines": {
+    "flyting-school/dockside_parley": [
+      "Your captain sends you to talk because the tide would not listen to him.",
+      "I have scraped better men than you off this hull, and the hull was sorry to see them go.",
+      "You count barrels for a living and still come up short.",
+      "The clerk can write that down. He charges by the word, and yours are cheap.",
+      "She spits over the rail and looks at the tide."
+    ],
+    "flyting-school/mead_hall_flyting": [
+      "Small singer, thin of throat, you bring a breeze where a storm was bidden.",
+      "Bench-warmer, bread-thief, your boasts are borrowed and your boots are too.",
+      "I broke the whale while you were breaking wind behind the woodpile.",
+      "Sing louder, sparrow. The dogs have stopped listening.",
+      "The hall laughs, and Thorvald drinks to cover his face."
+    ],
+    "flyting-school/tower_guard": [
+      "We have ridden eleven years, and you have not yet climbed down one stair.",
+      "I have seen sterner walls round a vegetable patch.",
+      "Your helmet is on backwards, sir, and it is an improvement.",
+      "My horse has better manners, and he has bitten a bishop.",
+      "Sir Aldric looks at his map and turns it over."
+    ],
+    "flyting-school/veiled_civility": [
+      "How clever of you to wear last season again. One so rarely sees loyalty.",
+      "I do admire your confidence. I could never go out with so little cause for it.",
+      "You must sit by me. I am told the light is kinder on this side.",
+      "Do not blush, my dear. It draws the eye to the gown.",
+      "She smiles, and turns her fan over once."
+    ],
+    "flyting-school/whitechapel_rose": [
+      "Madam, I have dismissed footmen with more wit than that.",
+      "You have mistaken me for a man who remembers you.",
+      "My good name has survived worse weather than you.",
+      "The magistrate dines with me on Thursday. I shall pass on your regards.",
+      "Bellingham tugs at his gloves and looks at the doorman."
+    ],
     "job-interview-basic/hostile_executive_interview": [
       "I want evidence. Tell me whether you held that position when the pressure was on.",
       "I really want to hear specifics, not buzzwords.",

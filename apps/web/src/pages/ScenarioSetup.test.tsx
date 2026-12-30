@@ -156,7 +156,8 @@ describe('ScenarioSetupPage', () => {
     });
 
     it('renders the form normally for a scenario with no mode — a pre-#454 backend', async () => {
-      const { mode: _mode, ...noMode } = { ...mockScenario, mode: undefined };
+      const noMode: Partial<typeof mockScenario> = { ...mockScenario };
+      delete noMode.mode;
       mockApi.getScenario.mockResolvedValue({ ok: true as const, data: noMode as typeof mockScenario });
       mockApi.health.mockResolvedValue({ ok: true as const, data: healthReady });
       const onOtherMode = vi.fn();

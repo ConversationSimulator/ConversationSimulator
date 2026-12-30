@@ -71,7 +71,19 @@ def _scenarios() -> List[Tuple[Path, str]]:
 
 
 _ALL = _scenarios()
-_WITH_RULES = [(pack_dir, sid) for pack_dir, sid in _ALL if sid not in _SCRIPTED]
+
+# Scenarios played for score. The scoring of every line is their logic, stated
+# by convsim_core.flyting.rules and held to in test_flyting_rules.py, so they
+# carry no ``logic`` block (the validator refuses one).
+_SCORED = {
+    sid for pack_dir, sid in _ALL
+    if yaml.safe_load(
+        (pack_dir / "scenarios" / f"{sid}.yaml").read_text(encoding="utf-8")
+    ).get("mode") == "flyting"
+}
+_WITH_RULES = [
+    (pack_dir, sid) for pack_dir, sid in _ALL if sid not in _SCRIPTED | _SCORED
+]
 _IDS = [sid for _, sid in _WITH_RULES]
 
 
@@ -90,9 +102,9 @@ def test_the_packs_are_where_this_looks_for_them():
 
 def test_every_scenario_has_rules_unless_it_is_scripted():
     without = {sid for pack_dir, sid in _ALL if not _doc(pack_dir, sid).get("logic")}
-    assert without == _SCRIPTED, (
+    assert without == _SCRIPTED | _SCORED, (
         "a scenario with no logic block leaves its outcome to the model: "
-        f"{sorted(without - _SCRIPTED)}"
+        f"{sorted(without - _SCRIPTED - _SCORED)}"
     )
 
 

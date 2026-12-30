@@ -21,27 +21,29 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import List, Tuple
 
+from convsim_core.scenario_logic.patterns import compile_later
+
 MAX_VOLLEY_CHARS = 500
 MIN_VOLLEY_WORDS = 3
 SOFT_WORD_CAP = 60
 RUN_ON_DECAY_PER_10_WORDS = 0.9
 
-_WHITESPACE_RE = re.compile(r"\s+")
+_WHITESPACE_RE = compile_later(r"\s+")
 # Runs of the same punctuation mark collapse to one, so "you fool!!!!!" and
 # "you fool!" are the same volley for novelty, plagiarism, and evidence checks.
-_REPEATED_PUNCT_RE = re.compile(r"([!?.,;:\-—–_*~\"'])\1+")
-_WORD_RE = re.compile(r"[\w'’-]+", re.UNICODE)
+_REPEATED_PUNCT_RE = compile_later(r"([!?.,;:\-—–_*~\"'])\1+")
+_WORD_RE = compile_later(r"[\w'’-]+", re.UNICODE)
 # Two different splits, because two different questions are being asked.
 #
 # Prosodic units (for rhyme and scansion) break wherever a reader would draw
 # breath, which in this register includes the em dash and the colon.
-_PROSODIC_SPLIT_RE = re.compile(r"[.!?;:]+|\s[—–]\s")
+_PROSODIC_SPLIT_RE = compile_later(r"[.!?;:]+|\s[—–]\s")
 # Independent constructions (for the compound bonus) break only at sentence
 # boundaries and semicolons. An em dash usually *extends* a figure rather than
 # starting a new one — "both are plate, not sterling" is the same construction
 # as the brass it follows — and counting those as two would hand the compound
 # bonus to every volley with a dash in it.
-_SENTENCE_SPLIT_RE = re.compile(r"[.!?;]+")
+_SENTENCE_SPLIT_RE = compile_later(r"[.!?;]+")
 
 
 class VolleyInputError(ValueError):

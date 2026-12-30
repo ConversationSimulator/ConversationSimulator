@@ -12,6 +12,10 @@
       "version": "0.2.0",
       "fingerprint": "619121f2d819665ed2c50ed4e14b92a2f844f66f518a5b33857c9f014d6e45a9"
     },
+    "official.flyting_school": {
+      "version": "0.1.0",
+      "fingerprint": "d6ce92f5bb0e4d62376ed4c67aa00930584ebeff56b9ed944abd8633f2a5c0bf"
+    },
     "official.job_interview_basic": {
       "version": "0.3.0",
       "fingerprint": "4c3168e5940fb4f45cb8372a78f85d39b516f5251e29bc565aca30ca1ef9cb33"

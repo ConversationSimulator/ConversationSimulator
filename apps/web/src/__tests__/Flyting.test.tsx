@@ -74,6 +74,12 @@ const SETUP: FlytingScenarioSetup = {
   audience: { label: 'The club steps' },
   personal_bests: { batting_practice: 420, bout: null },
   goals: ['Land on what he cannot deny.'],
+  rules: {
+    summary: 'The simulator scores every line by fixed rules.',
+    always: ['A famous insult scores 10 at most.'],
+    formats: { bout: ['A bout has no clock.'], batting_practice: ['The clocks stop while your line is being scored.'] },
+    model: 'The model marks four things out of ten.',
+  },
   limits: { max_volley_chars: 500, set_volleys: 10, timed_seconds: 90, endless_whiffs: 3 },
 }
 
@@ -297,6 +303,16 @@ describe('FlytingSetup', () => {
     expect(screen.getByTestId('scenario-opening')).toHaveTextContent(
       /I do not know this woman/i,
     )
+  })
+
+  it('says what decides the chosen format', async () => {
+    renderSetup()
+    const rules = await screen.findByTestId('flyting-rules')
+    expect(rules).toHaveTextContent('The clocks stop while your line is being scored.')
+    expect(rules).toHaveTextContent('A famous insult scores 10 at most.')
+    expect(rules).not.toHaveTextContent('A bout has no clock.')
+    fireEvent.click(screen.getByRole('radio', { name: /bout/i }))
+    expect(rules).toHaveTextContent('A bout has no clock.')
   })
 
   it('shows the personal best for the chosen format', async () => {
@@ -627,6 +643,45 @@ describe('Flyting play screen', () => {
     expect(mockApi.flyting.submitVolley).toHaveBeenCalledTimes(1)
   })
 
+  it('does not count the time the engine takes against the player', async () => {
+    // A slow computer can take half a minute to score a line. In the timed
+    // drill that was a third of the run, spent watching.
+    const real = Date.now
+    let ahead = 0
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => real() + ahead)
+    try {
+      mockApi.flyting.getRun.mockResolvedValue({
+        ok: true,
+        data: { ...RUN_DETAIL, run: { ...RUN_DETAIL.run, batting_format: 'timed_90' }, volleys: [] },
+      })
+      const scored = await mockApi.flyting.submitVolley(SESSION_ID, VOLLEY_TEXT)
+      mockApi.flyting.submitVolley.mockClear()
+      mockApi.flyting.submitVolley.mockImplementationOnce(async () => {
+        ahead += 60_000
+        return { ok: false, error: { kind: 'http-error', message: 'Busy.', status: 503 } }
+      })
+      mockApi.flyting.submitVolley.mockImplementationOnce(async () => {
+        ahead += 60_000
+        return scored
+      })
+      renderPlay()
+      await waitFor(() => screen.getByTestId('volley-input'))
+      fireEvent.change(screen.getByTestId('volley-input'), { target: { value: VOLLEY_TEXT } })
+      fireEvent.click(screen.getByTestId('submit-volley'))
+      await waitFor(() => screen.getByText('Let fly'))
+      fireEvent.click(screen.getByTestId('submit-volley'))
+      await waitFor(() => screen.getByTestId('scorecard-player-1'))
+
+      // Two minutes went by in the engine and none on either clock.
+      const [, , sincePrompt, sinceStart] = mockApi.flyting.submitVolley.mock.calls[1]
+      expect(sincePrompt).toBeLessThan(15)
+      expect(sinceStart).toBeLessThan(15)
+      expect(screen.queryByTestId('run-over')).not.toBeInTheDocument()
+    } finally {
+      now.mockRestore()
+    }
+  })
+
   it('runs no shot clock in a bout', async () => {
     // The shot clock is a batting-practice mechanic: a bout is bounded by its
     // rounds and decided on momentum. Force-submitting a dud there would hand
@@ -752,6 +807,6 @@ describe('FlytingDebrief', () => {
     })
     renderDebrief()
     await waitFor(() => screen.getByRole('alert'))
-    expect(screen.getByText(/local runtime is unavailable/i)).toBeInTheDocument()
+    expect(screen.getByText(/AI engine is unavailable/i)).toBeInTheDocument()
   })
 })

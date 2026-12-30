@@ -29,6 +29,7 @@ import statistics
 from dataclasses import dataclass, field
 from typing import Dict, List, Sequence, Tuple
 
+from convsim_core.scenario_logic.patterns import compile_later
 from convsim_core.flyting.corpus import word_ranks, zipf_for_rank
 from convsim_core.flyting.volley import NormalizedVolley
 
@@ -59,8 +60,8 @@ _SECOND_PERSON = frozenset({
     "you're", "youre", "thou'rt",
 })
 
-_VOWEL_GROUP_RE = re.compile(r"[aeiouy]+")
-_ALPHA_RE = re.compile(r"[a-z']+")
+_VOWEL_GROUP_RE = compile_later(r"[aeiouy]+")
+_ALPHA_RE = compile_later(r"[a-z']+")
 
 # ``NormalizedVolley.words`` deliberately keeps the hyphen and the typographic
 # apostrophe, because both belong to the word a player typed. Craft metrics
@@ -69,7 +70,7 @@ _ALPHA_RE = re.compile(r"[a-z']+")
 # ``corpus.tokenize`` and the judge's evidence check already apply), and a
 # compound split into the words it is made of.
 _SMART_APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'"})
-_COMPOUND_SPLIT_RE = re.compile(r"[-‐‑‒–—]+")
+_COMPOUND_SPLIT_RE = compile_later(r"[-‐‑‒–—]+")
 
 
 def _measurable_parts(word: str) -> List[str]:

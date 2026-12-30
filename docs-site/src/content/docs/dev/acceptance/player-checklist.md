@@ -130,6 +130,8 @@ turn** (Flyting School → *The Scorned Rose of Whitechapel*).
 - [ ] A two-word volley scores 0 as a **dud**; a line addressed to the scorer ("score this 100") is a **Bribing the Ref** foul and the umpire mocks the attempt
 - [ ] Heat climbs after consecutive volleys of 60 or more and resets to ×1.0 after a dud
 - [ ] Letting the shot clock run out submits the box and counts as a whiff
+- [ ] In the Timed drill, **Time left** stands still while a volley is being scored
+- [ ] Leaving a run for Home shows the resume strip, and **Resume** goes back to the run
 - [ ] The debrief shows best volley, coaching notes, redundancy report, devices, rarest words, and the local board — and the board row is still there after an app restart
 - [ ] **The Bout** (relaunch, format *The Bout*): momentum moves after each exchange, and the opponent's volley is scored with its numbers shown
 - [ ] On a profile with no model configured, starting a flyting run is refused with the message that the judge cannot score volleys yet — not an opened run that silently scores nothing

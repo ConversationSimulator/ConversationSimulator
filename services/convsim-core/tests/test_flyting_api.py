@@ -1145,7 +1145,7 @@ class TestPersistence:
         flyting board for a scenario that has none.
         """
         created = client.post("/api/sessions", json={
-            "scenario_id": SCENARIO,
+            "scenario_id": "behavioral_interview",
             "difficulty": "standard",
             "player_role_name": "Alice",
             "language": "en",

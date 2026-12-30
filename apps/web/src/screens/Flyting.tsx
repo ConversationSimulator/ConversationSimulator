@@ -109,7 +109,8 @@ export default function Flyting() {
 
   // The shot clock. `promptedAt` is when the player became free to type; it
   // resets after every scored volley. `startedAt` is the whole run's clock,
-  // which the timed drill is measured against.
+  // which the timed drill is measured against. Neither runs while the engine
+  // scores: `submit` moves both on by the time that took.
   const promptedAt = useRef<number>(Date.now())
   const startedAt = useRef<number>(Date.now())
   const [clockLeft, setClockLeft] = useState<number | null>(null)
@@ -206,8 +207,9 @@ export default function Flyting() {
       if (!sessionId || !content.trim()) return
       setPhase('scoring')
       setVolleyError(null)
-      const elapsedSincePrompt = (Date.now() - promptedAt.current) / 1000
-      const elapsedTotal = (Date.now() - startedAt.current) / 1000
+      const sentAt = Date.now()
+      const elapsedSincePrompt = (sentAt - promptedAt.current) / 1000
+      const elapsedTotal = (sentAt - startedAt.current) / 1000
       const r = await api.flyting.submitVolley(
         sessionId,
         content,
@@ -216,10 +218,18 @@ export default function Flyting() {
         isBout ? undefined : elapsedSincePrompt,
         elapsedTotal,
       )
+      // The time the engine took is not the player's: both clocks stood still
+      // while it worked, however slow the computer is.
+      const waited = Date.now() - sentAt
+      startedAt.current += waited
       if (!r.ok) {
         setVolleyError(r.error)
         // A refused volley leaves the text in the box so the player can fix it
-        // rather than retyping — but the clock has moved on, which is the cost.
+        // rather than retyping, and the shot clock goes on from where it stood.
+        // It is still the same window, so one that ran out stays spent.
+        const window = promptedAt.current
+        promptedAt.current = window + waited
+        if (autoSubmittedFor.current === window) autoSubmittedFor.current = promptedAt.current
         setPhase('ready')
         return
       }

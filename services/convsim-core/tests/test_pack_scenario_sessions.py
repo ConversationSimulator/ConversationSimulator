@@ -81,6 +81,14 @@ def test_every_seeded_scenario_can_create_a_session(seeded_client):
     assert len(scenarios) >= 15
     failures = []
     for s in scenarios:
+        if s["mode"] == "flyting":
+            resp = seeded_client.post(
+                "/api/flyting/sessions",
+                json={"scenario_id": s["scenario_id"], "runtime_id": "fake"},
+            )
+            if resp.status_code != 201:
+                failures.append(f"{s['scenario_id']}: {resp.status_code} {resp.text[:120]}")
+            continue
         difficulty = s["difficulty"]["default"]
         language = s["supported_languages"][0]
         resp = seeded_client.post(

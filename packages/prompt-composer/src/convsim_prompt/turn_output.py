@@ -296,7 +296,6 @@ def _extract_json(raw: str) -> Optional[Dict[str, Any]]:
 extract_json_object = _extract_json
 
 
-def _validate(data: Dict[str, Any]) -> TurnOutput:
 def _validate(
     data: Dict[str, Any],
     rubric_matcher: Optional[RubricIdMatcher] = None,

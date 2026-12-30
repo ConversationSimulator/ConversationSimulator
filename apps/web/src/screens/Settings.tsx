@@ -13,7 +13,7 @@ import {
   SteamStat,
   clearPacksPlayed,
 } from '../hooks/useSteamAchievements'
-import { announceSessionsChanged } from '../hooks/useResumableSession'
+import { announceSessionsChanged, resumePath } from '../hooks/useResumableSession'
 import RuntimeSettingsPanel from '../components/RuntimeSettingsPanel'
 import ReplySpeedPanel from '../components/ReplySpeedPanel'
 import GraphicsCardPanel from '../components/GraphicsCardPanel'
@@ -42,6 +42,7 @@ interface SessionSummary {
   scenario_id: string
   state: string
   created_at: string
+  setup?: { mode?: 'flyting' }
 }
 
 interface PrivacyToggleProps {
@@ -995,7 +996,7 @@ export default function Settings() {
                     <button
                       aria-label={t('settings.sessions.resumeLabel', { id: s.session_id })}
                       data-testid={`settings-resume-${s.session_id}`}
-                      onClick={() => navigate(`/conversation/${s.session_id}`)}
+                      onClick={() => navigate(resumePath(s))}
                       style={{
                         padding: '0.2rem 0.6rem',
                         borderRadius: '4px',

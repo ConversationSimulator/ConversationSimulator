@@ -2,7 +2,12 @@
 import { useNavigate, useLocation } from 'react-router-dom'
 import { api } from '../api/client'
 import { useTranslation } from '../i18n'
-import { announceSessionsChanged, useResumableSession } from '../hooks/useResumableSession'
+import {
+  announceSessionsChanged,
+  isFlytingRun,
+  resumePath,
+  useResumableSession,
+} from '../hooks/useResumableSession'
 import { useScenarios } from '../api/useScenarios'
 
 /**
@@ -26,7 +31,9 @@ export default function ResumeSessionBanner() {
   // debrief, so do not spend a request asking.
   const onConversationRoute =
     location.pathname.startsWith('/conversation/') ||
-    location.pathname.startsWith('/debrief/')
+    location.pathname.startsWith('/debrief/') ||
+    location.pathname.startsWith('/flyting/run/') ||
+    location.pathname.startsWith('/flyting/debrief/')
   const { result } = useResumableSession(!onConversationRoute)
 
   if (result.state !== 'ready') return null
@@ -38,11 +45,14 @@ export default function ResumeSessionBanner() {
   const turns = session.turn_count ?? 0
 
   function handleResume() {
-    navigate(`/conversation/${session.session_id}`)
+    navigate(resumePath(session))
   }
 
   async function handleEnd() {
-    const r = await api.endSession(session.session_id)
+    const flyting = isFlytingRun(session)
+    const r = flyting
+      ? await api.flyting.endRun(session.session_id)
+      : await api.endSession(session.session_id)
     // Either way the banner has to re-ask: on success the session is no longer
     // resumable, and on failure the row may have been ended by another window.
     // Announced rather than refetched directly so Home's resume link, when
@@ -53,7 +63,7 @@ export default function ResumeSessionBanner() {
     // who ends from the strip is left where they were and the debrief they
     // just earned is reachable only by typing its URL — the same kind of
     // dead end issue #501 is about, in the other direction.
-    if (r.ok) navigate(`/debrief/${session.session_id}`)
+    if (r.ok) navigate(`${flyting ? '/flyting' : ''}/debrief/${session.session_id}`)
   }
 
   return (

@@ -355,6 +355,9 @@ debrief says that turn details are not available.
   reopens the brief, where you can pick another difficulty or a variation seed.
 - **Create a custom scenario.** See the
   [scenario authoring guide](/create/scenario-authoring/).
+- **Play for score.** A scenario marked **Flyting** scores every turn you take
+  rather than only the debrief; see
+  [Flyting: scored insult practice](/play/flyting/).
 - **Tune reply speed.** If replies feel slow, **Settings → Reply speed** is the
   quickest fix and needs no restart.
 - **Upgrade your model** (not in the demo). If replies feel generic, try a

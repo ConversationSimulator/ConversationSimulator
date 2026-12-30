@@ -192,6 +192,17 @@ jobs:
           echo "Local: cd services/convsim-core && python -m pytest"
           echo "Local, this part only: cd services/convsim-core && python -m pytest --part=$PART"
           python -m pytest "--part=$PART"
+      # Flyting scoring drift: the deterministic half of every official pack's
+      # calibration suite (gates, flags, caps). The judged half needs a model, so
+      # it runs on request rather than here: locally with
+      # `--judge llama_cpp`, or by dispatching model-smoke-nightly.yml with
+      # flyting_judged=true for a bounded sample against the starter model.
+      # Takes seconds, so one part runs all of it.
+      - name: Flyting calibration (deterministic tier)
+        if: matrix.part == 1
+        run: |
+          echo "Local: python scripts/flyting-calibration.py"
+          python scripts/flyting-calibration.py
 
   frontend:
     name: Frontend typecheck and tests

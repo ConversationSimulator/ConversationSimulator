@@ -33,6 +33,23 @@ export type ResumableSessionState =
  */
 export const SESSIONS_CHANGED_EVENT = 'convsim:sessions-changed'
 
+interface ListedSession {
+  session_id: string
+  setup?: { mode?: 'flyting' }
+}
+
+/** Whether a listed session is a flyting run, which has its own screens and routes. */
+export function isFlytingRun(session: ListedSession): boolean {
+  return session.setup?.mode === 'flyting'
+}
+
+/** The screen a session is played on. */
+export function resumePath(session: ListedSession): string {
+  return isFlytingRun(session)
+    ? `/flyting/run/${session.session_id}`
+    : `/conversation/${session.session_id}`
+}
+
 export function announceSessionsChanged(): void {
   window.dispatchEvent(new CustomEvent(SESSIONS_CHANGED_EVENT))
 }

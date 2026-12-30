@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { I18nProvider } from '../i18n'
 import ResumeSessionBanner from '../components/ResumeSessionBanner'
 import type { ScenarioInfo } from '@convsim/shared'
@@ -11,6 +11,7 @@ vi.mock('../api/client', () => ({
     listSessions: vi.fn(),
     listScenarios: vi.fn(),
     endSession: vi.fn(),
+    flyting: { endRun: vi.fn() },
   },
 }))
 
@@ -81,6 +82,40 @@ describe('ResumeSessionBanner', () => {
     const banner = screen.getByTestId('resume-session-banner')
     expect(banner).toHaveTextContent('The Behavioral Interview')
     expect(banner).toHaveTextContent('3 turns')
+  })
+
+  it('takes a flyting run back to its own screen, and ends it there', async () => {
+    // It is in the same list as the conversations. Sent to the conversation
+    // screen it opened a chat the engine had never started.
+    const run = { ...SESSION, session_id: 'flyt-1', setup: { ...SESSION.setup, mode: 'flyting' as const } }
+    mockApi.listSessions.mockResolvedValue({ ok: true, data: { sessions: [run] } })
+    vi.mocked(mockApi.flyting.endRun).mockResolvedValue({ ok: true, data: {} as never })
+    function Where() {
+      return <div data-testid="where">{useLocation().pathname}</div>
+    }
+    function open() {
+      return render(
+        <I18nProvider>
+          <MemoryRouter initialEntries={['/settings']}>
+            <ResumeSessionBanner />
+            <Where />
+          </MemoryRouter>
+        </I18nProvider>,
+      )
+    }
+    const first = open()
+    fireEvent.click(await screen.findByTestId('resume-session-button'))
+    expect(screen.getByTestId('where')).toHaveTextContent('/flyting/run/flyt-1')
+    expect(screen.queryByTestId('resume-session-banner')).not.toBeInTheDocument()
+    first.unmount()
+
+    open()
+    fireEvent.click(await screen.findByTestId('resume-session-end-button'))
+    await waitFor(() =>
+      expect(screen.getByTestId('where')).toHaveTextContent('/flyting/debrief/flyt-1'),
+    )
+    expect(mockApi.flyting.endRun).toHaveBeenCalledWith('flyt-1')
+    expect(mockApi.endSession).not.toHaveBeenCalled()
   })
 
   it('says "1 turn" after a single exchange', async () => {

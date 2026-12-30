@@ -19,7 +19,7 @@ from convsim_core.logging_setup import configure_logging
 from convsim_core.origins import TAURI_WEBVIEW_ORIGINS
 from convsim_core.packs.seeder import seed_official_packs
 from convsim_core.paths import legacy_convsim_dir, platform_data_root
-from convsim_core.routers import cloud_settings as cloud_settings_router, diag as diag_router, health, logbook as logbook_router, models as models_router, packs as packs_router, performance as performance_router, preflight as preflight_router, session_ws as session_ws_router, privacy as privacy_router, relationship_memory as relationship_memory_router, runtime_settings as runtime_settings_router, scenarios as scenarios_router, sessions as sessions_router, settings as settings_router, setup as setup_router, setup_install as setup_install_router, sidecar as sidecar_router, stt as stt_router, tts as tts_router, vad as vad_router, voice_setup as voice_setup_router, workbench as workbench_router, workshop as workshop_router
+from convsim_core.routers import cloud_settings as cloud_settings_router, diag as diag_router, flyting as flyting_router, health, logbook as logbook_router, models as models_router, packs as packs_router, performance as performance_router, preflight as preflight_router, session_ws as session_ws_router, privacy as privacy_router, relationship_memory as relationship_memory_router, runtime_settings as runtime_settings_router, scenarios as scenarios_router, sessions as sessions_router, settings as settings_router, setup as setup_router, setup_install as setup_install_router, sidecar as sidecar_router, stt as stt_router, tts as tts_router, vad as vad_router, voice_setup as voice_setup_router, workbench as workbench_router, workshop as workshop_router
 from convsim_core.runtime import build_runtime
 from convsim_core.runtime.sidecar import LlamaCppSidecar
 from convsim_core.runtime.kokoro_sidecar import KokoroSidecar
@@ -223,6 +223,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.include_router(packs_router.router)
     app.include_router(scenarios_router.router)
     app.include_router(sessions_router.router)
+    app.include_router(flyting_router.router)
     app.include_router(session_ws_router.router)
     app.include_router(performance_router.router)
     # The Creator Workbench is a full-app feature; the demo edition hides it in

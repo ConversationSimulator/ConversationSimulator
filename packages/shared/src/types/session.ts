@@ -82,7 +82,8 @@ export interface SessionCreateResponse {
   scenario_id: string;
   state: SessionState;
   created_at: string;
-  setup: SessionCreateRequest;
+  /** `mode` is set on a flyting run, which is resumed and ended on its own screens. */
+  setup: SessionCreateRequest & { mode?: 'flyting' };
   ending_type?: EndingType | null;
   /** Whole turns completed — one player message plus the NPC's reply. */
   turn_count?: number;

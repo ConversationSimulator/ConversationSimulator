@@ -977,6 +977,13 @@ async def create_session(body: SessionCreateRequest, request: Request) -> Sessio
     if info is None:
         raise HTTPException(status_code=400, detail=f"Unknown scenario_id: {body.scenario_id!r}")
 
+    if info.mode == "flyting":
+        raise ConvsimError(
+            code="WRONG_MODE",
+            message="This scenario is played for score. Start it from its own setup screen.",
+            status_code=400,
+        )
+
     diff_options = info.difficulty_options
     if body.difficulty not in diff_options:
         raise HTTPException(
@@ -1270,6 +1277,21 @@ async def start_session(session_id: str, request: Request) -> SessionStartRespon
     )
 
 
+def _refuse_flyting(row: Any) -> None:
+    """Keep a flyting run out of the conversation's own turn, end, debrief and branch.
+
+    It lives in the same table, so its transcript, export and deletion work like
+    any other. It is played by different rules, though: a conversation turn on
+    one would go unscored, and ending it here would leave its score off the board.
+    """
+    if row is not None and row["flyting_state_json"]:
+        raise ConvsimError(
+            code="WRONG_MODE",
+            message="This is a flyting run. Open it from the flyting screen.",
+            status_code=409,
+        )
+
+
 def _turn_lock(request: Request, session_id: str) -> asyncio.Lock:
     """The per-session lock that keeps one turn in flight at a time (#538).
 
@@ -1380,6 +1402,7 @@ async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail=f"Session {session_id!r} not found")
+    _refuse_flyting(row)
 
     lock = _turn_lock(request, session_id)
     if lock.locked():
@@ -1747,6 +1770,7 @@ async def end_session(session_id: str, request: Request) -> SessionEndResponse:
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail=f"Session {session_id!r} not found")
+    _refuse_flyting(row)
 
     current_state = row["flow_state"]
     if current_state == "Ended":
@@ -1874,6 +1898,7 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail=f"Session {session_id!r} not found")
+    _refuse_flyting(row)
 
     current_state = row["flow_state"]
 
@@ -2006,6 +2031,11 @@ async def delete_session(session_id: str, request: Request) -> None:
     with conn:
         # FTS shadow tables have no foreign-key cascade, so delete entries explicitly.
         conn.execute("DELETE FROM session_transcript_fts WHERE session_id = ?", (session_id,))
+        # Nor does the flyting board, which references a session without a
+        # foreign key so that a row survives schema churn. A deleted run must
+        # not keep a line on the high-score table pointing at a session the
+        # player asked us to forget; its volleys cascade with the session row.
+        conn.execute("DELETE FROM flyting_high_scores WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM turn_sessions WHERE session_id = ?", (session_id,))
     _speech_registry(request).forget_session(session_id)
     _cancel_prewarm(request, session_id)
@@ -2154,8 +2184,10 @@ async def create_branch_session(
     # model-free runtime. Parents that pinned scripted/fake by name keep
     # branching; a missing parent falls through to fork_session's 404.
     parent_row = conn.execute(
-        "SELECT setup_json FROM turn_sessions WHERE session_id = ?", (session_id,)
+        "SELECT setup_json, flyting_state_json FROM turn_sessions WHERE session_id = ?",
+        (session_id,),
     ).fetchone()
+    _refuse_flyting(parent_row)
     if parent_row is not None:
         try:
             parent_setup: Any = json.loads(parent_row["setup_json"])

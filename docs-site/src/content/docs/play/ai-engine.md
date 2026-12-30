@@ -74,8 +74,8 @@ the model you chose.
 
 ### Hardware recommendations
 
-The model registry lists four models. At this release the app's screens
-install only the starter model: the larger ones are in the registry, but no
+The model registry lists five models. At this release the app's screens
+install only the starter model: the others are in the registry, but no
 screen offers them. To use one, download its file yourself (the registry lists
 the URL and SHA-256 checksum) and select it as a
 [custom GGUF file](#custom-gguf-file); see also
@@ -83,6 +83,7 @@ the URL and SHA-256 checksum) and select it as a
 
 | Tier | Model | Size | Download at 50 Mbps | Min VRAM | CPU fallback |
 |---|---|---|---|---|---|
+| Lightweight | Qwen3 1.7B Instruct Q8_0 | 1.8 GB | ~5 min | 3 GB | Yes (slow) |
 | Starter | Qwen3 4B Instruct 2507 Q4_K_M | 2.5 GB | ~7 min | 4 GB | Yes (slow) |
 | Standard | Qwen3 8B Instruct Q4_K_M | 5.0 GB | ~13 min | 6 GB | Yes (very slow) |
 | High-quality | Qwen3 14B Instruct Q4_K_M | 9.0 GB | ~24 min | 10 GB | Not practical |
@@ -97,7 +98,9 @@ slower — expect anywhere from 30 seconds to a few minutes per turn instead of
 1–5 seconds, most of it spent reading the prompt back in. The app waits for a
 slow turn rather than failing it; see
 [Performance and hardware](/play/performance/#timeout-errors). The Qwen3 4B
-starter model is the most practical choice for CPU-only machines.
+starter model is the most practical choice for CPU-only machines. The Qwen3 1.7B
+lightweight model is less work for the processor, but expect its characters to
+lose the thread more often.
 
 **Partial VRAM fit:** if you have less VRAM than the minimum, llama.cpp can
 still run the model with only part of it on the graphics card. Inference will

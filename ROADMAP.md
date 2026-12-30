@@ -164,7 +164,7 @@ Off the demo's path, deliberately: auto-update (#461), the accessibility audit (
 
 - [x] Real UI screenshots and demo recording, captured from a local-model playthrough — [#455](https://github.com/ConversationSimulator/ConversationSimulator/issues/455)
 - [x] Desktop app with bundled backend (Tauri sidecar for `convsim-core`) — [#456](https://github.com/ConversationSimulator/ConversationSimulator/issues/456)
-- [ ] Automated real-model CI smoke test — [#457](https://github.com/ConversationSimulator/ConversationSimulator/issues/457)
+- [x] Automated real-model CI smoke test — [#457](https://github.com/ConversationSimulator/ConversationSimulator/issues/457)
 
 ### Post-alpha — Milestone 2+
 

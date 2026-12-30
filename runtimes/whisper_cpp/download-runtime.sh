@@ -19,7 +19,7 @@ set -euo pipefail
 MODEL_NAME="${1:-base.en}"
 MODEL_DIR="${HOME}/.convsim/models/stt"
 MODEL_FILE="${MODEL_DIR}/ggml-${MODEL_NAME}.bin"
-MODEL_URL="https://huggingface.co/ggml-org/whisper.cpp/resolve/main/ggml-${MODEL_NAME}.bin"
+MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-${MODEL_NAME}.bin"
 
 BINARY_NAME="whisper-cli"
 
@@ -97,7 +97,7 @@ if [[ -f "${MODEL_FILE}" ]]; then
 else
   echo "Downloading model ggml-${MODEL_NAME} (${APPROX_SIZE}) …"
   if command -v curl &>/dev/null; then
-    curl -L --progress-bar -o "${MODEL_FILE}" "${MODEL_URL}"
+    curl -fL --progress-bar -o "${MODEL_FILE}" "${MODEL_URL}"
   elif command -v wget &>/dev/null; then
     wget -q --show-progress -O "${MODEL_FILE}" "${MODEL_URL}"
   else
@@ -125,7 +125,7 @@ fi
 echo "SHA256  : ${FILE_SHA256}"
 echo ""
 echo "To verify independently, compare the above against the value listed on:"
-echo "  https://huggingface.co/ggml-org/whisper.cpp/blob/main/ggml-${MODEL_NAME}.bin"
+echo "  https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-${MODEL_NAME}.bin"
 echo ""
 
 # ---------------------------------------------------------------------------

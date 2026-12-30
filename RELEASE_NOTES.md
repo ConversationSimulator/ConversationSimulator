@@ -1290,7 +1290,7 @@ any future recurrence of this class of frozen-importer regression.
 
 > **Alpha release** — This build is an early preview. Expect rough edges and
 > breaking changes between alpha versions. File bugs at
-> <https://github.com/outrightmental/ConversationSimulator/issues>.
+> <https://github.com/ConversationSimulator/ConversationSimulator/issues>.
 
 ---
 
@@ -1373,7 +1373,7 @@ Run the pre-flight check before first launch:
 ## Installation (source)
 
 ```bash
-git clone https://github.com/outrightmental/ConversationSimulator
+git clone https://github.com/ConversationSimulator/ConversationSimulator
 cd ConversationSimulator
 ./scripts/setup.sh     # check env, install packages, create ~/.convsim/
 ./scripts/dev.sh       # start all services
@@ -1471,7 +1471,7 @@ For a full list of post-alpha work items, see
 To build from source on a clean checkout:
 
 ```bash
-git clone https://github.com/outrightmental/ConversationSimulator
+git clone https://github.com/ConversationSimulator/ConversationSimulator
 cd ConversationSimulator
 ./scripts/setup.sh            # install deps, create Python venv
 pnpm --filter @convsim/web build
@@ -1487,7 +1487,7 @@ platform-specific notes.
 
 ## Reporting bugs
 
-Open an issue at <https://github.com/outrightmental/ConversationSimulator/issues>.
+Open an issue at <https://github.com/ConversationSimulator/ConversationSimulator/issues>.
 Include:
 
 - OS and version

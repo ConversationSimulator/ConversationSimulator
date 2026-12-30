@@ -15,6 +15,7 @@ import UpdateBanner from '../components/UpdateBanner'
 import { useAppUpdate } from '../hooks/useAppUpdate'
 import { useBundledModelId, useDemoModelBundled, useIsDemo } from '../edition'
 import { GET_INCLUDED_MODEL_READY } from '../setup'
+import { useSteamAchievements, SteamAchievement } from '../hooks/useSteamAchievements'
 import FeaturedConversations, { useFeaturedCards } from '../components/FeaturedConversations'
 import DemoUpsellCard from '../components/DemoUpsellCard'
 import { useResumableSession } from '../hooks/useResumableSession'
@@ -48,6 +49,7 @@ export default function Home() {
   // IS the product — those five, the engine status, and one upsell. Library,
   // workbench, logbook and the pack and model surfaces are not part of it.
   const isDemo = useIsDemo()
+  const { unlock } = useSteamAchievements()
   const demoModelBundled = useDemoModelBundled()
   const modelIncluded = useBundledModelId() != null
   const hasFeatured = useFeaturedCards(scenariosResult) != null
@@ -474,7 +476,7 @@ export default function Home() {
           {!isDemo && (
           <li>
             {t('home.status.stt')}:{' '}
-            <Link to="/settings" style={{ textDecoration: 'none' }}>
+            <Link to="/settings#voice" style={{ textDecoration: 'none' }}>
               <StatusBadge status={sttBadgeProps.status}>{sttBadgeProps.label}</StatusBadge>
             </Link>
           </li>
@@ -482,7 +484,7 @@ export default function Home() {
           {!isDemo && (
           <li>
             {t('home.status.tts')}:{' '}
-            <Link to="/settings" style={{ textDecoration: 'none' }}>
+            <Link to="/settings#voice" style={{ textDecoration: 'none' }}>
               <StatusBadge status={ttsBadgeProps.status}>{ttsBadgeProps.label}</StatusBadge>
             </Link>
           </li>
@@ -555,6 +557,10 @@ export default function Home() {
                   setReseeding(false)
                   if (r.ok) {
                     setReseedDone(true)
+                    // ACH_PACKS_RESTORED. This banner is the restore path a
+                    // player is most likely to hit, so it has to grant the
+                    // achievement alongside the library and workbench buttons.
+                    void unlock(SteamAchievement.PACKS_RESTORED)
                     // Refresh the pack count so the "None installed" badge and
                     // this missing-pack notice clear once packs are restored.
                     refetchPackCount()

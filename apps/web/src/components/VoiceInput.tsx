@@ -25,6 +25,7 @@ import HandsFreeStatus from './HandsFreeStatus'
 import VadCalibration from './VadCalibration'
 import TranscriptReviewPanel from './TranscriptReviewPanel'
 import { CopyDiagnosticsButton } from './CopyDiagnosticsButton'
+import { useSteamAchievements, SteamAchievement, SteamStat } from '../hooks/useSteamAchievements'
 
 const BACKCHANNEL_TRIGGER_MS = 3_500
 // How long a recording may take to come back as words. The speech engine
@@ -222,6 +223,8 @@ export default function VoiceInput({
     }
   }
 
+  const { unlock, incrementStat } = useSteamAchievements()
+
   const vad = useVad()
   const { setMode: vadSetMode } = vad
   // The mode this composer is in. It starts from the choice made at session
@@ -290,6 +293,27 @@ export default function VoiceInput({
     [language, sessionId, onSttLatency],
   )
 
+  // How the words in the text box got there, so that sending them credits what
+  // the player did: a spoken line handed back to the box was not typed.
+  const boxTypedRef = useRef(false)
+  const boxSpokenRef = useRef(false)
+
+  /**
+   * Count one spoken turn the conversation has been given. Every way of
+   * speaking ends here, once per line and only when it is sent. Counted, never
+   * content: Steam sees a +1, not a word of what was said.
+   */
+  const noteSpokenTurn = useCallback(() => {
+    void unlock(SteamAchievement.VOICE_TURN)
+    void incrementStat(SteamStat.VOICE_TURNS)
+  }, [unlock, incrementStat])
+
+  /** The player changed what speech-to-text heard before sending it. */
+  const noteIfEdited = useCallback((finalText: string, heard: HandsFreeHeardLine) => {
+    // Compared trimmed: some speech engines pad their output with a space.
+    if (finalText !== heard.transcript.trim()) void unlock(SteamAchievement.TRANSCRIPT_EDITED)
+  }, [unlock])
+
   /** Send a spoken line, or keep it in the text box when nothing can be sent right now. */
   const deliverSpokenLine = useCallback((finalText: string, heard: HandsFreeHeardLine) => {
     const latest = latestRef.current
@@ -300,11 +324,14 @@ export default function VoiceInput({
       confidence: heard.confidence,
     })
     if (!latest.disabled) {
+      noteSpokenTurn()
+      noteIfEdited(finalText, heard)
       latest.onSubmit?.(finalText)
     } else {
+      boxSpokenRef.current = true
       setTextValue(finalText)
     }
-  }, [])
+  }, [noteSpokenTurn, noteIfEdited])
 
   // Push-to-talk: the line is sent as it was heard. The transcript is shown
   // for checking first only when the player asked for that in Settings.
@@ -398,6 +425,9 @@ export default function VoiceInput({
         language: heard.language,
         confidence: heard.confidence,
       })
+      noteSpokenTurn()
+      noteIfEdited(finalText, heard)
+      void unlock(SteamAchievement.HANDS_FREE)
       onSubmit?.(finalText, { handsFree: true })
     },
     turnFailures,
@@ -408,6 +438,7 @@ export default function VoiceInput({
       // had already paused listening themselves.
       const kept = text.trim()
       if (!loopPausedRef.current) typingPausedRef.current = true
+      boxSpokenRef.current = true
       setTextValue((typed) => (typed.trim() === '' ? kept : `${typed.trim()} ${kept}`))
     },
     onProblem: setUploadError,
@@ -707,10 +738,21 @@ export default function VoiceInput({
     toggleLoopPause,
   ])
 
+  const handleTextChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const value = e.target.value
+    boxTypedRef.current = value.trim() !== ''
+    if (value.trim() === '') boxSpokenRef.current = false
+    setTextValue(value)
+  }
+
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     const value = textValue.trim()
     if (!value || disabled) return
+    if (boxTypedRef.current) void unlock(SteamAchievement.TEXT_TURN)
+    if (boxSpokenRef.current) noteSpokenTurn()
+    boxTypedRef.current = false
+    boxSpokenRef.current = false
     onSubmit?.(value)
     setTextValue('')
   }
@@ -756,7 +798,7 @@ export default function VoiceInput({
           <input
             type="text"
             value={textValue}
-            onChange={(e) => setTextValue(e.target.value)}
+            onChange={handleTextChange}
             placeholder="Type your response…"
             disabled={disabled}
             aria-label="Your response"
@@ -886,7 +928,7 @@ export default function VoiceInput({
               <input
                 type="text"
                 value={textValue}
-                onChange={(e) => setTextValue(e.target.value)}
+                onChange={handleTextChange}
                 placeholder={
                   permission === 'denied' || permission === 'unsupported'
                     ? 'Type your response…'

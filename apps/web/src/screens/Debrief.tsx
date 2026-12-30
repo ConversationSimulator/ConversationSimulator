@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
-import type { DebriefTurningPoint, DebriefMetrics, SessionDebriefResponse, SessionCreateRequest, LogbookProfile } from '@convsim/shared'
+import type { DebriefTurningPoint, DebriefMetrics, SessionDebriefResponse, SessionCreateRequest, LogbookProfile, VoiceSetupStatus } from '@convsim/shared'
 import { recommendNext } from '@convsim/shared'
 import { api } from '../api/client'
 import type { ApiError } from '../api/errors'
 import { ApiErrorView } from '../components/ApiErrorView'
 import { isDevModeEnabled, readVoiceInviteState, writeVoiceInviteState } from '../privacyPrefs'
 import { useTranslation, formatNumber } from '../i18n'
-import { useSteamAchievements, SteamAchievement, SteamStat } from '../hooks/useSteamAchievements'
+import {
+  useSteamAchievements,
+  SteamAchievement,
+  SteamStat,
+  recordPackPlayed,
+  PACK_EXPLORER_PACKS,
+  PACK_CONNOISSEUR_PACKS,
+} from '../hooks/useSteamAchievements'
 import { useScenarios } from '../api/useScenarios'
 import { useIsDemo } from '../edition'
 import DemoUpsellCard from '../components/DemoUpsellCard'
@@ -17,6 +24,12 @@ import { wholeTurnNumbersFor } from '../lib/wholeTurns'
 import { readExport, type TranscriptEvent } from '../lib/sessionExport'
 import RulesReport from '../components/RulesReport'
 import { asLogicReport } from '../lib/logicView'
+import { formatDownloadSize, voiceInstallOffered } from '../lib/voiceInstall'
+
+/** False only when the engine says that the player never sent a message. */
+function playerTookATurn(debrief: SessionDebriefResponse): boolean {
+  return (debrief.total_turns ?? 1) > 0
+}
 
 export default function Debrief() {
   const { sessionId } = useParams<{ sessionId: string }>()
@@ -31,9 +44,25 @@ export default function Debrief() {
   // Reads localStorage so "Maybe later" persists across relaunches. Every
   // conversation is a real-model conversation (issue #473), so no runtime
   // gating is needed here.
-  const [voiceInviteVisible, setVoiceInviteVisible] = useState(
+  const [voiceInvitePending, setVoiceInvitePending] = useState(
     () => readVoiceInviteState() === 'pending'
   )
+  // The invite offers a download, so it needs to know there is one to make:
+  // store builds ship voice, and some computers have no engine build. Until
+  // the engine has said, or if it cannot, the invite waits for a later debrief.
+  const [voicePlan, setVoicePlan] = useState<VoiceSetupStatus | null>(null)
+  useEffect(() => {
+    if (!voiceInvitePending || isDemo) return
+    let cancelled = false
+    void api.getVoiceSetup().then((r) => {
+      if (!cancelled && r.ok) setVoicePlan(r.data)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [voiceInvitePending, isDemo])
+  const voiceInviteVisible =
+    voiceInvitePending && !isDemo && voicePlan !== null && voiceInstallOffered(voicePlan)
 
   const [phase, setPhase] = useState<'loading' | 'loaded' | 'error' | 'transcript_only'>('loading')
   const [debrief, setDebrief] = useState<SessionDebriefResponse | null>(null)
@@ -52,6 +81,8 @@ export default function Debrief() {
   const turnRefs = useRef<Map<number, HTMLElement>>(new Map())
   const { unlock, incrementStat } = useSteamAchievements()
   const achievementsGranted = useRef(false)
+  const packsGranted = useRef(false)
+  const turningPointGranted = useRef(false)
   const scenariosResult = useScenarios()
 
   // Build a synthetic profile from the session scores so the recommender can
@@ -112,13 +143,18 @@ export default function Debrief() {
         // manually (player_exit) still gets credit; gating on 'success' would
         // never unlock FIRST_SCENARIO for the manual-end case the framework
         // explicitly names, and would stall the "10 scenarios" milestone.
-        void unlock(SteamAchievement.FIRST_SCENARIO)
+        // The exception is a conversation the player opened and left without a
+        // word: nothing was played, so nothing was completed.
+        //
         // Count each completed scenario once, at the moment of completion —
         // this is the cumulative stat Steam maps the "10 scenarios" milestone
         // onto. (Incrementing it on the Logbook screen instead would inflate
         // it on every page visit; the achievementsGranted ref keeps it to
         // once per debrief.)
-        void incrementStat(SteamStat.SCENARIOS_COMPLETED)
+        if (playerTookATurn(result)) {
+          void unlock(SteamAchievement.FIRST_SCENARIO)
+          void incrementStat(SteamStat.SCENARIOS_COMPLETED)
+        }
       }
 
       if (!result.transcript_saving_disabled) {
@@ -151,10 +187,10 @@ export default function Debrief() {
   // "Maybe later" buttons overwrite this with 'setup'/'dismissed' when clicked.
   // The demo never renders the invite, so it must not mark it seen either.
   useEffect(() => {
-    if (phase === 'loaded' && voiceInviteVisible && !isDemo) {
+    if (phase === 'loaded' && voiceInviteVisible) {
       writeVoiceInviteState('dismissed')
     }
-  }, [phase, voiceInviteVisible, isDemo])
+  }, [phase, voiceInviteVisible])
 
   // One whole turn is the player's message plus the NPC's reply, and the
   // opening belongs to neither (issue #501 §4). The debrief's own key-moment
@@ -166,10 +202,46 @@ export default function Debrief() {
   // scenario that declares none, and from an engine that does not report it.
   const logicReport = useMemo(() => asLogicReport(debrief?.logic), [debrief])
 
+  // Pack breadth (ACH_PACK_EXPLORER / ACH_PACK_CONNOISSEUR). The completed
+  // scenario's pack is resolved from the library index and folded into a local
+  // tally of distinct pack IDs — pack IDs only, on this device, never a
+  // transcript or a session ID. Reaching a debrief is the "played it" boundary;
+  // the tally starts empty on this release, so it counts packs played from here
+  // forward rather than reconstructing history.
+  useEffect(() => {
+    if (packsGranted.current) return
+    const scenarioId = debrief?.scenario_id ?? exportedScenarioId
+    if (!scenarioId || scenariosResult.state !== 'ready') return
+    const packId = scenariosResult.scenarios.find(
+      (sc) => sc.scenario_id === scenarioId,
+    )?.pack_id
+    if (!packId) return
+    // Opened and left without a word is not "played". Without a debrief, the
+    // transcript is what says whether the player answered.
+    const played = debrief
+      ? playerTookATurn(debrief)
+      : transcript.some((e) => e.event_type === 'player_turn')
+    if (!played) return
+    packsGranted.current = true
+    const packs = recordPackPlayed(packId)
+    if (packs.length >= PACK_EXPLORER_PACKS) {
+      void unlock(SteamAchievement.PACK_EXPLORER)
+    }
+    if (packs.length >= PACK_CONNOISSEUR_PACKS) {
+      void unlock(SteamAchievement.PACK_CONNOISSEUR)
+    }
+  }, [debrief, exportedScenarioId, transcript, scenariosResult, unlock])
+
   const scrollToTurn = useCallback((turnNumber: number) => {
+    // Jumping from a turning point card into the transcript is the debrief's
+    // deepest review affordance (ACH_TURNING_POINT).
+    if (!turningPointGranted.current) {
+      turningPointGranted.current = true
+      void unlock(SteamAchievement.TURNING_POINT)
+    }
     const el = turnRefs.current.get(turnNumber)
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  }, [])
+  }, [unlock])
 
   function handleRetry() {
     setPhase('loading')
@@ -233,6 +305,8 @@ export default function Debrief() {
       a.download = `session-${sessionId}.json`
       a.click()
       URL.revokeObjectURL(url)
+      void unlock(SteamAchievement.TRANSCRIPT_EXPORT)
+      void incrementStat(SteamStat.TRANSCRIPTS_EXPORTED)
     }
     // silently ignore error (export is best-effort)
     setExporting(false)
@@ -250,6 +324,8 @@ export default function Debrief() {
       a.download = r.data.filename
       a.click()
       URL.revokeObjectURL(url)
+      void unlock(SteamAchievement.TRANSCRIPT_EXPORT)
+      void incrementStat(SteamStat.TRANSCRIPTS_EXPORTED)
     }
     // silently ignore error (export is best-effort)
     setExportingText(false)
@@ -258,9 +334,15 @@ export default function Debrief() {
   function handleReplayVariation() {
     const scenarioId = debrief?.scenario_id ?? exportedScenarioId
     if (!scenarioId) {
+      // No scenario to replay, so this lands the player back in the library
+      // instead — not the replay ACH_REPLAY_VARIATION is defined against.
       navigate(isDemo ? '/' : '/library')
       return
     }
+    // Re-running the same scenario from the setup screen is how a player
+    // branches a conversation: same situation, different difficulty, language,
+    // or input mode (ACH_REPLAY_VARIATION).
+    void unlock(SteamAchievement.REPLAY_VARIATION)
     navigate(`/setup/${scenarioId}`)
   }
 
@@ -791,7 +873,7 @@ export default function Debrief() {
           )}
 
           {/* Voice invite card — shown once after the first real AI conversation */}
-          {voiceInviteVisible && !isDemo && (
+          {voiceInviteVisible && (
             <div
               data-testid="voice-invite-card"
               role="region"
@@ -807,15 +889,15 @@ export default function Debrief() {
                 🎙️ {t('debrief.voiceInvite.heading')}
               </p>
               <p style={{ margin: '0 0 0.75rem', fontSize: '0.875rem', color: '#a1a1aa', lineHeight: 1.5 }}>
-                {t('debrief.voiceInvite.description')}
+                {t('debrief.voiceInvite.description', { size: formatDownloadSize(voicePlan.download_bytes) })}
               </p>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <button
                   data-testid="voice-invite-setup-btn"
                   onClick={() => {
                     writeVoiceInviteState('setup')
-                    setVoiceInviteVisible(false)
-                    navigate('/settings')
+                    setVoiceInvitePending(false)
+                    navigate('/settings#voice')
                   }}
                   style={{
                     padding: '0.4rem 1rem',
@@ -834,7 +916,7 @@ export default function Debrief() {
                   data-testid="voice-invite-later-btn"
                   onClick={() => {
                     writeVoiceInviteState('dismissed')
-                    setVoiceInviteVisible(false)
+                    setVoiceInvitePending(false)
                   }}
                   style={{
                     padding: '0.4rem 1rem',

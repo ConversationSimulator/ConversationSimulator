@@ -115,9 +115,10 @@ class ServiceConfig(BaseSettings):
     edition: Literal["full", "demo"] = "full"
     # Registry id of the model the demo edition installs. Unset = the registry's
     # `role: starter` entry (Qwen3 4B Instruct 2507 today). Set
-    # CONVSIM_DEMO_MODEL_ID to point the demo at a smaller tier once one clears
-    # the demo quality bar — no code change required. Ignored outside the demo
-    # edition.
+    # CONVSIM_DEMO_MODEL_ID to point the demo at the smaller `role: lightweight`
+    # tier once it clears the demo quality bar — no code change required. A
+    # packaged demo build has the value compiled into the desktop shell, which
+    # hands it over at launch. Ignored outside the demo edition.
     demo_model_id: Optional[str] = None
     # Folder in a store build that holds the recommended model as
     # <registry id>.gguf. Set by the Tauri shell when the folder exists.

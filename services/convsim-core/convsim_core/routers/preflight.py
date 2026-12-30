@@ -32,6 +32,7 @@ from convsim_core.edition import is_demo, resolve_demo_model_id
 from convsim_core.runtime.sidecar import find_executable
 from convsim_core.services.bundled_model_service import bundled_model_id
 from convsim_core.services.model_manager_service import get_active_config
+from convsim_core.voice import catalog as voice_catalog
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -128,7 +129,7 @@ def _check_data_dir(data_dir: str) -> CheckResult:
 
 
 def _check_disk_space(models_dir: str, required_gb: float) -> CheckResult:
-    """Check 3: Sufficient free disk space for the active or starter model."""
+    """Check 3: Sufficient free disk space for the model this install will download."""
     severity, autofix = CHECK_TRIAGE["disk-space"]
     try:
         usage = shutil.disk_usage(models_dir)
@@ -314,7 +315,9 @@ def _check_packs_seeded(conn) -> CheckResult:
     )
 
 
-async def _check_voice_ready(stt_worker, tts_worker, vad_worker) -> CheckResult:
+async def _check_voice_ready(
+    stt_worker, tts_worker, vad_worker, *, demo: bool = False, installable: bool = True
+) -> CheckResult:
     """Check 7: Optional voice feature readiness — informational, never blocks onboarding."""
     severity, autofix = CHECK_TRIAGE["voice-ready"]
 
@@ -333,10 +336,16 @@ async def _check_voice_ready(stt_worker, tts_worker, vad_worker) -> CheckResult:
     ready: list[str] = []
     issues: list[str] = []
     for label, health in [("STT", stt_h), ("TTS", tts_h), ("VAD", vad_h)]:
-        if isinstance(health, Exception):
-            issues.append(f"{label}: error")
-        elif getattr(health, "status", None) == "ready":
+        if getattr(health, "status", None) == "ready":
             ready.append(label)
+        elif label == "VAD":
+            # No install includes the voice activity model and no conversation
+            # needs it (docs/voice-setup.md), so its absence is not a gap: as a
+            # warning it could never be cleared, even where voice ships with
+            # the app.
+            continue
+        elif isinstance(health, Exception):
+            issues.append(f"{label}: error")
         elif getattr(health, "status", None) == "unavailable":
             issues.append(f"{label}: not installed")
         elif health is not None:
@@ -358,21 +367,46 @@ async def _check_voice_ready(stt_worker, tts_worker, vad_worker) -> CheckResult:
         message=(
             f"Some voice features are unavailable: {'; '.join(issues)}. "
             "Text-only mode is always available."
+            + (" Voice can be installed from any conversation's brief." if demo and installable else "")
         ),
         severity=severity,
         autofix=autofix,
-        fix_action=FixAction(kind="navigate", href="/settings", label="Voice Settings"),
+        # The section that holds Install voice. The demo's Settings has none,
+        # and where there is no engine build there is nothing to install.
+        fix_action=(
+            FixAction(kind="navigate", href="/settings#voice", label="Set up voice")
+            if installable and not demo
+            else None
+        ),
     )
 
 
-def _required_model_gb(conn, active_model_id: Optional[str]) -> float:
-    """Return the size_gb needed for the active model, or the starter model default."""
+def _required_model_gb(conn, active_model_id: Optional[str], config: Any = None) -> float:
+    """Return the size_gb needed for the model this install is going to download.
+
+    The active model once there is one; otherwise the model the setup flow will
+    offer: the demo edition's one curated model (issue #495), which
+    ``CONVSIM_DEMO_MODEL_ID`` may pin to a tier other than the starter, or the
+    registry's ``role: starter`` entry for the full app. Sizing a demo pinned to
+    the smaller ``lightweight`` tier against the starter would fail this
+    needs-human check — and so dead-end first-run setup — on a machine that has
+    room for the model it would actually download.
+    """
     if active_model_id:
         row = conn.execute(
             "SELECT size_gb FROM model_registry WHERE id = ?", (active_model_id,)
         ).fetchone()
         if row and row["size_gb"]:
             return float(row["size_gb"])
+
+    if config is not None and is_demo(config):
+        demo_model_id = resolve_demo_model_id(conn, config)
+        if demo_model_id:
+            row = conn.execute(
+                "SELECT size_gb FROM model_registry WHERE id = ?", (demo_model_id,)
+            ).fetchone()
+            if row and row["size_gb"]:
+                return float(row["size_gb"])
 
     row = conn.execute(
         "SELECT size_gb FROM model_registry WHERE role = 'starter' LIMIT 1"
@@ -399,7 +433,7 @@ async def run_preflight(request: Request) -> PreflightResponse:
 
     active_cfg = get_active_config(conn)
     active_model_id: Optional[str] = active_cfg.get("model_id")
-    required_gb = _required_model_gb(conn, active_model_id)
+    required_gb = _required_model_gb(conn, active_model_id, config)
     if bundled_model_id(conn, config) is not None:
         # The model "Set me up" installs came with the app: nothing is written
         # to disk for it, whichever model is in use now. This check once held
@@ -412,6 +446,8 @@ async def run_preflight(request: Request) -> PreflightResponse:
             request.app.state.stt_worker,
             request.app.state.tts_worker,
             request.app.state.vad_worker,
+            demo=is_demo(config),
+            installable=voice_catalog.engine_asset() is not None,
         ),
     )
 

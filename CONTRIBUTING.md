@@ -98,8 +98,9 @@ generation.
   and how to author a `mode: flyting` scenario.
 - **Schema reference:** `schemas/` — JSON Schema definitions for scenarios,
   NPCs, rubrics, safety policies, and pack tests.
-- **Example packs:** `packs/official/` — four fully worked packs covering
-  interviews, negotiations, language practice, and difficult conversations.
+- **Example packs:** `packs/official/` — fully worked packs covering
+  interviews, negotiations, language practice, difficult conversations, and
+  dating confidence and boundaries.
 
 ### Safety reviewers
 
@@ -187,7 +188,7 @@ looks triaged while burning down nowhere. The next three:
 
 | Milestone | Due | What it delivers |
 | --------- | --- | ---------------- |
-| v0.4 — Demo and Next Fest | Oct 31, 2026 | A free demo build in front of players: Next Fest submission, its own client identity, a self-explaining first session |
+| v0.4 — Demo | Nov 14, 2026 | A free demo build in front of players: its own client identity, a first session that explains itself, a reply that arrives as it is written and a wait that says what it is doing |
 | v1.0 — Paid launch | Nov 28, 2026 | The $9.99 Steam edition goes live — bundled desktop engine, real-model CI gate, store and DLC registration |
 | v1.1 — Post-launch | Jan 16, 2027 | The groomed backlog released to the factory: auto-update, accessibility, performance targets, the UGC on-ramp |
 
@@ -211,7 +212,7 @@ neither network nor credentials and runs in CI on every pull request.
 ## Development setup
 
 ```sh
-git clone https://github.com/outrightmental/ConversationSimulator
+git clone https://github.com/ConversationSimulator/ConversationSimulator
 cd ConversationSimulator
 ./scripts/setup.sh      # macOS / Linux
 # scripts\setup.ps1    # Windows PowerShell
@@ -250,6 +251,9 @@ cd packages/prompt-composer && python -m pytest
 pip install -e "services/convsim-core[dev]"
 cd services/convsim-core && python -m pytest
 ```
+
+CI runs the convsim-core suite in four parts side by side. To run just one, add
+for example `--part=2/4`. A new test file lands in a part by itself.
 
 ### Frontend typecheck and tests
 

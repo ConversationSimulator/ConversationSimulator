@@ -3,6 +3,7 @@
 
 Routes:
   POST   /api/sessions                    — create session
+  GET    /api/sessions                    — list sessions (newest first)
   GET    /api/sessions/{session_id}       — get session state
   POST   /api/sessions/{session_id}/start — start session (NPC opening)
   POST   /api/sessions/{session_id}/turn  — submit player turn (full pipeline)
@@ -10,21 +11,29 @@ Routes:
 
 NOTE: Turn processing is not idempotent. Clients should check session state
 (GET /api/sessions/{id}) before retrying after a network error to avoid
-duplicate turns.
+duplicate turns. One turn runs at a time per session: a second POST /turn while
+one is in flight answers 409 TURN_IN_PROGRESS and starts no generation (#538).
 """
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import json
 import logging
 import secrets
+import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional, Union
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, field_validator
+from starlette.requests import HTTPConnection
+from fastapi.responses import FileResponse, PlainTextResponse
+from pydantic import BaseModel, field_validator, model_validator
 
 from convsim_core.edition import (
+    DEMO_SCENARIO_IDS,
     EDITION_RESTRICTED,
     demo_pack_id_for,
     demo_scenario_id_allowed,
@@ -34,19 +43,47 @@ from convsim_core.errors import ConvsimError
 from convsim_core.runtime import build_runtime
 from convsim_core.runtime.active import (
     MODEL_FREE_RUNTIME_IDS,
+    bring_engine_up,
+    engine_is_down,
+    engine_trouble,
+    find_ready_model_path,
     unpinned_session_runtime_is_model_free,
 )
+from convsim_core.runtime.engine_variant import record_crash_and_fall_back
 from convsim_core.runtime.base import ChatRuntime
-from convsim_core.scenario_state import build_variable_defs, partition_state_by_visibility
+from convsim_core.scenario_state import (
+    build_variable_defs,
+    initialize_state,
+    partition_state_by_visibility,
+)
 from convsim_core.scenarios import resolve_scenario_info
 from convsim_core.services.branch_service import fork_session
-from convsim_core.services.debrief_engine import generate_debrief
-from convsim_core.services.model_manager_service import get_active_config
+from convsim_core.services.debrief_engine import generate_debrief, session_has_player_turn
+from convsim_core.services.model_manager_service import get_active_config, recorded_model_id
 from convsim_core.services.relationship_memory import update_relationship_memory
+from convsim_core.services.session_events import SessionEventBus, SessionTurnStreamer
 from convsim_core.services.timing import thinking_pause_ms_for_difficulty
 from convsim_core.services.transcript_export import format_transcript_as_markdown
-from convsim_core.services.tts_queue import synthesize_utterance
-from convsim_core.services.turn_pipeline import MAX_TURN_CONTENT_CHARS, TurnInputError, process_turn
+from convsim_core.services.speech_jobs import SpeechJob, SpeechRegistry
+from convsim_core.services.tts_queue import TtsChunkResult
+from convsim_core.tts.sentence_splitter import split_into_sentences
+from convsim_core.services.turn_timing import (
+    TurnClock,
+    TurnTimingBuilder,
+    VoiceTiming,
+    load_turn_timings,
+    persist_turn_timing,
+    update_turn_timing_voice,
+)
+from convsim_core.scenario_logic import ScenarioLogic, public_view, report as logic_report
+from convsim_core.services.turn_pipeline import (
+    MAX_TURN_CONTENT_CHARS,
+    TurnInputError,
+    prewarm_next_turn,
+    process_turn,
+    begun_without_logic,
+    session_logic_state,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,12 +92,40 @@ router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 _VALID_STATES_FOR_TURN = {"PlayerTurnListening"}
 
 
-def _resolve_scenario(request: Request, scenario_id: str):
+# Scenarios the full app still plays from the built-in catalog although an
+# official pack defines the same id. The First Words tutorial runs on the
+# scripted runtime, whose script is written against the catalog entry's state.
+_CATALOG_FIRST_SCENARIOS = frozenset({"first_words_tutorial"})
+
+
+def _official_pack_for(conn: Any, scenario_id: str) -> Optional[str]:
+    """The installed official pack that defines ``scenario_id``, or None."""
+    try:
+        row = conn.execute(
+            "SELECT p.slug FROM scenarios s JOIN packs p ON s.pack_id = p.id "
+            "WHERE s.slug = ? AND p.slug LIKE 'official.%' ORDER BY p.slug LIMIT 1",
+            (scenario_id,),
+        ).fetchone()
+    except Exception:  # noqa: BLE001 - an index that cannot be read falls back to the catalog
+        return None
+    return row["slug"] if row is not None else None
+
+
+def _resolve_scenario(request: HTTPConnection, scenario_id: str):
     """Resolve a scenario the way this edition plays it.
 
     The demo edition (issue #495) plays the official packs' curated
-    conversations, so it resolves pack-first and pinned to the curated pack;
-    the full app keeps the historical catalog-first order.
+    conversations, so it resolves pack-first and pinned to the curated pack.
+
+    The full app does the same for every id an installed official pack
+    defines (issue #582). Six ids exist both in the built-in catalog and in
+    an official pack, three of them demo conversations; played catalog-first,
+    the full app ran the catalog's older copies, without the scenario's rubric,
+    the rewritten characters or the authored state and events. The catalog is
+    kept for ids no official pack defines, and for the scripted tutorial. The
+    lookup is pinned to the official pack, so a community pack that reuses an
+    id never replaces an official conversation. ``request`` may be a
+    WebSocket: only its app is read.
     """
     conn = request.app.state.db.connection()
     if is_demo(request.app.state.service_config):
@@ -70,7 +135,37 @@ def _resolve_scenario(request: Request, scenario_id: str):
             prefer_installed_pack=True,
             pack_id=demo_pack_id_for(scenario_id),
         )
+    if scenario_id not in _CATALOG_FIRST_SCENARIOS:
+        official = _official_pack_for(conn, scenario_id)
+        if official is not None:
+            return resolve_scenario_info(
+                scenario_id, conn, prefer_installed_pack=True, pack_id=official
+            )
     return resolve_scenario_info(scenario_id, conn)
+
+
+def _session_scenario(request: HTTPConnection, row: Any):
+    """The scenario of a session's row, as that session plays it.
+
+    A session begun before its scenario had rules, or before the app kept
+    them, goes on without them (``begun_without_logic``): the model is told of
+    none, and nothing is reported by them. ``row`` needs the session's
+    ``scenario_id``, ``turn_count`` and ``logic_state_json``.
+    """
+    info = _resolve_scenario(request, row["scenario_id"])
+    if info is not None and info.logic is not None and begun_without_logic(row):
+        return dataclasses.replace(info, logic=None)
+    return info
+
+
+def session_logic(request: HTTPConnection, session_id: str) -> Optional[ScenarioLogic]:
+    """The rules a session is played by; None without any, or without the session."""
+    row = request.app.state.db.connection().execute(
+        "SELECT scenario_id, turn_count, logic_state_json FROM turn_sessions WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    info = _session_scenario(request, row) if row is not None else None
+    return info.logic if info is not None else None
 
 
 def _generate_session_id() -> str:
@@ -116,11 +211,35 @@ class SessionCreateRequest(BaseModel):
     # client can never point a session at a sidecar-backed runtime this way.
     runtime_id: Optional[Literal["scripted", "fake"]] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def null_means_default(cls, data: Any) -> Any:
+        """Treat an explicit ``null`` as "field not provided" wherever a default exists.
+
+        A client that renders an unset option as ``null`` instead of omitting
+        the key gets a 422 no amount of retrying can clear, and the setup
+        screen has no way to recover — exactly the dead end in issue #508.
+        ``tts_voice_id`` is the live example: the web UI documents it as
+        "omitted when no voice is selected, in which case the backend applies
+        its default", so a null plainly means the default.
+
+        Only defaulted fields are forgiven. ``scenario_id`` and
+        ``player_role_name`` are required, so a missing or null value there
+        still fails loudly — and now says which field it was.
+        """
+        if not isinstance(data, dict):
+            return data
+        optional = {name for name, f in cls.model_fields.items() if not f.is_required()}
+        return {k: v for k, v in data.items() if not (v is None and k in optional)}
+
     @field_validator("player_role_name")
     @classmethod
     def player_role_name_not_blank(cls, v: str) -> str:
         if not v.strip():
-            raise ValueError("player_role_name cannot be blank")
+            # Just the constraint: the 422 summary already prefixes the field
+            # path, so repeating the name here read "player_role_name:
+            # player_role_name cannot be blank" on the error card (issue #508).
+            raise ValueError("cannot be blank")
         return v
 
     @field_validator("tts_voice_id")
@@ -131,7 +250,16 @@ class SessionCreateRequest(BaseModel):
         try:
             validate_voice_id(v)
         except TtsVoiceValidationError as exc:
-            raise ValueError(str(exc)) from exc
+            # validate_voice_id quotes the id it rejected and lists every
+            # approved one — fine in a log line, wrong here: this sentence
+            # becomes the 422's `message`, which the compact error card shows
+            # and "Copy diagnostics" copies into a public bug report (issue
+            # #508). Name the constraint, not the value — the same rule that
+            # drops Pydantic's "input" key. The approved ids are already
+            # discoverable at GET /api/tts/voices.
+            raise ValueError(
+                "not an approved built-in voice id (see GET /api/tts/voices)"
+            ) from exc
         return v
 
 
@@ -141,6 +269,27 @@ class SessionResponse(BaseModel):
     state: str
     created_at: str
     setup: Dict[str, Any]
+    #: Only populated by the list endpoint and by sessions that have ended; a
+    #: freshly created session has no outcome and no completed turns yet.
+    ending_type: Optional[str] = None
+    turn_count: int = 0
+    ended_at: Optional[str] = None
+    #: The meter values a resuming player should see, filtered to the ones this
+    #: scenario shows them (issue #501). Only the single-session endpoint fills
+    #: this in: the list endpoint would have to resolve every row's scenario to
+    #: know which variables are hidden, and nothing listing sessions draws
+    #: meters. None means "not reported", which the UI treats as "wait for the
+    #: next turn" rather than "no meters".
+    visible_state: Optional[Dict[str, int]] = None
+    #: Where the scenario's logic stands, as the player may see it: the two
+    #: figures on the table, the objectives met, the outcome once decided
+    #: (``scenario_logic.public_view``). Filled in with ``visible_state``;
+    #: None for a scenario that declares no logic.
+    logic: Optional[Dict[str, Any]] = None
+
+
+class SessionListResponse(BaseModel):
+    sessions: List[SessionResponse]
 
 
 class SessionEventPayload(BaseModel):
@@ -164,10 +313,14 @@ class TurnSubmitRequest(BaseModel):
     @field_validator("content")
     @classmethod
     def content_not_empty(cls, v: str) -> str:
+        # Just the constraint, for the same reason player_role_name's validator
+        # shed its field name: the 422 summary prefixes the field path itself,
+        # so "Turn content cannot be blank" rendered as "content: Turn content
+        # cannot be blank" on the error card and in a copied report (issue #508).
         if not v.strip():
-            raise ValueError("Turn content cannot be blank")
+            raise ValueError("cannot be blank")
         if len(v.strip()) > MAX_TURN_CONTENT_CHARS:
-            raise ValueError(f"Turn content exceeds {MAX_TURN_CONTENT_CHARS} characters")
+            raise ValueError(f"cannot exceed {MAX_TURN_CONTENT_CHARS} characters")
         return v
 
 
@@ -192,6 +345,10 @@ class TurnEntry(BaseModel):
     emotion: Optional[str] = None
     flow_state_after: Optional[str] = None
     created_at: str
+    # What the turn cost (issue #519); NPC rows only, and only for turns that
+    # reached the model. Carried here so a turn restored after a reload still
+    # has its record.
+    timing: Optional[Dict[str, Any]] = None
 
 
 class TranscriptResponse(BaseModel):
@@ -206,7 +363,9 @@ class EventEntry(BaseModel):
     id: int
     turn_number: Optional[int] = None
     event_type: str
-    payload: Dict[str, Any]
+    # The stored payload as written: an object for most events, but a list for
+    # ``rubric_observations`` (one entry per observation, see turn_pipeline).
+    payload: Union[Dict[str, Any], List[Any]]
     occurred_at: str
 
 
@@ -233,11 +392,16 @@ class TurnDebugDetail(BaseModel):
     used_fallback: bool
     parse_events: List[Dict[str, Any]]
     prompt_metadata: Optional[Dict[str, Any]]
+    timing: Optional[Dict[str, Any]] = None
+    # Lines the output check rejected this turn, by violation category (#526).
+    rejections: Dict[str, int] = {}
 
 
 class SessionDebugResponse(BaseModel):
     session_id: str
     turns: List[TurnDebugDetail]
+    # ``rejections`` summed over every turn of the session (#526).
+    rejection_totals: Dict[str, int] = {}
 
 
 class DebriefTurningPoint(BaseModel):
@@ -264,6 +428,18 @@ class DebriefResponse(BaseModel):
     generated_at: str
     used_fallback: bool
     metrics: Optional[Dict[str, Any]] = None
+    # Rubric dimension id -> the rubric's name for it (issue #578), so the
+    # scorecard labels rows with the rubric's names; empty for a scenario
+    # with no rubric, whose rows the client names from their ids.
+    dimension_names: Dict[str, str] = {}
+    # Rubric dimension id -> the band the debrief placed it in.
+    dimension_bands: Dict[str, str] = {}
+    # How the conversation was decided (``scenario_logic.report``): the rules
+    # in plain words, every ruling turn by turn, the moves counted, and what
+    # was there to be had. It is read from the session's ledger, not written
+    # by the model, and shows what was private during play. None for a
+    # scenario that declares no logic.
+    logic: Optional[Dict[str, Any]] = None
 
 
 class BranchSessionRequest(BaseModel):
@@ -299,47 +475,82 @@ class SessionCompareResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-async def _run_tts_for_utterance(
+# How long a request for one sentence's audio waits for its synthesis. A
+# sentence takes a few seconds; this only bounds a worker that never answers.
+_SPEECH_WAIT_SECONDS = 90.0
+
+
+def _speech_registry(request: Request) -> SpeechRegistry:
+    """The app's speech registry, created on first use.
+
+    Normally the lifespan creates it; a test that builds the app without
+    running the lifespan still gets one.
+    """
+    registry = getattr(request.app.state, "speech", None)
+    if registry is None:
+        registry = SpeechRegistry()
+        request.app.state.speech = registry
+    return registry
+
+
+def _begin_speech(
+    request: Request,
+    *,
     utterance: str,
     session_id: str,
     turn_number: int,
     voice_id: str,
-    tts_worker: Any,
     conn: Any,
     now: str,
     thinking_pause_ms: int = 0,
+    language: Optional[str] = None,
+    on_done: Any = None,
 ) -> List[SessionEventPayload]:
-    """Synthesize *utterance* sentence-by-sentence and persist tts_audio_chunk events.
+    """Start speaking *utterance* and return its ``tts_audio_chunk`` events at once.
 
-    Returns an ordered list of SessionEventPayload for the caller to include in
-    the HTTP response.  Any TTS failure is captured per-chunk and does not raise.
+    The reply's text must never wait for its audio (issue #533), so this does
+    not synthesise anything before returning. It records one event per
+    sentence, marked ``pending``, each with the address its audio will be
+    served from (``audio_path``, relative to ``/api``), and starts synthesis
+    in the background. As each sentence finishes its event is rewritten with
+    where the audio is (``cache_path``) or why there is none (``error``).
 
     ``thinking_pause_ms`` is embedded in the first chunk's payload so the client
-    can delay playback start to simulate the NPC "thinking" before speaking.
+    can hold playback back long enough for the NPC to seem to think.
+
+    ``language`` is the session's language, so a worker that pronounces by
+    language reads a Spanish reply as Spanish.
+
+    ``on_done`` is called with the finished :class:`SpeechJob`, for timing.
+
+    A reply streamed over the session socket has been speaking since its
+    first sentence was released (issue #544, ``SpeakingTurnStreamer``). Those
+    sentences are the start of this one, so they are not synthesised again:
+    their events point at the audio already made or being made, and only the
+    sentences after them (a closing line, say) are added.
     """
-    try:
-        chunks = await synthesize_utterance(
-            utterance=utterance,
-            voice_id=voice_id,
-            tts_worker=tts_worker,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("TTS queue failed for session %s: %s", session_id, exc, exc_info=True)
+    sentences = split_into_sentences(utterance)
+    if not sentences:
         return []
 
+    total = len(sentences)
     events: List[SessionEventPayload] = []
-    for i, chunk in enumerate(chunks):
+    payloads: List[Dict[str, Any]] = []
+    row_ids: List[int] = []
+    for index, sentence in enumerate(sentences):
         payload: Dict[str, Any] = {
-            "chunk_index": chunk.chunk_index,
-            "total_chunks": chunk.total_chunks,
-            "text": chunk.text,
-            "voice_id": chunk.voice_id,
-            "cache_path": chunk.audio_path,
-            "error": chunk.error,
+            "chunk_index": index,
+            "total_chunks": total,
+            "text": sentence,
+            "voice_id": voice_id,
+            "cache_path": None,
+            "error": None,
+            "pending": True,
+            "audio_path": f"/sessions/{session_id}/speech/{turn_number}/{index}",
         }
         # Attach thinking pause only to the first chunk so the client waits
-        # before starting playback, then streams subsequent chunks normally.
-        if i == 0 and thinking_pause_ms > 0:
+        # before starting playback, then plays subsequent chunks normally.
+        if index == 0 and thinking_pause_ms > 0:
             payload["thinking_pause_ms"] = thinking_pause_ms
         cursor = conn.execute(
             "INSERT INTO turn_session_events "
@@ -347,15 +558,220 @@ async def _run_tts_for_utterance(
             "VALUES (?, ?, 'tts_audio_chunk', ?, ?)",
             (session_id, turn_number, json.dumps(payload), now),
         )
-        conn.commit()
+        payloads.append(payload)
+        row_ids.append(int(cursor.lastrowid))
         events.append(SessionEventPayload(
             event_id=cursor.lastrowid,
             session_id=session_id,
             event_type="tts_audio_chunk",
-            payload=payload,
+            payload=dict(payload),
             created_at=now,
         ))
+    conn.commit()
+
+    def _record(chunk: TtsChunkResult) -> None:
+        final = dict(payloads[chunk.chunk_index])
+        final.update(cache_path=chunk.audio_path, error=chunk.error, pending=False)
+        try:
+            conn.execute(
+                "UPDATE turn_session_events SET payload_json = ? WHERE id = ?",
+                (json.dumps(final), row_ids[chunk.chunk_index]),
+            )
+            conn.commit()
+        except Exception:  # noqa: BLE001 - e.g. the session was deleted meanwhile
+            logger.info("Could not record speech for session %s", session_id, exc_info=True)
+
+    registry = _speech_registry(request)
+    job = registry.job(session_id, turn_number)
+    if job is None or job.finished or not job.matches(sentences, voice_id):
+        job = registry.open(
+            session_id=session_id,
+            turn_number=turn_number,
+            voice_id=voice_id,
+            language=language,
+            tts_worker=request.app.state.tts_worker,
+        )
+    for sentence in sentences[len(job.texts):]:
+        registry.add(job, sentence)
+    registry.on_each_sentence(job, _record, total=total)
+    registry.finish(job, on_done)
     return events
+
+
+class SpeakingTurnStreamer(SessionTurnStreamer):
+    """Streams a turn to the session socket and speaks it as it streams (issue #544).
+
+    The turn used to be spoken only once it committed, after the model had
+    written the reply's bookkeeping too (state change, flags, rubric notes):
+    on a laptop processor the words were done at 36 s and the voice started
+    at 57 s. Every sentence the streaming gate releases has passed the output
+    check and is committed text (#538), so it is safe to speak at once. Each
+    one is added to the turn's speech job as it is released, and the client
+    is told where its audio will be (a ``tts.audio_chunk`` event with
+    ``audio_path``), so the character is heard while the rest is written.
+    When the turn commits, ``_begin_speech`` finds these sentences in the job
+    and adds only what follows them.
+    """
+
+    def __init__(
+        self,
+        bus: SessionEventBus,
+        session_id: str,
+        clock: TurnClock,
+        *,
+        registry: SpeechRegistry,
+        tts_worker: Any,
+        voice_id: str,
+        language: Optional[str],
+        turn_number: int,
+        thinking_pause_ms: int = 0,
+    ) -> None:
+        super().__init__(bus, session_id, clock)
+        self._registry = registry
+        self._tts_worker = tts_worker
+        self._voice_id = voice_id
+        self._language = language
+        self._turn_number = turn_number
+        self._thinking_pause_ms = thinking_pause_ms
+        self._released = ""
+        self._job: Optional[SpeechJob] = None
+
+    async def token(self, text: str) -> None:
+        await super().token(text)
+        self._released += text
+        await self._speak(self._released)
+
+    async def final(self, content: str) -> None:
+        await super().final(content)
+        await self._speak(content)
+
+    async def _speak(self, text: str) -> None:
+        # The gate releases whole sentences only (it finds a boundary once the
+        # next sentence has begun), so every sentence here is complete.
+        sentences = split_into_sentences(text)
+        if not sentences:
+            return
+        if self._job is None:
+            self._job = self._registry.open(
+                session_id=self._session_id,
+                turn_number=self._turn_number,
+                voice_id=self._voice_id,
+                language=self._language,
+                tts_worker=self._tts_worker,
+                in_order=True,
+            )
+        job = self._job
+        if job.texts != sentences[: len(job.texts)]:
+            # The line changed under what was spoken; the commit speaks it.
+            return
+        for sentence in sentences[len(job.texts):]:
+            index = self._registry.add(job, sentence)
+            payload: Dict[str, Any] = {
+                "turn_number": self._turn_number,
+                "chunk_index": index,
+                "text": sentence,
+                "voice_id": self._voice_id,
+                "cache_path": None,
+                "error": None,
+                "pending": True,
+                "audio_path": f"/sessions/{self._session_id}/speech/{self._turn_number}/{index}",
+            }
+            if index == 0 and self._thinking_pause_ms > 0:
+                # A target, not an addition: the wait has used some of it.
+                left = self._thinking_pause_ms - self._clock.elapsed_ms()
+                payload["thinking_pause_ms"] = max(0, int(left))
+            await self._bus.broadcast(self._session_id, "tts.audio_chunk", payload)
+
+
+# How long the read-ahead waits for a reply's voice before it starts reading
+# (issue #525). On a machine where one processor runs both, the voice goes
+# first: the player hears the character sooner, and reads and answers while
+# the engine reads ahead.
+_PREWARM_AFTER_SPEECH_S = 30.0
+
+
+def _prewarm_tasks(request: Request) -> Dict[str, "asyncio.Task[None]"]:
+    tasks = getattr(request.app.state, "prewarm_tasks", None)
+    if tasks is None:
+        tasks = {}
+        request.app.state.prewarm_tasks = tasks
+    return tasks
+
+
+def _cancel_prewarm(request: Request, session_id: str) -> None:
+    """Stop a session's read-ahead (it ended, or was deleted)."""
+    task = _prewarm_tasks(request).pop(session_id, None)
+    if task is not None and not task.done():
+        task.cancel()
+
+
+def _schedule_prewarm(request: Request, session_id: str, *, after_turn: Optional[int]) -> None:
+    """Read the session's next turn ahead, in the background (issue #525).
+
+    Called when a session starts and after each turn commits: the next turn's
+    prompt is known then, all but the player's words. ``after_turn`` names the
+    turn whose voice to let finish first. The read-ahead is skipped if a turn
+    is already running by the time it would start (that turn reads its own
+    prompt), and it never holds the turn lock: a turn sent meanwhile queues
+    behind it in the engine and then finds the cache warm.
+    """
+    tasks = _prewarm_tasks(request)
+    _cancel_prewarm(request, session_id)
+    app = request.app
+
+    async def _run() -> None:
+        if after_turn is not None:
+            job = _speech_registry(request).job(session_id, after_turn)
+            if job is not None and job.sentences:
+                await asyncio.wait(list(job.sentences), timeout=_PREWARM_AFTER_SPEECH_S)
+        conn = app.state.db.connection()
+        row = conn.execute(
+            "SELECT * FROM turn_sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if row is None or row["flow_state"] not in _VALID_STATES_FOR_TURN:
+            return
+        runtime = _resolve_runtime(request, json.loads(row["setup_json"]))
+        if getattr(runtime, "id", None) == "llama_cpp":
+            # An engine that is down starts now, while the player reads the
+            # opening line, and not when they have answered it.
+            await bring_engine_up(app, runtime)
+        if _turn_lock(request, session_id).locked():
+            return
+        row = conn.execute(
+            "SELECT * FROM turn_sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if row is None or row["flow_state"] not in _VALID_STATES_FOR_TURN:
+            return
+        setup = json.loads(row["setup_json"])
+        info = _session_scenario(request, row)
+        if info is None:
+            return
+        started = time.perf_counter()
+        read = await prewarm_next_turn(
+            row,
+            info.get_scenario_data(setup.get("difficulty", "standard")),
+            _resolve_runtime(request, setup),
+            conn,
+            state_variable_overrides=info.state_variable_overrides,
+            scenario_events=info.events,
+            logic=info.logic,
+        )
+        if read:
+            logger.info(
+                "read ahead for session %s turn %d in %.0f ms",
+                session_id, int(row["turn_count"]) + 1, (time.perf_counter() - started) * 1000.0,
+            )
+
+    task = asyncio.create_task(_run())
+    tasks[session_id] = task
+
+    def _forget(done: "asyncio.Task[None]") -> None:
+        if tasks.get(session_id) is done:
+            del tasks[session_id]
+        if not done.cancelled() and done.exception() is not None:
+            logger.info("read-ahead for session %s failed", session_id, exc_info=done.exception())
+
+    task.add_done_callback(_forget)
 
 
 def _row_to_response(row: Any) -> SessionResponse:
@@ -365,7 +781,44 @@ def _row_to_response(row: Any) -> SessionResponse:
         state=row["flow_state"],
         created_at=row["created_at"],
         setup=json.loads(row["setup_json"]),
+        ending_type=row["ending_type"],
+        turn_count=int(row["turn_count"] or 0),
+        ended_at=row["ended_at"],
     )
+
+
+#: Flow states a session can be picked back up from. ``NotStarted`` is excluded
+#: on purpose: nothing has been said yet, so there is no conversation to resume —
+#: offering one would send the player to a screen that starts from scratch.
+RESUMABLE_FLOW_STATES = (
+    "PlayerTurnListening",
+    "PlayerTurnReview",
+    "NpcThinking",
+    "NpcSpeaking",
+    "ScenarioEvent",
+)
+
+#: Flow states a session has finished in. ``Ended`` is only the first of them:
+#: generating the debrief moves the row to ``DebriefGenerating`` and then
+#: ``DebriefReady``, and a debrief that fails leaves ``Error`` — so a session
+#: the player actually played to the end is almost never still ``Ended`` by the
+#: time anything lists it. Together with RESUMABLE_FLOW_STATES and
+#: ``NotStarted`` this covers every state a row can hold, so the three status
+#: filters partition the table.
+ENDED_FLOW_STATES = (
+    "Ended",
+    "DebriefGenerating",
+    "DebriefReady",
+    "Error",
+)
+
+#: Creator Workbench preview sessions are written straight into
+#: ``turn_sessions`` under a dynamic ``__wbtest__<hex>`` scenario id, and
+#: nothing ever ends or deletes them. Left in this listing they would sit at
+#: the top of the resumable set forever and offer to resume a scenario that was
+#: only ever registered in memory. apps/api's sibling listing has always
+#: excluded them; so does this one.
+_WORKBENCH_SCENARIO_PREFIX = "__wbtest__"
 
 
 # ---------------------------------------------------------------------------
@@ -399,6 +852,84 @@ def _pinned_runtime_id(requested: str | None, conn: Any) -> str | None:
         return requested
     runtime_id = get_active_config(conn).get("runtime_id")
     return runtime_id if runtime_id in _SESSION_PINNED_RUNTIME_IDS else None
+
+
+def _recorded_model_for(
+    conn: Any, runtime: ChatRuntime, setup: Dict[str, Any], config: Any = None
+) -> str | None:
+    """The model identity to stamp on this turn's timing record, or None (issue #519).
+
+    Only a selection that served the turn is recorded. A session pinned to a
+    scripted or fake runtime ran on that runtime whatever the player has
+    selected, and so did an unpinned session when the live runtime is not the
+    selected one; in both cases the record's ``context.model_id`` already
+    names what the runtime itself reported, and the registry id stays None
+    rather than attributing the turn to a model that never ran. A file path
+    is never recorded (see ``recorded_model_id``).
+
+    In the demo edition the saved selection is the full app's on the shared
+    data root (D-06), so it does not say what served the turn. The demo's
+    engine runs the demo model's install, the file ``find_ready_model_path``
+    picks for it and the turn's sampling is read for, so a llama.cpp turn is
+    recorded as that file's model.
+    """
+    if setup.get("runtime_id") in _SESSION_PINNED_RUNTIME_IDS:
+        return None
+    if is_demo(config):
+        if runtime.id != "llama_cpp":
+            return None
+        return recorded_model_id(conn, find_ready_model_path(conn, config))
+    active = get_active_config(conn)
+    if active.get("runtime_id") != runtime.id:
+        return None
+    return recorded_model_id(conn, active.get("model_id"))
+
+
+def _require_demo_engine(request: Request) -> None:
+    """Refuse an unpinned demo session whose live runtime is not llama.cpp.
+
+    The demo edition plays only its own model, on the managed llama.cpp
+    engine: startup boots it whatever the shared data root's saved selection
+    names (``resolve_startup_runtime_id``) and ``/api/models/use`` refuses any
+    other runtime. This is the backstop for a live runtime that got past both,
+    such as Ollama, which would play the full app's model instead. A no-op in
+    the full edition and for sessions pinned to a model-free runtime, which
+    never use the live runtime.
+    """
+    config = request.app.state.service_config
+    if not is_demo(config):
+        return
+    runtime = getattr(request.app.state, "runtime", None)
+    if getattr(runtime, "id", None) == "llama_cpp":
+        # The engine is the demo's, but its model may not be installed yet: on
+        # a data root the full app set up, startup boots llama.cpp whatever
+        # the full app selected. Without the demo model's install the first
+        # turn would fail with 503, so refuse the way a fresh profile is
+        # refused (#473). A demo pointed at an external llama-server on an
+        # empty data root is refused the same way; it is a developer setup.
+        conn = request.app.state.db.connection()
+        if find_ready_model_path(conn, config) is None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "The demo's AI model is not installed yet, so a conversation "
+                    "cannot be started. Finish setup (install the demo's model) "
+                    "and try again."
+                ),
+            )
+        return
+    name = getattr(runtime, "display_name", None) or getattr(runtime, "id", None) or "another engine"
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "message": (
+                f"The demo plays only its own AI model, but the app is set to use {name}. "
+                "Restart the demo to play its model. The full version of "
+                "Conversation Simulator adds Ollama and your own GGUF files."
+            ),
+            "code": EDITION_RESTRICTED,
+        },
+    )
 
 
 def _resolve_runtime(request: Request, setup: Dict[str, Any]) -> ChatRuntime:
@@ -483,6 +1014,7 @@ async def create_session(body: SessionCreateRequest, request: Request) -> Sessio
     # mid-conversation.
     pinned_runtime_id = _pinned_runtime_id(body.runtime_id, conn)
     if pinned_runtime_id is None:
+        _require_demo_engine(request)
         # Leave no key at all rather than a null one, so _resolve_runtime's
         # membership test reads the same for old and new sessions.
         setup_dict.pop("runtime_id", None)
@@ -503,6 +1035,57 @@ async def create_session(body: SessionCreateRequest, request: Request) -> Sessio
     return _row_to_response(row)
 
 
+@router.get("", response_model=SessionListResponse)
+async def list_sessions(
+    request: Request,
+    status: Literal["all", "in_progress", "ended"] = "all",
+    limit: int = 50,
+) -> SessionListResponse:
+    """List this profile's sessions, newest first.
+
+    ``status=in_progress`` answers the one question the UI could not ask before
+    (issue #501): "is there a conversation I walked away from?". Without it the
+    player who opened Settings mid-scenario had no way back to a live session
+    and started a new one instead. ``status=ended`` is its complement over the
+    sessions that were started at all, which is why it covers the debrief states
+    and not just ``Ended``.
+    """
+    if limit < 1 or limit > 500:
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 500")
+
+    conn = request.app.state.db.connection()
+    # Workbench previews are excluded from every status, including "all": they
+    # are a pack author's scratch session, not part of the player's history.
+    clauses = ["substr(scenario_id, 1, ?) != ?"]
+    params: List[Any] = [len(_WORKBENCH_SCENARIO_PREFIX), _WORKBENCH_SCENARIO_PREFIX]
+    if is_demo(request.app.state.service_config):
+        # The demo shares its data folder with the full app (issue #495), so
+        # this table can hold sessions of scenarios the demo never offers. The
+        # create route refuses those ids and the scenario routes 404 them; left
+        # unfiltered here, the resume strip would offer one and the turn route
+        # would play it. Same gate as create_session, applied to every status.
+        placeholders = ", ".join("?" for _ in DEMO_SCENARIO_IDS)
+        clauses.append(f"scenario_id IN ({placeholders})")
+        params.extend(DEMO_SCENARIO_IDS)
+    if status == "in_progress":
+        placeholders = ", ".join("?" for _ in RESUMABLE_FLOW_STATES)
+        clauses.append(f"flow_state IN ({placeholders})")
+        params.extend(RESUMABLE_FLOW_STATES)
+    elif status == "ended":
+        placeholders = ", ".join("?" for _ in ENDED_FLOW_STATES)
+        clauses.append(f"flow_state IN ({placeholders})")
+        params.extend(ENDED_FLOW_STATES)
+    sql = "SELECT * FROM turn_sessions WHERE " + " AND ".join(clauses)
+    # created_at is ISO-8601/`datetime('now')` text, so lexical order is
+    # chronological order. session_id breaks ties for sessions created inside the
+    # same second, which the second-resolution SQLite default makes common.
+    sql += " ORDER BY created_at DESC, session_id DESC LIMIT ?"
+    params.append(limit)
+
+    rows = conn.execute(sql, tuple(params)).fetchall()
+    return SessionListResponse(sessions=[_row_to_response(r) for r in rows])
+
+
 @router.get("/{session_id}", response_model=SessionResponse)
 async def get_session(session_id: str, request: Request) -> SessionResponse:
     db = request.app.state.db
@@ -512,7 +1095,75 @@ async def get_session(session_id: str, request: Request) -> SessionResponse:
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail=f"Session {session_id!r} not found")
-    return _row_to_response(row)
+    response = _row_to_response(row)
+    # A resuming conversation screen rebuilds itself from this row (issue #501).
+    # Meter values only ever arrived with a turn, so without them here a player
+    # who stepped out to Settings came back to a conversation with no meters at
+    # all — the one thing the tutorial tells them to watch — until they sent
+    # another message.
+    response.visible_state = session_visible_state(request, row)
+    response.logic = session_logic_view(request, row)
+    return response
+
+
+def session_logic_view(connection: HTTPConnection, row: Any) -> Optional[Dict[str, Any]]:
+    """Where the session's logic stands, as the player may see it; None without logic.
+
+    The same view every turn result carries, read from the session row: what
+    a resuming conversation screen draws its ledger and checklist from.
+    ``row`` needs what ``_session_scenario`` does.
+    """
+    info = _session_scenario(connection, row)
+    if info is None or info.logic is None:
+        return None
+    try:
+        return public_view(info.logic, session_logic_state(info.logic, row))
+    except Exception:  # noqa: BLE001 - the view is never worth a failed request
+        logger.exception("Could not build the logic view for session %s", row["session_id"])
+        return None
+
+
+def session_logic_report(connection: HTTPConnection, row: Any) -> Optional[Dict[str, Any]]:
+    """How the session was decided, for its debrief; None without logic."""
+    info = _session_scenario(connection, row)
+    if info is None or info.logic is None:
+        return None
+    try:
+        return logic_report(
+            info.logic,
+            session_logic_state(info.logic, row),
+            info.scenario_data.npc.display_name,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not build the logic report for session %s", row["session_id"])
+        return None
+
+
+def session_visible_state(connection: HTTPConnection, row: Any) -> Dict[str, int]:
+    """The session's meter values, minus the variables it keeps hidden.
+
+    Hidden are the variables the scenario marks hidden and, for a scenario
+    with state of its own, every variable it does not play (issue #580): its
+    turns cannot move them. The turn results, the opening event, this
+    session's detail and export, and the session socket's resync all report
+    the same set. ``row`` needs the session's ``scenario_id``, ``flow_state``
+    and ``state_vars_json``.
+    """
+    state_vars: Dict[str, int] = json.loads(row["state_vars_json"] or "{}")
+    info = _resolve_scenario(connection, row["scenario_id"])
+    overrides = info.state_variable_overrides if info is not None else None
+    defs = build_variable_defs(overrides)
+    if not state_vars and row["flow_state"] != "NotStarted":
+        # start_session only flips flow_state; the variables are first written
+        # by process_turn. Between the opening and the first reply the row is
+        # therefore empty while the opening event has already shown the player
+        # the scenario's initial meters — the exact moment the tutorial's
+        # "go to Settings, then Resume" path lands on (issue #501). Report the
+        # same values the opening event did, computed the same way.
+        state_vars = initialize_state(defs)
+    played = info.played_variables() if info is not None else None
+    visible, _ = partition_state_by_visibility(state_vars, defs, played)
+    return visible
 
 
 @router.post("/{session_id}/start", response_model=SessionStartResponse)
@@ -573,7 +1224,7 @@ async def start_session(session_id: str, request: Request) -> SessionStartRespon
 
             defs = build_variable_defs(info.state_variable_overrides)
             initial_visible, _ = partition_state_by_visibility(
-                initialize_state(defs), defs
+                initialize_state(defs), defs, info.played_variables()
             )
         except Exception:  # pragma: no cover - meters are best-effort
             initial_visible = {}
@@ -582,7 +1233,13 @@ async def start_session(session_id: str, request: Request) -> SessionStartRespon
         event_id=cursor.lastrowid,
         session_id=session_id,
         event_type="npc_opening",
-        payload={"content": opening_text, "visible_state": initial_visible},
+        payload={
+            "content": opening_text,
+            "visible_state": initial_visible,
+            # Where the scenario's logic starts: the figure on the table and
+            # the objectives still to meet. None without logic.
+            "logic": session_logic_view(request, row),
+        },
         created_at=now,
     )
 
@@ -590,15 +1247,21 @@ async def start_session(session_id: str, request: Request) -> SessionStartRespon
     tts_events: List[SessionEventPayload] = []
     if tts_enabled:
         voice_id = setup.get("tts_voice_id", _DEFAULT_TTS_VOICE_ID)
-        tts_events = await _run_tts_for_utterance(
+        tts_events = _begin_speech(
+            request,
             utterance=opening_text,
             session_id=session_id,
             turn_number=0,
             voice_id=voice_id,
-            tts_worker=request.app.state.tts_worker,
             conn=conn,
             now=now,
+            language=setup.get("language"),
         )
+
+    # The opening line is authored, so no model call has read anything yet:
+    # read the first turn's prompt now, while the player hears and reads the
+    # opening (issue #525).
+    _schedule_prewarm(request, session_id, after_turn=0 if tts_events else None)
 
     return SessionStartResponse(
         session_id=session_id,
@@ -607,10 +1270,143 @@ async def start_session(session_id: str, request: Request) -> SessionStartRespon
     )
 
 
+def _turn_lock(request: Request, session_id: str) -> asyncio.Lock:
+    """The per-session lock that keeps one turn in flight at a time (#538).
+
+    In memory only: nothing is persisted as "in flight", so a crash can never
+    leave a session unable to accept a turn.
+    """
+    locks = getattr(request.app.state, "turn_locks", None)
+    if locks is None:
+        locks = {}
+        request.app.state.turn_locks = locks
+    return locks.setdefault(session_id, asyncio.Lock())
+
+
+def _session_bus(request: Request) -> Optional[SessionEventBus]:
+    return getattr(request.app.state, "session_bus", None)
+
+
+class _ReleaseWatchingStreamer:
+    """A turn streamer that remembers whether any of the line reached the client.
+
+    The turn path retries a turn on the processor engine when the graphics
+    card's engine dies mid-turn (issue #531), but only while nothing has been
+    released: released text is committed text (#538).
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.released = False
+
+    @property
+    def output_tokens(self) -> int:
+        return self._inner.output_tokens
+
+    @output_tokens.setter
+    def output_tokens(self, value: int) -> None:
+        self._inner.output_tokens = value
+
+    async def progress(self, stage: str, prompt: Optional[Dict[str, Optional[int]]] = None) -> None:
+        await self._inner.progress(stage, prompt)
+
+    async def token(self, text: str) -> None:
+        self.released = True
+        await self._inner.token(text)
+
+    async def final(self, content: str) -> None:
+        self.released = True
+        await self._inner.final(content)
+
+
+def turn_timeout_message(*, demo: bool) -> str:
+    """The TURN_TIMEOUT message, in words a player can act on.
+
+    The adapter's own message names env vars, and the copy before issue #539
+    told the player to add "GPU layers": an engine term that means nothing to
+    someone who did not set the engine up. Both editions can shorten replies
+    under Reply speed in Settings, which needs no restart. Only the full app
+    can swap the model for a smaller one, so the demo is not sent looking for
+    a model manager it does not have.
+    """
+    advice = "choose Quick replies under Reply speed in Settings"
+    if not demo:
+        advice += ", or try a smaller model"
+    return (
+        "The AI engine stopped responding partway through its reply. "
+        f"Your turn was not recorded, so try again. If this keeps happening, {advice}."
+    )
+
+
+def engine_unreachable_message(app: Any, runtime: Any) -> str:
+    """The RUNTIME_UNAVAILABLE message, in words a player can act on.
+
+    The built-in engine is started again by the next turn, so sending the same
+    words again is what helps, and in the demo it is all there is: it has no
+    runtime section in its Settings. Any other runtime is the player's own to
+    look after.
+    """
+    if getattr(runtime, "id", None) != "llama_cpp":
+        return (
+            "The AI engine is not responding. Check the runtime in Settings, "
+            "then try the same turn again — it was not recorded."
+        )
+    trouble = engine_trouble(app)
+    if trouble is not None and trouble.kind == "port_in_use":
+        return (
+            "The AI engine could not start: another program is using its port. "
+            "Close that program, then try the same turn again — it was not recorded."
+        )
+    if trouble is not None and trouble.kind == "did_not_start":
+        return (
+            "The AI engine could not start. It may be short of memory: close other "
+            "programs, then try the same turn again — it was not recorded."
+        )
+    return (
+        "The AI engine stopped. Try the same turn again: the engine is started "
+        "again for it, which can take a minute. The turn was not recorded."
+    )
+
+
 @router.post("/{session_id}/turn", response_model=TurnResponse)
 async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request) -> TurnResponse:
+    # The turn's clock starts the moment the request arrives: every figure in
+    # its timing record (issue #519) is measured from here.
+    clock = TurnClock()
     db = request.app.state.db
     conn = db.connection()
+    row = conn.execute(
+        "SELECT * FROM turn_sessions WHERE session_id = ?", (session_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Session {session_id!r} not found")
+
+    lock = _turn_lock(request, session_id)
+    if lock.locked():
+        # A second submit used to start a second generation and fail on the
+        # turn-number uniqueness constraint as a 500 (issue #538).
+        raise ConvsimError(
+            code="TURN_IN_PROGRESS",
+            message=(
+                "A reply is already being written for this conversation. "
+                "Wait for it to arrive before sending another message."
+            ),
+            status_code=409,
+        )
+    async with lock:
+        return await _run_turn(session_id, body, request, row, conn, clock)
+
+
+async def _run_turn(
+    session_id: str,
+    body: TurnSubmitRequest,
+    request: Request,
+    row: Any,
+    conn: Any,
+    clock: TurnClock,
+) -> TurnResponse:
+    # Re-read under the lock: the row fetched before acquiring it may predate a
+    # turn that was committing at the time.
     row = conn.execute(
         "SELECT * FROM turn_sessions WHERE session_id = ?", (session_id,)
     ).fetchone()
@@ -627,7 +1423,7 @@ async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request
     setup = json.loads(row["setup_json"])
     scenario_id = row["scenario_id"]
     difficulty = setup.get("difficulty", "standard")
-    info = _resolve_scenario(request, scenario_id)
+    info = _session_scenario(request, row)
     if info is None:
         raise HTTPException(status_code=500, detail=f"Scenario {scenario_id!r} not found in registry")
 
@@ -637,9 +1433,54 @@ async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request
     runtime = _resolve_runtime(request, setup)
     save_transcript = setup.get("save_transcript", True)
     source_mode = setup.get("input_mode", "text-only")
+    config = request.app.state.service_config
+    timing = TurnTimingBuilder(
+        clock=clock,
+        runtime_id=runtime.id,
+        registry_model_id=_recorded_model_for(conn, runtime, setup, config),
+    )
+    # Stream the turn to whoever is listening on the session socket (#538).
+    # With no socket connected the pipeline runs exactly as before. With the
+    # character's voice on, each released sentence is spoken as it streams
+    # (#544).
+    bus = _session_bus(request)
+    tts_enabled = setup.get("tts_enabled", False)
+    voice_id = setup.get("tts_voice_id", _DEFAULT_TTS_VOICE_ID)
+    pause_ms = 0
+    if tts_enabled:
+        diff_settings = scenario_data.difficulty_settings
+        pause_ms = thinking_pause_ms_for_difficulty(
+            difficulty_settings_patience=diff_settings.patience if diff_settings else 50,
+            enabled=bool(setup.get("npc_thinking_pause_enabled", True)),
+        )
+    streamer: Optional[SessionTurnStreamer] = None
+    if bus is not None and bus.has_listeners(session_id):
+        if tts_enabled:
+            streamer = SpeakingTurnStreamer(
+                bus,
+                session_id,
+                clock,
+                registry=_speech_registry(request),
+                tts_worker=request.app.state.tts_worker,
+                voice_id=voice_id,
+                language=setup.get("language"),
+                turn_number=int(row["turn_count"] or 0) + 1,
+                thinking_pause_ms=pause_ms,
+            )
+        else:
+            streamer = SessionTurnStreamer(bus, session_id, clock)
 
-    try:
-        result = await process_turn(
+    watched = _ReleaseWatchingStreamer(streamer) if streamer is not None else None
+
+    if getattr(runtime, "id", None) == "llama_cpp" and engine_is_down(request.app):
+        # The app has only just opened, and the model is still being read; or
+        # the engine could not start, or has died, and is started again here.
+        if watched is not None:
+            await watched.progress("waiting")
+        await bring_engine_up(request.app, runtime)
+
+    async def _process() -> Any:
+        return await process_turn(
             session_row=row,
             player_text=body.content,
             scenario_data=scenario_data,
@@ -652,7 +1493,34 @@ async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request
             state_variable_overrides=info.state_variable_overrides,
             scenario_events=info.events,
             ending_conditions=info.ending_conditions,
+            timing=timing,
+            streamer=watched,
+            config=config,
+            logic=info.logic,
         )
+
+    try:
+        try:
+            result = await _process()
+        except (ConnectionError, httpx.TransportError) as exc:
+            # The graphics-card engine died with this turn in flight (issue
+            # #531): remember it, start the processor engine, and run the turn
+            # again. Nothing was committed — the pipeline writes only after the
+            # model answers — so the retry commits once. A turn whose words
+            # already reached the screen is not retried: released text is never
+            # withdrawn (#538), and the player's resend reaches the processor.
+            if (
+                getattr(runtime, "id", None) != "llama_cpp"
+                or (watched is not None and watched.released)
+                or not await record_crash_and_fall_back(request.app)
+            ):
+                raise
+            logger.warning(
+                "Graphics-card engine stopped during a turn for session %s (%s); "
+                "retrying it on the processor engine",
+                session_id, exc,
+            )
+            result = await _process()
     except TurnInputError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except TimeoutError as exc:
@@ -664,26 +1532,20 @@ async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request
         logger.warning("Turn timed out for session %s: %s", session_id, exc)
         raise ConvsimError(
             code="TURN_TIMEOUT",
-            message=(
-                "The AI engine stopped responding partway through its reply. "
-                "Your turn was not recorded — try again, and consider a smaller "
-                "model or more GPU layers if this keeps happening."
-            ),
+            message=turn_timeout_message(demo=is_demo(request.app.state.service_config)),
             status_code=504,
         ) from exc
-    except ConnectionError as exc:
+    except (ConnectionError, httpx.TransportError) as exc:
         # The adapter could not reach the engine at all — including a connect
-        # timeout, which it reports here rather than as a stall. Without this the
+        # timeout, which it reports here rather than as a stall — or the engine
+        # dropped the connection mid-reply. Without this the
         # player got the same bare 500 that issue #489 complained about, for a
         # cause they can actually act on. The adapter's message names a CLI
         # invocation, so it is logged rather than shown.
         logger.warning("Runtime unreachable for session %s: %s", session_id, exc)
         raise ConvsimError(
             code="RUNTIME_UNAVAILABLE",
-            message=(
-                "The AI engine is not responding. Check the runtime in Settings, "
-                "then try the same turn again — it was not recorded."
-            ),
+            message=engine_unreachable_message(request.app, runtime),
             status_code=503,
         ) from exc
 
@@ -701,11 +1563,18 @@ async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request
         event_type="npc_turn",
         payload={
             "content": result.npc_utterance,
+            # The line added to close the conversation (issue #586); already in
+            # `content`. A client that showed the streamed line adds this.
+            "closing_line": result.closing_line,
             "emotion": result.npc_emotion,
             "state_delta": result.state_delta,
             "visible_state": result.visible_state,
+            # Where the scenario's logic stands after this turn, as the player
+            # may see it. None without logic.
+            "logic": result.logic_view,
             "event_flags": result.event_flags,
             "triggered_scenario_events": result.triggered_scenario_events,
+            "scenario_event_labels": result.scenario_event_labels,
             "rubric_observations": result.rubric_observations,
             "safety": {
                 "status": result.safety_status,
@@ -717,24 +1586,82 @@ async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request
     )
 
     tts_events: List[SessionEventPayload] = []
-    tts_enabled = setup.get("tts_enabled", False)
+    # Row id of this turn's timing record, once written; the speech job fills
+    # in the voice stage there when it finishes.
+    timing_row: Dict[str, Optional[int]] = {"id": None}
     if tts_enabled and not result.used_fallback:
-        voice_id = setup.get("tts_voice_id", _DEFAULT_TTS_VOICE_ID)
-        npc_thinking_pause_enabled = setup.get("npc_thinking_pause_enabled", True)
-        diff_settings = scenario_data.difficulty_settings
-        pause_ms = thinking_pause_ms_for_difficulty(
-            difficulty_settings_patience=diff_settings.patience if diff_settings else 50,
-            enabled=bool(npc_thinking_pause_enabled),
-        )
-        tts_events = await _run_tts_for_utterance(
+        # The words go out now; the audio follows (issue #533). Synthesis has
+        # not finished when this turn's record is written, so the record goes
+        # out with the voice stage unknown and is completed when the last
+        # sentence is done.
+        def _record_voice_timing(job: SpeechJob) -> None:
+            if timing_row["id"] is None:
+                return
+            update_turn_timing_voice(
+                conn,
+                timing_row["id"],
+                VoiceTiming(synth_ms=job.synth_ms, first_audio_ms=job.first_audio_ms),
+            )
+
+        tts_events = _begin_speech(
+            request,
             utterance=result.npc_utterance,
             session_id=session_id,
             turn_number=result.turn_number,
             voice_id=voice_id,
-            tts_worker=request.app.state.tts_worker,
             conn=conn,
             now=now,
+            language=setup.get("language"),
             thinking_pause_ms=pause_ms,
+            on_done=_record_voice_timing,
+        )
+        if tts_events:
+            timing.voice = VoiceTiming(synth_ms=None, first_audio_ms=None)
+
+    # Build the turn's record once, here, after the pipeline's transaction
+    # committed and after synthesis, so the total is the whole request (issue
+    # #519); the pipeline hands back the builder it filled rather than a record
+    # of its own. An input safety stop never reached the model and has none.
+    if result.timing is not None:
+        record = result.timing.build()
+        timing_row["id"] = persist_turn_timing(conn, session_id, result.turn_number, record, now)
+        npc_event.payload["timing"] = record.model_dump()
+        npc_event.payload["salvaged"] = result.salvaged
+
+    # The commit, announced (#538): the state change the reply produced, then
+    # the session state. A client that committed the line from npc.final
+    # applies these; one that never connected reads the same from the REST
+    # response above, which is the source of truth either way.
+    if bus is not None and bus.has_listeners(session_id):
+        if result.safety_status == "redirect":
+            await bus.broadcast(session_id, "safety.redirect", {
+                "reason": result.safety_reason or "The conversation was steered back on topic.",
+            })
+        await bus.broadcast(session_id, "scenario.state_delta", {
+            "delta": result.state_delta,
+            "state_vars": result.visible_state,
+            "turn_number": result.turn_number,
+            "emotion": result.npc_emotion,
+            "event_flags": result.event_flags,
+            "triggered_scenario_events": result.triggered_scenario_events,
+            "scenario_event_labels": result.scenario_event_labels,
+            "ending_type": result.ending_type,
+            "salvaged": result.salvaged,
+            "timing": npc_event.payload.get("timing"),
+            "logic": result.logic_view,
+        })
+        await bus.broadcast(session_id, "session.state", {
+            "state": result.new_flow_state,
+            "state_vars": result.visible_state,
+            "ending_type": result.ending_type,
+            "logic": result.logic_view,
+        })
+
+    # The next turn's prompt is known now, all but the player's words: read
+    # it while the player listens and answers (issue #525).
+    if result.new_flow_state in _VALID_STATES_FOR_TURN:
+        _schedule_prewarm(
+            request, session_id, after_turn=result.turn_number if tts_events else None
         )
 
     return TurnResponse(
@@ -743,6 +1670,72 @@ async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request
         events=[player_event, npc_event] + tts_events,
         ending_type=result.ending_type,
     )
+
+
+def _recorded_speech_path(
+    conn: Any, session_id: str, turn_number: int, chunk_index: int
+) -> Optional[str]:
+    """Where a sentence's audio was recorded to be, from the session's events."""
+    rows = conn.execute(
+        "SELECT payload_json FROM turn_session_events "
+        "WHERE session_id = ? AND turn_number = ? AND event_type = 'tts_audio_chunk' "
+        "ORDER BY id DESC",
+        (session_id, turn_number),
+    ).fetchall()
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"])
+        except (ValueError, TypeError):
+            continue
+        if isinstance(payload, dict) and payload.get("chunk_index") == chunk_index:
+            path = payload.get("cache_path")
+            return path if isinstance(path, str) and path else None
+    return None
+
+
+@router.get("/{session_id}/speech/{turn_number}/{chunk_index}")
+async def get_speech(
+    session_id: str, turn_number: int, chunk_index: int, request: Request
+) -> FileResponse:
+    """Serve one sentence of a reply as audio, waiting for it if need be.
+
+    The turn that produced the reply answered before its audio existed (issue
+    #533). This is where the client collects each sentence: while a sentence
+    is still being synthesised the request waits for it, so the audio is heard
+    the moment it is ready and no polling is needed. A sentence whose
+    synthesis failed, or that this session never had, is 404, which the
+    client's player skips.
+    """
+    from convsim_core.routers.tts import _resolve_tts_cache_dir
+
+    pending = _speech_registry(request).sentence(session_id, turn_number, chunk_index)
+    audio_path: Optional[str]
+    if pending is not None:
+        try:
+            # Shielded: one listener giving up must not cancel the sentence
+            # for another (a reconnecting client asks again).
+            audio_path = await asyncio.wait_for(
+                asyncio.shield(pending), timeout=_SPEECH_WAIT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            audio_path = None
+    else:
+        audio_path = _recorded_speech_path(
+            request.app.state.db.connection(), session_id, turn_number, chunk_index
+        )
+    if not audio_path:
+        raise HTTPException(status_code=404, detail="No audio for this sentence")
+
+    # Only a file inside the TTS cache is ever served, whatever the record says.
+    cache_dir = _resolve_tts_cache_dir(request.app.state.tts_worker)
+    try:
+        resolved = Path(audio_path).resolve()
+        resolved_cache = cache_dir.resolve()
+    except OSError:
+        raise HTTPException(status_code=404, detail="No audio for this sentence")
+    if resolved_cache not in resolved.parents or not resolved.is_file():
+        raise HTTPException(status_code=404, detail="No audio for this sentence")
+    return FileResponse(str(resolved), media_type="audio/wav")
 
 
 @router.post("/{session_id}/end", response_model=SessionEndResponse)
@@ -769,6 +1762,7 @@ async def end_session(session_id: str, request: Request) -> SessionEndResponse:
         (ending_type, session_id),
     )
     conn.commit()
+    _cancel_prewarm(request, session_id)
 
     return SessionEndResponse(
         session_id=session_id,
@@ -825,10 +1819,16 @@ async def get_session_debug(session_id: str, request: Request) -> SessionDebugRe
         else:
             prompt_by_turn[tn] = payload
 
+    timings_by_turn = load_turn_timings(conn, session_id)
+
     all_game_turns = sorted(set(raw_by_game_turn) | set(debug_by_turn))
     turns: List[TurnDebugDetail] = []
+    totals: Dict[str, int] = {}
     for game_turn in all_game_turns:
         debug = debug_by_turn.get(game_turn, {})
+        rejections = _turn_rejections(debug)
+        for category, count in rejections.items():
+            totals[category] = totals.get(category, 0) + count
         turns.append(TurnDebugDetail(
             turn_number=game_turn,
             raw_npc_output=raw_by_game_turn.get(game_turn),
@@ -836,9 +1836,33 @@ async def get_session_debug(session_id: str, request: Request) -> SessionDebugRe
             used_fallback=debug.get("used_fallback", False),
             parse_events=debug.get("parse_events", []),
             prompt_metadata=prompt_by_turn.get(game_turn),
+            timing=timings_by_turn.get(game_turn),
+            rejections=rejections,
         ))
 
-    return SessionDebugResponse(session_id=session_id, turns=turns)
+    return SessionDebugResponse(
+        session_id=session_id, turns=turns, rejection_totals=dict(sorted(totals.items())),
+    )
+
+
+def _turn_rejections(debug: Dict[str, Any]) -> Dict[str, int]:
+    """Lines the output check rejected in one turn, by category (issue #526).
+
+    A turn played since #526 stores the counts in its ``debug`` event
+    (``convsim_prompt.count_rejections``). An older turn has only its parse
+    events, and the reply's ``output_violation_detected`` is the one
+    rejection those name for certain; that is what it is counted from.
+    """
+    stored = debug.get("rejections")
+    if isinstance(stored, dict):
+        return {str(k): int(v) for k, v in stored.items() if isinstance(v, int) and v > 0}
+    counts: Dict[str, int] = {}
+    for event in debug.get("parse_events") or []:
+        if isinstance(event, dict) and event.get("event_type") == "output_violation_detected":
+            category = event.get("category")
+            if isinstance(category, str) and category:
+                counts[category] = counts.get(category, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 @router.post("/{session_id}/debrief", response_model=DebriefResponse)
@@ -882,6 +1906,9 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
                 generated_at=doc.get("generated_at", _now_iso()),
                 used_fallback=doc.get("used_fallback", False),
                 metrics=doc.get("metrics"),
+                dimension_names=doc.get("dimension_names") or {},
+                dimension_bands=doc.get("dimension_bands") or {},
+                logic=session_logic_report(request, row),
             )
         # DebriefReady state with no persisted row — data inconsistency.
         raise HTTPException(
@@ -900,12 +1927,15 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
     scenario_id = row["scenario_id"]
     setup = json.loads(row["setup_json"])
     difficulty = setup.get("difficulty", "standard")
-    info = _resolve_scenario(request, scenario_id)
+    info = _session_scenario(request, row)
     if info is None:
         raise HTTPException(status_code=500, detail=f"Scenario {scenario_id!r} not found in registry")
 
     scenario_data = info.get_scenario_data(difficulty)
     runtime = _resolve_runtime(request, setup)
+    player_spoke = session_has_player_turn(conn, session_id)
+    if player_spoke and getattr(runtime, "id", None) == "llama_cpp" and engine_is_down(request.app):
+        await bring_engine_up(request.app, runtime)
 
     try:
         result = await generate_debrief(
@@ -913,6 +1943,9 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
             conn=conn,
             runtime=runtime,
             scenario_data=scenario_data,
+            state_variable_overrides=info.state_variable_overrides,
+            played_variables=info.played_variables(),
+            config=request.app.state.service_config,
         )
     except Exception as exc:
         logger.error("Debrief generation failed for session %s: %s", session_id, exc)
@@ -920,17 +1953,19 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
 
     # Update the NPC relationship recap with this session's debrief data.
     # pack_id falls back to scenario_id for built-in scenarios that have no pack.
-    npc_id = scenario_data.npc.npc_id
-    pack_id = result.pack_id or scenario_id
-    update_relationship_memory(
-        conn,
-        npc_id=npc_id,
-        pack_id=pack_id,
-        outcome=result.outcome,
-        scores=result.scores,
-        improvements=result.improvements,
-        generated_at=result.generated_at,
-    )
+    # A session the player said nothing in is not one the character remembers.
+    if player_spoke:
+        npc_id = scenario_data.npc.npc_id
+        pack_id = result.pack_id or scenario_id
+        update_relationship_memory(
+            conn,
+            npc_id=npc_id,
+            pack_id=pack_id,
+            outcome=result.outcome,
+            scores=result.scores,
+            improvements=result.improvements,
+            generated_at=result.generated_at,
+        )
 
     return DebriefResponse(
         session_id=result.session_id,
@@ -952,6 +1987,9 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
         generated_at=result.generated_at,
         used_fallback=result.used_fallback,
         metrics=result.metrics if result.metrics else None,
+        dimension_names=result.dimension_names,
+        dimension_bands=result.dimension_bands,
+        logic=session_logic_report(request, row),
     )
 
 
@@ -974,11 +2012,24 @@ async def delete_session(session_id: str, request: Request) -> None:
         # player asked us to forget; its volleys cascade with the session row.
         conn.execute("DELETE FROM flyting_high_scores WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM turn_sessions WHERE session_id = ?", (session_id,))
+    _speech_registry(request).forget_session(session_id)
+    _cancel_prewarm(request, session_id)
 
 
-def _turns_from_rows(rows: list) -> List[TurnEntry]:
-    return [
-        TurnEntry(
+def _turns_from_rows(
+    rows: list, timings: Optional[Dict[int, Dict[str, Any]]] = None
+) -> List[TurnEntry]:
+    """Rows → entries. NPC rows carry their turn's timing record when given.
+
+    NPC rows are stored at ``turn_number = game_turn * 2`` (players at
+    ``2n - 1``), and the records are keyed by game turn.
+    """
+    entries: List[TurnEntry] = []
+    for t in rows:
+        timing = None
+        if timings and t["role"] == "npc":
+            timing = timings.get(int(t["turn_number"]) // 2)
+        entries.append(TurnEntry(
             turn_number=t["turn_number"],
             role=t["role"],
             content=t["content"],
@@ -986,9 +2037,9 @@ def _turns_from_rows(rows: list) -> List[TurnEntry]:
             emotion=t["emotion"],
             flow_state_after=t["flow_state_after"],
             created_at=t["created_at"],
-        )
-        for t in rows
-    ]
+            timing=timing,
+        ))
+    return entries
 
 
 @router.get("/{session_id}/transcript", response_model=TranscriptResponse)
@@ -1023,7 +2074,7 @@ async def get_transcript(session_id: str, request: Request) -> TranscriptRespons
         session_id=session_id,
         scenario_id=row["scenario_id"],
         transcript_saved=True,
-        turns=_turns_from_rows(turn_rows),
+        turns=_turns_from_rows(turn_rows, load_turn_timings(conn, session_id)),
     )
 
 
@@ -1262,9 +2313,9 @@ async def export_session(session_id: str, request: Request) -> SessionExportResp
         "name": info.scenario_data.title if info else scenario_id,
     }
 
-    state_vars: Dict[str, int] = json.loads(row["state_vars_json"] or "{}")
-    var_defs = build_variable_defs()
-    visible_state, _ = partition_state_by_visibility(state_vars, var_defs)
+    # The scenario's own meters, as the conversation showed them: the
+    # baselines alone left a scenario's hidden variables in the export.
+    visible_state = session_visible_state(request, row)
 
     turn_rows = (
         conn.execute(

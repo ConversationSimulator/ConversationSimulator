@@ -35,6 +35,11 @@
         "angry"
       ]
     },
+    "player_moves": {
+      "type": "object",
+      "description": "Only for a scenario whose logic asks the model to report moves: one true/false per move, true when the player's latest line makes it. The per-session schema names the moves and requires each one; the engine ignores any id the scenario does not define.",
+      "additionalProperties": { "type": "boolean" }
+    },
     "state_delta": {
       "type": "object",
       "description": "Changes to NPC state variables this turn. Keys are variable names.",

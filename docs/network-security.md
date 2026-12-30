@@ -13,8 +13,8 @@ machines on the network.
 | `convsim-core` (Python/FastAPI) | `127.0.0.1:7355` | `CONVSIM_HOST` / `CONVSIM_PORT` |
 | `convsim-api` (TypeScript/Fastify) ¹ | `127.0.0.1:7355` | `API_HOST` / `API_PORT` |
 | `convsim-llm` (llama-server sidecar) | `127.0.0.1:7356` | future |
-| `convsim-stt` (Whisper sidecar) | `127.0.0.1:7357` | future |
-| `convsim-tts` (Kokoro sidecar) | `127.0.0.1:7358` | future |
+| Voice engine (sherpa-onnx) | no port: one short process per request | — |
+| Kokoro server, only if you start one yourself | `127.0.0.1:7358` | `CONVSIM_KOKORO_BASE_URL` |
 
 ¹ `convsim-api` (TypeScript) and `convsim-core` (Python) are alternative backends that
 both default to port 7355.  They are not run simultaneously — `convsim-api` is an interim
@@ -22,6 +22,18 @@ implementation; `convsim-core` is the target architecture (see `docs/architectur
 
 All dev-server proxy targets point to `127.0.0.1` — see
 `apps/web/vite.config.ts`.
+
+## WebSocket origins
+
+`convsim-core` serves one WebSocket route, `/ws/session/{id}`, for live turn
+events (issue #538). Browsers send an `Origin` header on the upgrade, and CORS
+middleware does not cover upgrades, so the route checks it itself: only the
+packaged webview's origins (`tauri://localhost`, `http://tauri.localhost`,
+`https://tauri.localhost`) and the dev server (`http://127.0.0.1:7354`,
+`http://localhost:7354`) may connect. Any other origin is answered with HTTP 403
+before the handshake. A request with no `Origin` header is a non-browser client
+on the same machine and is accepted, the same trust the REST API extends. The
+list lives in `convsim_core/origins.py`, beside the CORS list.
 
 ## Wildcard binding is rejected by default
 

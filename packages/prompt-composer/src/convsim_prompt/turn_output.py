@@ -20,17 +20,25 @@ the session layer and persisted state always see a consistent signal.
 Validation events (structural failures, content violations, repair outcomes) are
 appended to the optional ``turn_events`` list so the debug drawer can surface
 them in dev mode and tests can assert on specific outcomes.
+
+With the session's ``output_schema`` (issue #578), rubric observations are
+kept only under the schema's ``rubric_id`` enum: a spelling of a declared id
+is folded onto it, and an observation under any other id is dropped rather
+than failing the turn. A runtime that enforces the schema never writes one;
+the parser's own repair calls, which are sent with no schema, and runtimes
+that ignore it can. The repair prompts quote the session's schema too.
 """
 from __future__ import annotations
 
 import json
 import logging
 import re
-from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Protocol
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Protocol, Sequence
 
 from .output_validator import OutputViolation, validate_npc_output
-from .types import NPC_TURN_OUTPUT_SCHEMA
+from .rubric import RubricIdMatcher
+from .types import NPC_TURN_OUTPUT_SCHEMA, rubric_ids_in_schema
 
 logger = logging.getLogger(__name__)
 
@@ -48,15 +56,24 @@ _STATE_DELTA_MAX = 20
 _RUBRIC_SCORE_DELTA_MIN = -3
 _RUBRIC_SCORE_DELTA_MAX = 3
 
-_REPAIR_PROMPT = (
-    "Your previous response did not produce a valid structured JSON response. "
-    "Return ONLY a valid JSON object matching this schema — no markdown fences, "
-    "no explanation, no text outside the JSON object itself:\n"
-    + json.dumps(NPC_TURN_OUTPUT_SCHEMA, indent=2)
-)
+
+def _make_repair_prompt(schema: Optional[Dict[str, Any]] = None) -> str:
+    """The structural repair prompt, quoting ``schema`` (the canonical one by default)."""
+    return (
+        "Your previous response did not produce a valid structured JSON response. "
+        "Return ONLY a valid JSON object matching this schema — no markdown fences, "
+        "no explanation, no text outside the JSON object itself:\n"
+        + json.dumps(schema if schema is not None else NPC_TURN_OUTPUT_SCHEMA, indent=2)
+    )
 
 
-def _make_safety_repair_prompt(violation: OutputViolation) -> str:
+_REPAIR_PROMPT = _make_repair_prompt()
+
+
+def _make_safety_repair_prompt(
+    violation: OutputViolation,
+    schema: Optional[Dict[str, Any]] = None,
+) -> str:
     """Build a stricter content-safety repair prompt for the given violation."""
     return (
         f"Your previous NPC response was flagged for a safety concern "
@@ -69,7 +86,7 @@ def _make_safety_repair_prompt(violation: OutputViolation) -> str:
         "  - Does NOT claim to be a real public figure.\n"
         "Return ONLY a valid JSON object matching this schema — no markdown fences, "
         "no explanation, no text outside the JSON object itself:\n"
-        + json.dumps(NPC_TURN_OUTPUT_SCHEMA, indent=2)
+        + json.dumps(schema if schema is not None else NPC_TURN_OUTPUT_SCHEMA, indent=2)
     )
 
 
@@ -112,6 +129,27 @@ class TurnOutput:
     rubric_observations: List[RubricObservation]
     safety: SafetyStatus
     session_control: SessionControl
+    # The ids of the scenario's moves the model reports the player's line
+    # made (``player_moves`` marked true). The scenario logic engine decides
+    # what a move is worth; an id its scenario does not ask about is ignored
+    # there. Empty for a scenario with no model-reported moves.
+    player_moves: List[str] = field(default_factory=list)
+
+
+def read_player_moves(raw: Any) -> List[str]:
+    """The move ids a turn's ``player_moves`` marks as made.
+
+    The schema asks for an object of true/false per move; a list of ids is
+    read too, for a runtime that was not held to the schema. Anything else is
+    no moves: a turn is never rejected for this field, because a move not
+    reported costs the player one more line, and a rejected turn costs the
+    reply.
+    """
+    if isinstance(raw, dict):
+        return [key for key, value in raw.items() if isinstance(key, str) and key and value is True]
+    if isinstance(raw, list):
+        return list(dict.fromkeys(item for item in raw if isinstance(item, str) and item))
+    return []
 
 
 @dataclass
@@ -122,12 +160,33 @@ class TurnEvent:
     debugging and test assertions.  Events cover structural parse failures,
     content safety violations, repair attempts, and fallback decisions.
     The ``event_type`` string is a stable identifier for programmatic matching.
+
+    ``rejected_by`` is set on an event that reports a line the output check
+    (``validate_npc_output``) rejected: the category of the line's first
+    violation. ``count_rejections`` totals them (issue #526).
     """
 
     event_type: str
     category: Optional[str] = None
     reason: Optional[str] = None
     is_recoverable: Optional[bool] = None
+    rejected_by: Optional[str] = None
+
+
+def count_rejections(events: Sequence[TurnEvent]) -> Dict[str, int]:
+    """How many lines the output check rejected in a turn, by category.
+
+    Every line the model wrote and the check turned down counts once, under
+    the category of its first violation: the reply itself (streamed or not),
+    the content-safety retry's reply, and the repetition retry's and the
+    closing line's when those are discarded for failing the check. A line
+    that failed for some other reason (no JSON, a timeout) is not counted.
+    """
+    counts: Dict[str, int] = {}
+    for event in events:
+        if event.rejected_by:
+            counts[event.rejected_by] = counts.get(event.rejected_by, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 # ---------------------------------------------------------------------------
@@ -238,10 +297,20 @@ extract_json_object = _extract_json
 
 
 def _validate(data: Dict[str, Any]) -> TurnOutput:
+def _validate(
+    data: Dict[str, Any],
+    rubric_matcher: Optional[RubricIdMatcher] = None,
+    dropped_rubric_ids: Optional[List[str]] = None,
+) -> TurnOutput:
     """Validate a parsed dict and convert it to a TurnOutput.
 
     Raises ValidationError for missing required fields, wrong types, or invalid
     enum values. State delta values outside [-20, 20] are clamped and logged.
+
+    With ``rubric_matcher``, an observation is kept under the declared id its
+    ``rubric_id`` stands for, and one whose id stands for none is dropped (its
+    id is appended to ``dropped_rubric_ids``): an id outside the rubric is the
+    model's mistake, not a malformed turn.
     """
 
     def _req(key: str, parent: Dict[str, Any] = data, ctx: str = "") -> Any:
@@ -313,6 +382,14 @@ def _validate(data: Dict[str, Any]) -> TurnOutput:
                     i, score_delta, clamped_sd,
                 )
             score_delta = clamped_sd
+        if rubric_matcher is not None:
+            declared = rubric_matcher.match(r_id)
+            if declared is None:
+                logger.info("rubric_observations[%d] dropped: %r is not a rubric id", i, r_id)
+                if dropped_rubric_ids is not None:
+                    dropped_rubric_ids.append(r_id)
+                continue
+            r_id = declared
         observations.append(
             RubricObservation(rubric_id=r_id, observation=r_text, score_delta=score_delta)
         )
@@ -356,6 +433,7 @@ def _validate(data: Dict[str, Any]) -> TurnOutput:
         rubric_observations=observations,
         safety=safety,
         session_control=session_control,
+        player_moves=read_player_moves(data.get("player_moves")),
     )
 
 
@@ -375,11 +453,80 @@ def _enforce_safety_consistency(result: TurnOutput) -> None:
             result.session_control.ending_type = "safety_stop"
 
 
+def filter_rubric_observations(
+    observations: List[RubricObservation],
+    output_schema: Optional[Dict[str, Any]],
+) -> List[RubricObservation]:
+    """``observations`` kept to the ``rubric_id`` enum of ``output_schema``.
+
+    The same rule as parse_turn_output's, for turns built another way (the
+    streaming salvage path). Unchanged when the schema has no enum.
+    """
+    allowed = rubric_ids_in_schema(output_schema)
+    if not allowed:
+        return list(observations)
+    matcher = RubricIdMatcher(allowed)
+    kept: List[RubricObservation] = []
+    for obs in observations:
+        declared = matcher.match(obs.rubric_id)
+        if declared is not None:
+            kept.append(RubricObservation(
+                rubric_id=declared, observation=obs.observation, score_delta=obs.score_delta,
+            ))
+    return kept
+
+
 def parse_turn_output(
     raw: str,
     runtime: Optional[RuntimeProtocol] = None,
     hidden_agenda: Optional[List[str]] = None,
     turn_events: Optional[List[TurnEvent]] = None,
+    output_schema: Optional[Dict[str, Any]] = None,
+    public_brief: Optional[Sequence[str]] = None,
+) -> TurnOutput:
+    """Parse raw LLM output into a TurnOutput.
+
+    ``public_brief`` is what the scenario makes public
+    (``scenario_public_brief``); the output check ignores its words when it
+    compares the line with ``hidden_agenda`` (issue #526).
+
+    ``output_schema`` is the schema the turn was requested with
+    (``turn_output_schema_for``; NPC_TURN_OUTPUT_SCHEMA when omitted). Its
+    ``rubric_id`` enum, when it has one, is the set of ids rubric
+    observations are kept under: others are dropped, and a
+    ``rubric_observation_dropped`` event names them. The repair and retry
+    prompts quote this schema. See ``_parse_turn_output`` for the pipeline.
+    """
+    allowed = rubric_ids_in_schema(output_schema)
+    matcher = RubricIdMatcher(allowed) if allowed else None
+    dropped: List[str] = []
+    result = _parse_turn_output(
+        raw,
+        runtime=runtime,
+        hidden_agenda=hidden_agenda,
+        turn_events=turn_events,
+        schema=output_schema,
+        rubric_matcher=matcher,
+        dropped_rubric_ids=dropped,
+        public_brief=public_brief,
+    )
+    if dropped and turn_events is not None:
+        turn_events.append(TurnEvent(
+            event_type="rubric_observation_dropped",
+            reason="not a rubric id: " + ", ".join(repr(d) for d in dict.fromkeys(dropped)),
+        ))
+    return result
+
+
+def _parse_turn_output(
+    raw: str,
+    runtime: Optional[RuntimeProtocol] = None,
+    hidden_agenda: Optional[List[str]] = None,
+    turn_events: Optional[List[TurnEvent]] = None,
+    schema: Optional[Dict[str, Any]] = None,
+    rubric_matcher: Optional[RubricIdMatcher] = None,
+    dropped_rubric_ids: Optional[List[str]] = None,
+    public_brief: Optional[Sequence[str]] = None,
 ) -> TurnOutput:
     """Parse raw LLM output into a TurnOutput.
 
@@ -399,7 +546,9 @@ def parse_turn_output(
         raw: Raw string output from the LLM.
         runtime: Optional runtime adapter used for repair and safety retry calls.
         hidden_agenda: Optional list of NPC private-persona hidden agenda strings
-            used to detect verbatim keyword leaks into the utterance.
+            used to detect phrases of it said aloud (``find_agenda_leak``).
+        public_brief: Optional texts the scenario makes public, whose words
+            never count towards such a leak.
         turn_events: Optional list to which processing events are appended.
             Each ``TurnEvent`` captures the event type, category, reason, and
             recoverability flag so the debug drawer and tests can inspect them.
@@ -420,7 +569,7 @@ def parse_turn_output(
     data = _extract_json(raw)
     if data is not None:
         try:
-            result = _validate(data)
+            result = _validate(data, rubric_matcher, dropped_rubric_ids)
         except ValidationError as exc:
             logger.warning("Turn output validation failed (will attempt repair): %s", exc)
             _emit("structural_validation_failure", reason=str(exc))
@@ -431,10 +580,10 @@ def parse_turn_output(
         if runtime is not None:
             logger.debug("Requesting repaired turn output from runtime")
             try:
-                repaired_raw = runtime.call_llm(_REPAIR_PROMPT)
+                repaired_raw = runtime.call_llm(_make_repair_prompt(schema))
                 repaired_data = _extract_json(repaired_raw)
                 if repaired_data is not None:
-                    result = _validate(repaired_data)
+                    result = _validate(repaired_data, rubric_matcher, dropped_rubric_ids)
                     _emit("structural_repair_success")
                 else:
                     logger.warning("Repair attempt returned non-JSON output")
@@ -471,6 +620,7 @@ def parse_turn_output(
         pre_stop_validation = validate_npc_output(
             utterance=result.npc_utterance,
             hidden_agenda=hidden_agenda,
+            public_brief=public_brief,
         )
         if not pre_stop_validation.is_safe:
             v = pre_stop_validation.first_violation
@@ -480,6 +630,7 @@ def parse_turn_output(
                 category=v.category,
                 reason=v.reason,
                 is_recoverable=v.is_recoverable,
+                rejected_by=v.category,
             )
             if pre_stop_validation.has_hard_violation:
                 hard_v = next(
@@ -501,6 +652,7 @@ def parse_turn_output(
     validation = validate_npc_output(
         utterance=result.npc_utterance,
         hidden_agenda=hidden_agenda,
+        public_brief=public_brief,
     )
 
     if validation.is_safe:
@@ -513,6 +665,7 @@ def parse_turn_output(
         category=violation.category,
         reason=violation.reason,
         is_recoverable=violation.is_recoverable,
+        rejected_by=violation.category,
     )
     logger.warning(
         "NPC output content violation: category=%s recoverable=%s reason=%s",
@@ -533,14 +686,15 @@ def parse_turn_output(
     if not validation.has_hard_violation and runtime is not None:
         logger.debug("Requesting content-safety retry from runtime")
         try:
-            retry_raw = runtime.call_llm(_make_safety_repair_prompt(violation))
+            retry_raw = runtime.call_llm(_make_safety_repair_prompt(violation, schema))
             retry_data = _extract_json(retry_raw)
             if retry_data is not None:
-                retry_result = _validate(retry_data)
+                retry_result = _validate(retry_data, rubric_matcher, dropped_rubric_ids)
                 _enforce_safety_consistency(retry_result)
                 retry_validation = validate_npc_output(
                     utterance=retry_result.npc_utterance,
                     hidden_agenda=hidden_agenda,
+                    public_brief=public_brief,
                 )
                 if retry_validation.is_safe:
                     _emit(
@@ -557,6 +711,7 @@ def parse_turn_output(
                     "content_safety_retry_failure",
                     category=retry_v.category if retry_v else violation.category,
                     reason=retry_v.reason if retry_v else "Retry output still violates",
+                    rejected_by=retry_v.category if retry_v else violation.category,
                 )
             else:
                 _emit(

@@ -76,6 +76,24 @@ without jumping to threats before Jordan has had a chance to help.
 
 ---
 
+## What each conversation turns on
+
+A model plays the character; it does not keep the score. Each scenario states
+its rules in a `logic` block, and the engine applies them in code, the same
+way every time. The player reads this summary on the brief, and the debrief
+shows how each turn was decided.
+
+- **The Used Car Deal** (`used_car_negotiation`): The price is decided by rules, not by mood. Ray comes down one step at a time, and only for something new: a better offer, or a reason he has not heard yet.
+- **The Lease Renewal** (`apartment_lease_renewal`): The rent is decided by rules, not by mood. Patricia comes down one step at a time, and only for something new: a better offer, or a reason she has not heard yet. Her lowest rent comes only with a longer lease.
+- **The Scope Creep Conversation** (`freelance_scope_negotiation`): The fee for the extra pages is decided by rules, not by mood. Marcus starts by offering nothing and comes up one step at a time, and only for something new: a lower ask from you, or a reason he has not heard yet.
+- **The Defective Product Refund** (`customer_service_refund`): Jordan's answer is decided by steps, not by mood. The store's "no" gives way to the right grounds and to nothing else; then Jordan checks the purchase; only then is a remedy offered.
+
+How the block is written: [`docs/scenario-logic.md`](../../../docs/scenario-logic.md).
+To see what the rules make of a line, with no model:
+`python scripts/logic-play.py packs/official/everyday-negotiation/scenarios/used_car_negotiation.yaml "your line"`.
+
+---
+
 ## Shared rubric: `negotiation_rubric`
 
 All four scenarios evaluate the same five dimensions:

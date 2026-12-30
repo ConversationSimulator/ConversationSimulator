@@ -12,8 +12,9 @@ Or directly:
   CONVSIM_ARTIFACT_DIR=apps/desktop/src-tauri/target/release/bundle/appimage \
     pytest tests/artifact/ -v
 
-These checks complement the shell-based depot-audit.sh, which enforces the
-Steamworks compliance rules (MD-04 weight files, devfile exclusions).
+These checks complement the studio's shell-based depot audit, kept with the
+store files outside this repository, which enforces the Steamworks compliance
+rules (MD-04 weight files, devfile exclusions).
 Python tests here add: version stamping, icon presence, executable permissions,
 and Python-native assertion messages for post-mortem inspection.
 """
@@ -29,6 +30,21 @@ import pytest
 
 # Semver pattern — matches 0.1.0, 1.0.0-alpha.1, etc.
 _SEMVER = re.compile(r"\d+\.\d+\.\d+")
+
+# The macOS floor download-runtime.sh enforces on the bundled llama-server
+# (issue #469). The .app must not declare a lower LSMinimumSystemVersion, or
+# macOS opens it on a version where its engine cannot start.
+_DOWNLOAD_RUNTIME = (
+    Path(__file__).resolve().parents[2] / "runtimes" / "llama_cpp" / "download-runtime.sh"
+)
+_MINOS_FLOOR_RE = re.compile(
+    r'^MACOS_MINOS_FLOOR="\$\{CONVSIM_MACOS_MINOS_FLOOR:-([0-9.]+)\}"', re.M
+)
+
+
+def _os_version(text: str) -> tuple[int, ...]:
+    """'14.0' -> (14, 0), for comparing macOS versions numerically."""
+    return tuple(int(part) for part in text.split("."))
 
 # Extensions that must never appear in a release artifact.
 _WEIGHT_EXTENSIONS = frozenset({".gguf", ".safetensors", ".pt", ".pth", ".ckpt"})
@@ -73,7 +89,7 @@ def _is_windows_portable_depot(artifact_dir: Path) -> bool:
     """Return True if artifact_dir looks like a Windows portable Steam depot.
 
     The portable depot ships ``ConversationSimulator.exe`` at its root (see
-    the "Package Windows portable depot layout" step in release.yml).  It also
+    the "Package Windows portable depot layout" step of the release build).  It also
     ships a whole tree of unversioned application binaries — the sidecar, the
     bundled llama.cpp runtime and *its* sibling tools (llama-cli.exe,
     llama-bench.exe, …) — none of which carry a semver in their filename.  The
@@ -387,6 +403,47 @@ class TestVersionStamping:
                 "skipping macOS version stamp check"
             )
 
+    def test_macos_app_minimum_os_covers_the_engine(
+        self, artifact_dir: Path
+    ) -> None:
+        """A macOS .app must not declare a minimum below the engine's floor.
+
+        Tauri writes bundle.macOS.minimumSystemVersion to LSMinimumSystemVersion.
+        The bundled llama-server targets the floor download-runtime.sh enforces
+        (macOS 14.0); a bundle that declares less opens on a macOS where its
+        engine is killed at launch. tests/acceptance/ checks the config; this
+        checks what the build actually wrote.
+        """
+        app_bundles = _main_app_bundles(artifact_dir)
+        if not app_bundles:
+            pytest.skip("No .app bundle in artifact — skipping macOS minimum check")
+        match = _MINOS_FLOOR_RE.search(_DOWNLOAD_RUNTIME.read_text(encoding="utf-8"))
+        assert match, "download-runtime.sh no longer sets MACOS_MINOS_FLOOR"
+        floor = match.group(1)
+        checked = 0
+        for bundle in app_bundles:
+            plist_path = bundle / "Contents" / "Info.plist"
+            if not plist_path.is_file():
+                continue
+            with plist_path.open("rb") as fh:
+                info = plistlib.load(fh)
+            declared = info.get("LSMinimumSystemVersion")
+            assert declared, (
+                f"{bundle.name}/Contents/Info.plist has no LSMinimumSystemVersion, "
+                f"so macOS would open it below the engine's macOS {floor}."
+            )
+            assert _os_version(declared) >= _os_version(floor), (
+                f"{bundle.name} declares LSMinimumSystemVersion {declared}, but the "
+                f"bundled llama-server needs macOS {floor}. Raise "
+                "bundle.macOS.minimumSystemVersion in tauri.conf.json."
+            )
+            checked += 1
+        if checked == 0:
+            pytest.skip(
+                "No .app bundle contained a Contents/Info.plist — "
+                "skipping macOS minimum check"
+            )
+
 
 # ---------------------------------------------------------------------------
 # Forbidden patterns
@@ -399,7 +456,7 @@ class TestForbiddenPatterns:
     ) -> None:
         """No model weight files (.gguf, .safetensors, .pt, etc.) in artifact.
 
-        Mirrors compliance rule MD-04 enforced by depot-audit.sh.
+        Mirrors compliance rule MD-04 enforced by the depot audit.
         Model weights must be downloaded explicitly by the player, never bundled.
         """
         weight_files = [
@@ -416,7 +473,7 @@ class TestForbiddenPatterns:
         self, all_file_paths: list[Path], artifact_dir: Path
     ) -> None:
         """Large .bin files that are not ELF/PE executables may be weight files."""
-        WEIGHT_SIZE_THRESHOLD = 1_048_576  # 1 MiB — same as depot-audit.sh
+        WEIGHT_SIZE_THRESHOLD = 1_048_576  # 1 MiB — same as the depot audit
         suspicious = []
         for f in all_file_paths:
             if f.suffix != ".bin":
@@ -542,8 +599,6 @@ class TestWindowsPortableLayout:
     installer or MSI package) so the Steam client can install the files directly.
     These tests run only when the artifact directory looks like a Windows portable
     depot (ConversationSimulator.exe at the root).
-
-    See publishing/STEAM_DEPOT_CONTENTS.md — Windows depot section.
     """
 
     def _is_windows_portable_depot(self, artifact_dir: Path) -> bool:
@@ -566,7 +621,7 @@ class TestWindowsPortableLayout:
             "ConversationSimulator.exe not found at depot root. "
             "The Windows Steam depot must ship the application binary directly "
             "at the depot root, not wrapped in an installer. "
-            "Check the packaging step in release.yml."
+            "Check the packaging step of the release build."
         )
 
     def test_convsim_core_sidecar_present(
@@ -598,7 +653,7 @@ class TestWindowsPortableLayout:
             "installscript.vdf not found at depot root. "
             "The Windows Steam depot requires a Steam InstallScript to bootstrap "
             "the WebView2 Evergreen Runtime on first launch. "
-            "See steam/installscript.vdf and publishing/STEAM_DEPOT_CONTENTS.md."
+            "The script is installscript.vdf, kept with the Steam depot files."
         )
         content = vdf_path.read_text(encoding="utf-8", errors="replace")
         assert "InstallScript" in content, (
@@ -629,7 +684,7 @@ class TestWindowsPortableLayout:
             "MicrosoftEdgeWebView2Setup.exe not found at depot root. "
             "The WebView2 Evergreen Bootstrapper must be included in the Windows "
             "Steam depot so the Steam InstallScript can install the WebView2 Runtime "
-            "on first launch. See the packaging step in release.yml."
+            "on first launch. See the packaging step of the release build."
         )
 
     def test_no_installer_packages_in_depot(
@@ -675,7 +730,7 @@ class TestWindowsPortableLayout:
         version_file = artifact_dir / "version.txt"
         assert version_file.is_file(), (
             "version.txt not found at Windows depot root. "
-            "The packaging step in release.yml must write version.txt with the "
+            "The packaging step of the release build must write version.txt with the "
             "release tag version so artifact inspection can verify the version stamp."
         )
         version = version_file.read_text(encoding="utf-8").strip()

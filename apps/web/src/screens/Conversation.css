@@ -1,0 +1,148 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * How the conversation screen (screens/Conversation.tsx) fits its window.
+ *
+ * In a narrow window the page is one column: the title, who you are talking
+ * to, what decides the conversation, the meters, the transcript, and last the
+ * foot of the page, which is where you answer. A player holding a hands-free
+ * conversation is sitting back, not scrolling, so:
+ *
+ *   - in a wide window (the app's own default is one) who you are talking to
+ *     and what decides the conversation move beside it, and stay in view
+ *     however far the page is scrolled;
+ *   - the transcript is given the height the window has left, and keeps it
+ *     from the first line to the last, so that where there is room the whole
+ *     page is on screen with nothing to scroll and what is under the
+ *     transcript does not move down as the conversation grows;
+ *   - in a hands-free conversation the foot of the page (how the turn is
+ *     going, whose turn it is, the count of quiet, the microphone) stays at
+ *     the bottom of the window wherever the page is scrolled to, and keeps
+ *     one height, so nothing above it moves as the turn changes hands.
+ *
+ * Conversation.tsx also keeps the page at its end as lines arrive, until the
+ * player scrolls away from it.
+ */
+
+.conversation-page {
+  /* What the column needs besides the transcript: everything above it and
+     the spacing around it, then the foot. A typed conversation's foot is the
+     reply box and, while a reply is on its way, the turn's progress above
+     it; a hands-free one's is the least height the foot is given below. */
+  --conversation-above: 30rem;
+  --conversation-foot: 9.25rem;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  max-width: 760px;
+}
+
+.conversation-page:has(.hands-free) {
+  --conversation-foot: 14.1rem;
+}
+
+/* Who you are talking to and the scene; then, in a scenario that has them,
+   the rules. */
+.conversation-side-pin {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.conversation-who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+/* The transcript scrolls inside its own box. The box is the height the
+   window has left once the rest of the column is on it: never less than a
+   few lines, never a wall. */
+.conversation-transcript {
+  height: clamp(
+    13.75rem,
+    calc(100vh - var(--conversation-above) - var(--conversation-foot)),
+    30rem
+  );
+  overflow-y: auto;
+}
+
+/* The foot of the page: how the turn is going, then where you answer. */
+.conversation-foot,
+.conversation-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.conversation-foot {
+  position: relative;
+}
+
+/* Hands-free: the foot's least height is that of its tallest states (the
+   count of quiet with its two buttons; the lock with the turn's progress
+   above it), so the page is one height through a whole turn and stays
+   still. */
+.conversation-foot:has(.hands-free) {
+  min-height: 13.35rem;
+}
+
+/* And it is held at the bottom of the window, over the page, so the count of
+   quiet and the lock are on screen without a scroll. Opaque, with a fade
+   above it, so the page does not show through. Not in a window too short to
+   spare the room: there the page is kept at its end instead. */
+@media (min-height: 40rem) {
+  .conversation-foot:has(.hands-free) {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    min-height: 14.1rem;
+    padding-bottom: 0.75rem;
+    background: var(--cs-stage, #0f0f11);
+  }
+
+  .conversation-foot:has(.hands-free)::before {
+    content: '';
+    position: absolute;
+    right: 0;
+    bottom: 100%;
+    left: 0;
+    height: 1rem;
+    background: linear-gradient(to bottom, transparent, var(--cs-stage, #0f0f11));
+    pointer-events: none;
+  }
+}
+
+/* A wide window: who you are talking to and the rules go beside the
+   conversation. The track runs the height of the page and what is in it is
+   held at the top of the window, so it stays in view while the page scrolls.
+   The markup stays where a narrow window shows it, under the title. */
+@media (min-width: 75rem) {
+  .conversation-page {
+    --conversation-above: 21.5rem;
+    max-width: none;
+    padding-right: max(0px, calc(100% - 760px));
+  }
+
+  .conversation-side {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(760px + 1.5rem);
+    width: min(26rem, calc(100% - 760px - 1.5rem));
+  }
+
+  .conversation-side-pin {
+    position: sticky;
+    top: 1rem;
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
+  }
+
+  .conversation-who {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+  }
+}

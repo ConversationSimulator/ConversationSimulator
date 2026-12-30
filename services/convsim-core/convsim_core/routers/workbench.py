@@ -31,6 +31,7 @@ from convsim_core.runtime.active import unpinned_session_runtime_is_model_free
 from convsim_core.packs.importer import safe_extract_zip
 from convsim_core.packs.models import ValidationResult
 from convsim_core.packs.validator import validate_pack_cached, validate_pack_dir
+from convsim_core.yaml_reader import safe_load
 
 router = APIRouter(prefix="/api/workbench", tags=["workbench"])
 
@@ -470,12 +471,11 @@ async def export_pack(request: Request, kind: str, slug: str) -> Response:
         )
 
     # Determine a version string for the filename from manifest if possible.
-    import yaml as _yaml  # local import — only needed here
     version = "0.1.0"
     manifest_path = pack_root / "manifest.yaml"
     if manifest_path.is_file():
         try:
-            manifest_raw = _yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+            manifest_raw = safe_load(manifest_path.read_text(encoding="utf-8"))
             if isinstance(manifest_raw, dict):
                 version = str(manifest_raw.get("version") or version)
         except Exception:  # noqa: BLE001
@@ -516,12 +516,10 @@ class WorkbenchTestSessionResponse(BaseModel):
 
 def _first_scenario_path(pack_root: Path) -> Optional[str]:
     """Return the relative path of the first usable scenario file in the pack."""
-    import yaml as _yaml
-
     manifest_path = pack_root / "manifest.yaml"
     if manifest_path.is_file():
         try:
-            raw = _yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+            raw = safe_load(manifest_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 entries: List[str] = list(raw.get("entry_scenarios") or [])
                 for ref in entries:

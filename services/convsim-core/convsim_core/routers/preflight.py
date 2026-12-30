@@ -22,13 +22,15 @@ import logging
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from convsim_core import __version__
+from convsim_core.edition import is_demo, resolve_demo_model_id
 from convsim_core.runtime.sidecar import find_executable
+from convsim_core.services.bundled_model_service import bundled_model_id
 from convsim_core.services.model_manager_service import get_active_config
 
 logger = logging.getLogger(__name__)
@@ -145,7 +147,11 @@ def _check_disk_space(models_dir: str, required_gb: float) -> CheckResult:
             id="disk-space",
             name="Disk space",
             status="pass",
-            message=f"{free_gb:.1f} GB free — {required_gb:.1f} GB needed.",
+            message=(
+                f"{free_gb:.1f} GB free — {required_gb:.1f} GB needed."
+                if required_gb > 0
+                else f"{free_gb:.1f} GB free. The AI model came with the app and needs none of it."
+            ),
             severity=severity,
             autofix=autofix,
             detail={"free_gb": round(free_gb, 2), "required_gb": round(required_gb, 2)},
@@ -206,13 +212,30 @@ def _check_llama_cpp_binary() -> CheckResult:
     )
 
 
-def _check_llm_present(conn, active_model_id: Optional[str]) -> CheckResult:
-    """Check 5: At least one AI model is installed. Auto-fixable by the setup pipeline."""
+def _check_llm_present(conn, active_model_id: Optional[str], config: Any = None) -> CheckResult:
+    """Check 5: At least one AI model is installed. Auto-fixable by the setup pipeline.
+
+    In the demo edition (*config* says so) only the demo model's own ready
+    install counts, as in ``/api/setup/status``: the demo shares the full
+    app's data root (D-06), and neither another model the full app installed
+    nor the full app's saved selection is the model the demo plays.
+    """
     severity, autofix = CHECK_TRIAGE["llm-present"]
-    row = conn.execute(
-        "SELECT COUNT(*) AS cnt FROM installed_models "
-        "WHERE install_status IN ('ready', 'complete')"
-    ).fetchone()
+    demo = is_demo(config)
+    if demo:
+        demo_id = resolve_demo_model_id(conn, config)
+        row = None
+        if demo_id is not None:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM installed_models "
+                "WHERE install_status IN ('ready', 'complete') AND registry_id = ?",
+                (demo_id,),
+            ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM installed_models "
+            "WHERE install_status IN ('ready', 'complete')"
+        ).fetchone()
     count = row["cnt"] if row else 0
 
     if count > 0:
@@ -226,7 +249,8 @@ def _check_llm_present(conn, active_model_id: Optional[str]) -> CheckResult:
         )
 
     # An active_model_id without an install record means Ollama or a user-supplied path.
-    if active_model_id:
+    # In the demo it is the full app's selection, which the demo does not play.
+    if active_model_id and not demo:
         return CheckResult(
             id="llm-present",
             name="AI model",
@@ -376,6 +400,11 @@ async def run_preflight(request: Request) -> PreflightResponse:
     active_cfg = get_active_config(conn)
     active_model_id: Optional[str] = active_cfg.get("model_id")
     required_gb = _required_model_gb(conn, active_model_id)
+    if bundled_model_id(conn, config) is not None:
+        # The model "Set me up" installs came with the app: nothing is written
+        # to disk for it, whichever model is in use now. This check once held
+        # a player with a full disk back from switching to the included model.
+        required_gb = 0.0
 
     # Synchronous checks (fast I/O or DB) + async voice check in parallel
     voice_check, *_ = await asyncio.gather(
@@ -391,7 +420,7 @@ async def run_preflight(request: Request) -> PreflightResponse:
         _check_data_dir(config.data_dir),
         _check_disk_space(config.models_dir, required_gb),
         _check_llama_cpp_binary(),
-        _check_llm_present(conn, active_model_id),
+        _check_llm_present(conn, active_model_id, config),
         _check_packs_seeded(conn),
         voice_check,
     ]

@@ -21,6 +21,14 @@ jobs:
         run: |
           echo "Local: bash scripts/smoke-check.sh"
           bash scripts/smoke-check.sh
+      # `tauri build` refuses a Tauri crate and npm package on different
+      # major.minor releases, and only a release build runs it, so the
+      # desktop jobs' `cargo check` cannot catch a lockfile that moves one side.
+      # v0.4.0's first release run failed on every platform that way.
+      - name: Tauri crate and npm package versions match
+        run: |
+          echo "Local: bash scripts/check-tauri-versions.sh"
+          bash scripts/check-tauri-versions.sh
 
   shellcheck:
     name: Shellcheck
@@ -41,15 +49,14 @@ jobs:
           shellcheck scripts/*.sh
 
   # ── Workflow linting ────────────────────────────────────────────────────────
-  # The release workflow is the least-tested code in the repo: most of it runs
-  # only on a v* tag, so a typo'd expression, a bad `needs:`, or a shell error in
-  # a run: block is discovered during a release. actionlint type-checks every
+  # The release workflow is the least-tested code in the repo: it runs only on
+  # a v* tag, so a typo'd expression, a bad `needs:`, or a shell error in a
+  # run: block is discovered during a release. actionlint type-checks every
   # workflow expression and shellchecks every run: block without executing them.
   #
   # It does NOT catch everything — an invalid CLI flag in an otherwise valid
-  # command (`gh release download --skip-errors`, which broke the Steam publish)
-  # still requires actually running the step. It does catch the whole class of
-  # errors that are statically visible.
+  # command still requires actually running the step. It does catch the whole
+  # class of errors that are statically visible.
   #
   # SC2016 is excluded: the workflows intentionally single-quote strings
   # containing `$` that must reach a downstream shell or Python heredoc unexpanded.
@@ -102,19 +109,63 @@ jobs:
           }
           Write-Host "No error-level findings."
 
+      # Players and contributors run these with the PowerShell that comes with
+      # Windows, 5.1, while every other step here uses 7. 5.1 reads a script
+      # with no byte-order mark in the machine's old code page, so one dash can
+      # end a string early. A script that says it needs 7 only has to say so
+      # legibly.
+      - name: Parse the scripts with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          Write-Host "Local: run this step's script with powershell.exe (not pwsh)"
+          Write-Host "Windows PowerShell $($PSVersionTable.PSVersion)"
+          $bad = 0
+          foreach ($file in (git ls-files '*.ps1' '*.psm1')) {
+            $path = Join-Path $PWD $file
+            $bytes = [IO.File]::ReadAllBytes($path)
+            $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+            if (-not $bom) {
+              Write-Host "::error file=$file::Save this file as UTF-8 with a byte-order mark."
+              $bad++
+            }
+            $tokens = $null; $errors = $null
+            $ast = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+            $needs = $ast.ScriptRequirements.RequiredPSVersion
+            if ($needs -and $needs.Major -ge 7) { continue }
+            foreach ($e in $errors) {
+              Write-Host "::error file=$file,line=$($e.Extent.StartLineNumber)::$($e.Message)"
+              $bad++
+            }
+          }
+          if ($bad) { throw "$bad problem(s) for Windows PowerShell 5.1." }
+          Write-Host "Every script parses."
+
       - name: Run PowerShell unit tests
         shell: pwsh
         run: |
           Write-Host "Local: Invoke-Pester -Path tests/signing -Output Detailed"
           $cfg = New-PesterConfiguration
-          $cfg.Run.Path      = 'tests/signing'
+          $cfg.Run.Path      = @('tests/signing')
           $cfg.Run.Exit      = $true
           $cfg.Output.Verbosity = 'Detailed'
           Invoke-Pester -Configuration $cfg
 
+  # ── Backend tests, side by side ─────────────────────────────────────────────
+  # The convsim-core suite takes 12 to 20 minutes in one process, depending on
+  # the machine, so each part runs a share of its test files on a machine of its
+  # own. services/convsim-core/tests/parts.py works the shares out from the
+  # folder: a new test file needs no change here. To add a part, add the next
+  # number to the list; the total follows from it.
   backend:
-    name: Backend tests
+    name: Backend tests (${{ matrix.part }} of ${{ strategy.job-total }})
     runs-on: ubuntu-latest
+    strategy:
+      # One failing part must not hide what the others would have reported.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    env:
+      PART: ${{ matrix.part }}/${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -126,7 +177,9 @@ jobs:
             packages/prompt-composer/pyproject.toml
       - name: Install prompt-composer
         run: pip install -e "packages/prompt-composer[dev]"
+      # Takes seconds, so one part runs all of it.
       - name: Test prompt-composer
+        if: matrix.part == 1
         working-directory: packages/prompt-composer
         run: |
           echo "Local: cd packages/prompt-composer && python -m pytest"
@@ -137,13 +190,16 @@ jobs:
         working-directory: services/convsim-core
         run: |
           echo "Local: cd services/convsim-core && python -m pytest"
-          python -m pytest
+          echo "Local, this part only: cd services/convsim-core && python -m pytest --part=$PART"
+          python -m pytest "--part=$PART"
       # Flyting scoring drift: the deterministic half of every official pack's
       # calibration suite (gates, flags, caps). The judged half needs a model, so
       # it runs on request rather than here: locally with
       # `--judge llama_cpp`, or by dispatching model-smoke-nightly.yml with
       # flyting_judged=true for a bounded sample against the starter model.
+      # Takes seconds, so one part runs all of it.
       - name: Flyting calibration (deterministic tier)
+        if: matrix.part == 1
         run: |
           echo "Local: python scripts/flyting-calibration.py"
           python scripts/flyting-calibration.py
@@ -260,7 +316,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
-      # Plain apt, the same way release.yml installs these. The cache-apt-pkgs
+      # Plain apt. The cache-apt-pkgs
       # action used here before installed against a stale package index (no
       # `apt-get update` first), so a mirror rotation turned every fetch into a
       # 404 — and the action swallowed that failure with a green step, then
@@ -292,7 +348,7 @@ jobs:
           bash scripts/desktop-smoke.sh
 
   # ── Desktop Rust on Windows: the configuration that actually ships to Steam ─
-  # release.yml builds the Windows Steam depot with `--features steam`, which
+  # The Windows Steam depot is built with `--features steam`, which
   # compiles the Steamworks SDK bridge AND the Windows-only overlay compositing
   # surface (vendor/tauri-plugin-steam-overlay-surface, cfg(windows)).  The
   # Linux job above cannot see that code, so without this job the first

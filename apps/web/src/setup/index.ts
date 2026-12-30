@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-export { useSetupFlow } from './useSetupFlow'
+export { useSetupFlow, GET_INCLUDED_MODEL_READY } from './useSetupFlow'
 export type { SetupFlowStep, UseSetupFlowReturn } from './useSetupFlow'
 export { SetupFlowView } from './SetupFlowView'
 export { deriveSetupStatus } from './SetupStatus'

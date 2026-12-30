@@ -254,7 +254,7 @@ describe('useSetupFlow step machine', () => {
   // gguf-path → benchmark via handleUseGguf
   it('transitions gguf-path → benchmark via handleUseGguf', async () => {
     mockApi.registerGguf.mockResolvedValue({ ok: true, data: { profile_id: 1, file_path: '/m.gguf', display_name: 'm.gguf', filename: 'm.gguf', family_guess: null, context_length_default: null, warnings: [], active_runtime_id: 'llama_cpp', active_model_id: '/m.gguf' } })
-    mockApi.startSidecar.mockResolvedValue({ ok: true, data: { state: 'running', pid: 1, log_path: '', host: 'localhost', port: 8080 } })
+    mockApi.useModel.mockResolvedValue({ ok: true, data: { runtime_id: 'llama_cpp', model_id: '/m.gguf', runtime_name: 'llama.cpp (local)', status: 'ready', message: null } })
     mockApi.benchmarkModel.mockResolvedValue({ ok: true, data: { model_id: '/m.gguf', runtime_id: 'llama_cpp', tokens_per_sec: 8.0, context_length: 4096, warnings: [], output_tokens: 5, benchmarked_at: '' } })
 
     const { result } = renderHook(() => useSetupFlow('loading'), { wrapper })
@@ -271,6 +271,7 @@ describe('useSetupFlow step machine', () => {
 
     expect(result.current.step).toBe('benchmark')
     expect(mockApi.registerGguf).toHaveBeenCalledWith({ path: '/path/to/model.gguf' })
+    expect(mockApi.useModel).toHaveBeenCalledWith({ runtime_id: 'llama_cpp', model_id: '/m.gguf' })
   })
 
   it('handleUseGguf validates empty path', async () => {
@@ -337,7 +338,9 @@ describe('useSetupFlow step machine', () => {
   it('pre-fetches models registry on welcome step', async () => {
     const { result } = renderHook(() => useSetupFlow('welcome'), { wrapper })
     await waitFor(() => expect(mockApi.getModels).toHaveBeenCalledOnce())
-    expect(result.current.recommendedModel?.id).toBe('qwen3-4b-q4')
+    // The registry lands in state after the fetch resolves, a tick after the
+    // call itself, so wait for the model rather than reading it at once.
+    await waitFor(() => expect(result.current.recommendedModel?.id).toBe('qwen3-4b-q4'))
   })
 
   it('handleSetMeUp transitions welcome → loading → installing via auto-install', async () => {
@@ -394,9 +397,10 @@ describe('useSetupFlow step machine', () => {
   })
 
   // Issue #473: the no-model demo/tutorial paths are gone. The only way out
-  // of the wizard is a real model; finishing the install lands in the library.
+  // of the wizard is a real model; finishing the install lands on Home, which
+  // opens on conversations to start.
 
-  it('install-complete records completed-with-model and navigates to /library', async () => {
+  it('install-complete records completed-with-model and navigates Home', async () => {
     const completeJob = {
       id: 42,
       status: 'complete' as const,
@@ -413,8 +417,51 @@ describe('useSetupFlow step machine', () => {
 
     await waitFor(() => {
       expect(mockApi.recordOnboardingOutcome).toHaveBeenCalledWith('completed-with-model')
-      expect(mockNavigate).toHaveBeenCalledWith('/library')
+      expect(mockNavigate).toHaveBeenCalledWith('/')
     })
+  })
+
+  it('a failed job puts its message and error_code on actionError', async () => {
+    // InstallingStep decides which recovery panel to show from the code; the
+    // flow must hand it over with the message rather than drop it.
+    const failedJob = {
+      id: 42,
+      status: 'failed' as const,
+      registry_id: 'qwen3-4b-q4',
+      stages: [],
+      error_message: 'All connection attempts failed',
+      error_code: 'NETWORK' as const,
+      created_at: '',
+      updated_at: '',
+    }
+    mockApi.getSetupInstallStatus.mockResolvedValue({ ok: true, data: failedJob })
+
+    const { result } = renderHook(() => useSetupFlow('installing', 42), { wrapper })
+
+    await waitFor(() => expect(result.current.actionError).not.toBeNull())
+    expect(result.current.actionError).toMatchObject({
+      kind: 'http-error',
+      message: 'All connection attempts failed',
+      code: 'NETWORK',
+    })
+  })
+
+  it('a failed job from an engine without error_code leaves actionError.code unset', async () => {
+    const failedJob = {
+      id: 42,
+      status: 'failed' as const,
+      registry_id: 'qwen3-4b-q4',
+      stages: [],
+      error_message: 'network error: connection refused',
+      created_at: '',
+      updated_at: '',
+    }
+    mockApi.getSetupInstallStatus.mockResolvedValue({ ok: true, data: failedJob })
+
+    const { result } = renderHook(() => useSetupFlow('installing', 42), { wrapper })
+
+    await waitFor(() => expect(result.current.actionError).not.toBeNull())
+    expect(result.current.actionError?.code).toBeUndefined()
   })
 
   it('exposes no demo or tutorial step in the flow union (demo-warning is gone)', async () => {

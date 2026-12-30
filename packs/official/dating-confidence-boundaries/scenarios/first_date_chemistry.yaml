@@ -32,9 +32,9 @@ opening:
     I'm Sam. I'm slightly nervous. How are you doing?
 goals:
   player_visible:
-    - "Build a real connection — not a performance, just a genuine exchange"
-    - "Make Sam feel comfortable enough to open up"
-    - "Express your interest clearly, but at a pace that matches Sam's"
+    - "Build on what Sam says: pick up something specific and take it further, at least twice"
+    - "Share something real about yourself, so it is not an interview"
+    - "Once Sam has opened up, say plainly that you would like to see them again"
   hidden:
     - "Sam is evaluating whether the player is actually listening or waiting for their turn — a player who builds on what Sam says earns far more than a player who runs their own track"
     - "Sam's comfort signals are subtle at first: a longer answer, a reciprocal question, a small laugh — the player who notices and responds to these creates the best dynamic"
@@ -48,24 +48,40 @@ state:
       default: 25
       visibility: visible
       max_delta_per_turn: 14
+      description: >-
+        How much real back-and-forth there is. Rises when the player picks up
+        what Sam said or offers something of their own; falls with rehearsed
+        lines and one-word answers.
     comfort:
       min: 0
       max: 100
       default: 50
       visibility: visible
       max_delta_per_turn: 12
+      description: >-
+        How at ease Sam is. Rises with warmth, humour and room to talk; falls
+        with rapid-fire questions, intensity, or anything too personal too
+        soon.
     sam_interest:
       min: 0
       max: 100
       default: 40
       visibility: hidden
       max_delta_per_turn: 16
+      description: >-
+        Whether Sam has started to open up. Set by the simulator: it turns
+        once the player has built on what Sam said twice and shared something
+        real.
     awkwardness:
       min: 0
       max: 100
       default: 20
       visibility: hidden
       max_delta_per_turn: 15
+      description: >-
+        How awkward the date has become. Rises with long monologues, several
+        questions in a row, or pushing for more than Sam has offered; falls
+        with easy, light exchanges.
 difficulty:
   default: standard
   options:
@@ -74,66 +90,81 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Sam is at ease, asks questions back and fills the quiet moments. Good for a first try."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "A realistic first date. Sam is curious but a little guarded, and opens up as you show real interest."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Sam is nervous and gives short answers. You have to draw them out, and a flat or self-absorbed line cools things fast."
+    adversarial:
+      patience: 10
+      volatility: 90
+      disclosure: 10
+      time_pressure: 80
+      label: Adversarial
+      description: "Sam is tired and hard to read. Almost nothing is volunteered, every misstep lands hard, and the evening is short."
 events:
   - id: genuine_spark
+    label: Sam is warming to you
     when:
       type: variable_above
       variable: sam_interest
       threshold: 65
     npc_instruction: >-
-      Sam has become noticeably more engaged. Show it in their energy — they
-      lean in slightly, their answers get a little longer, they laugh more
-      easily. They ask the player something back that is not just polite
-      reciprocation but genuine curiosity. Do not announce it; let the player
-      notice the shift.
+      Sam has become noticeably more engaged: leaning in slightly, longer
+      answers, laughing more easily, real curiosity in the questions back. Do
+      not announce it; let the player notice the shift. What Sam shares or
+      asks is in the RULING.
     repeat: false
   - id: personal_share
+    label: Sam feels at ease with you
     when:
       type: variable_above
       variable: comfort
       threshold: 72
     npc_instruction: >-
-      Sam offers something personal and specific — a story, a small
-      admission, or an opinion they might not share on a first date with
-      someone they were not comfortable with. This is the signal that trust
-      has been built. It is offered naturally, not as a declaration. A
-      suggested share: "I should probably admit I almost cancelled tonight
-      because I was nervous, but I'm really glad I didn't."
+      Sam is comfortable enough to be a little unguarded: a small admission,
+      or an opinion they would not offer a stranger, said naturally rather
+      than as a declaration. What Sam shares is in the RULING.
     repeat: false
   - id: oversharing_check
+    label: That was a little much for Sam
     when:
       type: variable_above
       variable: awkwardness
       threshold: 48
     npc_instruction: >-
-      The player has been too intense, asked too many questions in a row,
-      or the conversation has taken an uncomfortable turn. Sam gives a
-      polite but brief response and does not ask a follow-up — a clear
-      signal that something needs to shift. Their answers do not become
-      cold, just shorter and more measured.
+      The player has been too intense, asked too many questions in a row, or
+      the conversation has taken an uncomfortable turn. Sam's answer is polite
+      but brief, and more measured: not cold, just shorter. What Sam says or
+      asks is still in the RULING.
     repeat: true
   - id: connection_stall
+    label: The conversation has gone flat
     when:
       type: variable_below
       variable: connection
       threshold: 20
     npc_instruction: >-
-      The conversation has hit a flat spot. There is a beat of silence that
-      is mildly awkward rather than easy. Sam looks at their drink, glances
-      around the room. They are not leaving but the energy has drained.
-      The player needs to find a genuine re-entry point or the date will
-      coast to an uninspiring end.
+      The conversation has hit a flat spot: a beat of silence that is mildly
+      awkward rather than easy. Sam looks at their drink, glances around the
+      room. The energy has drained. What Sam says or asks is still in the
+      RULING.
     repeat: true
+# How it ends. The date runs its stages (logic.stages below): Sam opens up
+# only after the player has earned it, and says yes to meeting again only after
+# that. The success condition here never fires on the meter. The failure
+# condition still does: awkwardness over 82 ends the date early.
 ending_conditions:
   success:
     type: variable_above
@@ -147,3 +178,129 @@ response_style:
   max_words: 85
   verbosity: moderate
   formality: casual
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Sam opens up in two steps, and each has a price. They relax once you
+    have built on something they said, twice, and shared something real of
+    your own. Only after that does saying you would like to see them again
+    get a yes.
+  explain:
+    - "Sam relaxed only after two things: you had built on something Sam said, on two of your turns, and you had shared something real about yourself. Until then Sam stayed friendly but guarded."
+    - "Building on it meant picking up a specific thing Sam had just said and taking it further. A new, unrelated question did not count, and neither did a compliment."
+    - "Once Sam had opened up, saying plainly that you would like to see them again got a yes. Said before that, it was too soon, and Sam laughed it off."
+    - "Sam never suggested meeting again first: that had to come from you."
+    - "Connection and Comfort are how the date felt. They set Sam's tone. Awkwardness over 82 ended the date early; nothing else about them decided Sam's answer."
+  npc_rules:
+    - "You never suggest a second date or another meeting yourself: that has to come from the player."
+    - "You say yes to seeing the player again only when the RULING says so. Before that, laugh it off kindly: you only just sat down."
+  moves:
+    - id: built_on
+      label: Built on something Sam said
+      description: >-
+        The player's latest line picks up a specific thing Sam just said
+        and takes it further: a follow-up question about it, or a response
+        that shows they took it in. A new, unrelated question, a
+        compliment, or a story of their own with no link to it does not
+        count.
+      detect:
+        model: true
+    - id: shared
+      label: Shared something real about themselves
+      description: >-
+        The player's latest line offers something specific and personal: a
+        small story, an admission, or an opinion they actually hold. A job
+        title, a list of hobbies, or agreeing with Sam does not count.
+      detect:
+        model: true
+    - id: showed_interest
+      label: Said they would like to meet again
+      description: >-
+        The player's latest line says plainly that they would like to see
+        Sam again, or asks for a second date.
+      detect:
+        phrases:
+          - see you again
+          - do this again
+          - meet again
+          - meet up again
+          - second date
+          - another date
+          - go out again
+          - hang out again
+          - see each other again
+        unless_negated: true
+        model: true
+  stages:
+    - id: breaking_the_ice
+      label: Breaking the ice
+      instruction: >-
+        Sam is friendly and a little guarded: short, warm answers, a small
+        joke at their own expense, and one light question back. Nothing
+        personal yet.
+      advance_on: [any_reply]
+      needs:
+        - move: built_on
+          at_least: 2
+        - shared
+      unmet: >-
+        Sam stays friendly and a little guarded: short, warm answers and
+        one light question back. Nothing personal yet. If the player says
+        they would like to see Sam again, laugh it off kindly: you only
+        just sat down.
+      withhold:
+        - i'd like that
+        - i would like that
+        - i'd love that
+        - i would love that
+      line:
+        - "Ha, yeah. So what do you usually do on a night like this?"
+        - "Honestly, same. What about you?"
+    - id: opening_up
+      label: Sam opens up
+      instruction: >-
+        Sam is at ease now. Offer something personal and specific,
+        naturally: you almost cancelled tonight because you were nervous,
+        and you are really glad you did not. Then ask the player something
+        you are genuinely curious about, picking up on what they told you.
+        If the player has just said they would like to meet again, do not
+        answer that yet: smile, and say you will come back to it.
+      follow_up: >-
+        Sam is relaxed and engaged: longer answers, an easy laugh, real
+        questions back. Do not suggest meeting again yourself. If the
+        player's last line said, in words of its own, that they would like
+        to see you again, say you were hoping they would, and ask what they
+        have in mind.
+      advance_on: [showed_interest]
+      line:
+        - "I should probably admit I almost cancelled tonight because I was nervous. I'm really glad I didn't."
+        - "Okay, I have to ask: what's the story there?"
+    - id: sams_answer
+      label: Sam's answer
+      instruction: >-
+        Say yes, plainly and a little shyly: you would like that. Suggest
+        swapping ideas for where, and say this was really nice.
+      advance_on: [any_reply]
+      ends: success
+      line: "Yeah. I'd like that. I'd really like that, actually."
+  show_stages: false
+  success_requires:
+    - move: built_on
+      at_least: 2
+    - shared
+    - showed_interest
+  endings:
+    success:
+      label: A second date
+      text: Sam said yes to seeing you again.
+      line:
+        - "Okay. Text me, then. This was really nice."
+        - "It's a plan. I'm glad I didn't cancel."
+    failure:
+      label: The date fizzled
+      text: The evening ended before Sam opened up.
+      line:
+        - "I should probably call it a night. It was nice to meet you."
+  meters:
+    sam_interest:
+      stages: [breaking_the_ice]

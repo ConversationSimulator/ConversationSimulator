@@ -70,6 +70,12 @@ export interface ModelsResponse {
   ollama_models: DetectedOllamaModel[];
   active: ActiveModelConfig;
   runtime_health: ModelRuntimeHealth;
+  /**
+   * The registry id of the model a conversation would be played on now. Null
+   * when none is ready (nothing set up, or the engine is down) and when it is
+   * not one from the registry (the player's own file, Ollama).
+   */
+  ready_model_id?: string | null;
   total: number;
   last_benchmark: BenchmarkResponse | null;
 }
@@ -131,6 +137,28 @@ export interface BenchmarkResponse {
   benchmarked_at: string;
 }
 
+/** Plain-language reply pacing (issue #501). Scales the NPC's word budget and
+ *  the runtime's token budget for a turn; read per turn, so no restart.
+ *  Ordered fastest-first, which is the order the Settings panel offers them. */
+export const REPLY_SPEEDS = ['fast', 'balanced', 'detailed'] as const;
+
+export type ReplySpeed = (typeof REPLY_SPEEDS)[number];
+
+export function isReplySpeed(value: unknown): value is ReplySpeed {
+  return typeof value === 'string' && (REPLY_SPEEDS as readonly string[]).includes(value);
+}
+
+/** Which engine build answers (issue #531): the processor, the graphics card
+ *  through Vulkan, or Auto — the card when the engine lists a discrete one,
+ *  else the processor. Ordered as Settings offers them. */
+export const ENGINE_VARIANTS = ['auto', 'vulkan', 'cpu'] as const;
+
+export type EngineVariant = (typeof ENGINE_VARIANTS)[number];
+
+export function isEngineVariant(value: unknown): value is EngineVariant {
+  return typeof value === 'string' && (ENGINE_VARIANTS as readonly string[]).includes(value);
+}
+
 export interface RuntimeSettings {
   context_length: number | null;
   gpu_layers: number | null;
@@ -138,6 +166,32 @@ export interface RuntimeSettings {
   temperature: number | null;
   top_p: number | null;
   repeat_penalty: number | null;
+  /** null means "never chosen"; the backend then applies 'balanced'. */
+  reply_speed: ReplySpeed | null;
+  /** null means "never chosen"; the backend then applies 'auto'. Optional so
+   *  an older core that predates the field still type-checks. */
+  engine_variant?: EngineVariant | null;
+}
+
+/** Where the graphics-card engine failed (issue #531). */
+export type EngineFailureRung = 'probe' | 'load' | 'first_generation' | 'wrong_output' | 'crash';
+
+export interface EngineStatusResponse {
+  /** The player's choice. */
+  setting: EngineVariant;
+  /** The build the managed engine runs now; null when it is not running. */
+  running: 'cpu' | 'vulkan' | 'metal' | null;
+  /** The builds this install has. */
+  available: Array<'cpu' | 'vulkan' | 'metal'>;
+  /** The graphics card the last start chose, if any. */
+  device: string | null;
+  reason: string | null;
+  devices: Array<{ backend_id: string; name: string; total_mib: number | null; free_mib: number | null; kind: string }>;
+  /** A remembered graphics-card failure; cleared by a driver update or by
+   *  "Try the graphics card again". */
+  gpu_failure: { rung: EngineFailureRung; detail: string; device: string | null; at: string } | null;
+  /** True until the player has seen the one notice about the failure. */
+  notice_pending: boolean;
 }
 
 export interface RuntimeSettingsResponse {
@@ -168,12 +222,24 @@ export interface SetupInstallStage {
   error: string | null;
 }
 
+/** Machine-readable kind of a failed install, recorded by the engine next to
+ *  the human message. NETWORK means the connection was lost or never made and
+ *  a retry can help; HTTP means the server answered with an error status;
+ *  CHECKSUM means the file arrived but failed its SHA-256 check; UNKNOWN is
+ *  anything else (disk, warmup, a bug). */
+export type SetupInstallErrorCode = 'NETWORK' | 'HTTP' | 'CHECKSUM' | 'UNKNOWN';
+
 export interface SetupInstallJob {
   id: number;
   status: SetupInstallJobStatus;
   registry_id: string | null;
   stages: SetupInstallStage[];
   error_message: string | null;
+  /** Set on every failure the engine records. null on a job that has not
+   *  failed and on one that failed before the engine recorded codes; absent
+   *  from an engine that predates the field. Without a code, clients fall back
+   *  to reading the message. */
+  error_code?: SetupInstallErrorCode | null;
   created_at: string;
   updated_at: string;
 }

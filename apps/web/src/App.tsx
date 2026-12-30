@@ -28,7 +28,7 @@ import type { SetupStatus } from './setup'
 
 type GuardStatus = SetupStatus | { kind: 'loading' }
 
-function useSetupStatus(): { status: GuardStatus; pendingInstallId: number | null } {
+function useSetupStatus(): { status: GuardStatus; pendingInstallId: number | null; revalidate: () => void } {
   const localComplete = (() => {
     try { return localStorage.getItem(SETUP_KEYS.firstRunComplete) === 'true' } catch { return false }
   })()
@@ -88,7 +88,7 @@ function useSetupStatus(): { status: GuardStatus; pendingInstallId: number | nul
     }
   }, [revalidate])
 
-  return { status, pendingInstallId }
+  return { status, pendingInstallId, revalidate }
 }
 
 function FinishSetupBanner() {
@@ -136,7 +136,15 @@ function FinishSetupBanner() {
 // The fast-path localStorage value is used synchronously; server result updates it.
 function FirstRunGuard() {
   const location = useLocation()
-  const { status, pendingInstallId } = useSetupStatus()
+  const { status, pendingInstallId, revalidate } = useSetupStatus()
+
+  // Setup gets finished on one of these pages, so ask again on the way to the
+  // next one. The banner otherwise stood over a conversation that was ready to
+  // start, until the window happened to lose and regain focus.
+  const unfinished = status.kind === 'incomplete'
+  useEffect(() => {
+    if (unfinished) revalidate()
+  }, [location.pathname, unfinished, revalidate])
 
   // Awaiting the authoritative server status. Render nothing briefly rather than
   // redirect to the wizard on a stale/cleared localStorage mirror.
@@ -151,9 +159,15 @@ function FirstRunGuard() {
     return <Navigate to={`/first-run?next=${encodeURIComponent(location.pathname)}${resume}`} replace />
   }
 
+  // Two pages already ask for it: Home opens on the step when there is no
+  // model, and the banner's button leads to the model manager.
+  const pageAsksForIt =
+    location.pathname === '/model-manager' ||
+    (location.pathname === '/' && status.kind === 'incomplete' && status.missing.includes('llm-present'))
+
   return (
     <>
-      {status.kind === 'incomplete' && <FinishSetupBanner />}
+      {status.kind === 'incomplete' && !pageAsksForIt && <FinishSetupBanner />}
       <Outlet />
     </>
   )

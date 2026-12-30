@@ -395,6 +395,26 @@ CREATE TABLE setup_install_jobs (
 );
 """
 
+# Machine-readable failure kind recorded next to the human error message on a
+# model install and on a setup-install job (NETWORK, HTTP, CHECKSUM, UNKNOWN).
+# The client decides what to offer from the code; the message is for people.
+# Before this column the client matched on prose, and the texts httpx renders
+# for a refused connection, a DNS failure or a read timeout never matched, so a
+# player who lost their connection mid-download was never offered Retry.
+_INSTALL_ERROR_CODE_SQL = """
+ALTER TABLE installed_models ADD COLUMN error_code TEXT;
+ALTER TABLE setup_install_jobs ADD COLUMN error_code TEXT;
+"""
+
+# Scenario logic: where a session's rules stand (the figure on the table, the
+# offers made, the stage reached, the moves counted), as the engine in
+# convsim_core.scenario_logic keeps it. NULL before a session's first turn, for
+# a scenario that declares no logic, and for a session played before this
+# column existed, which goes on without its scenario's rules.
+_SCENARIO_LOGIC_STATE_SQL = """
+ALTER TABLE turn_sessions ADD COLUMN logic_state_json TEXT;
+"""
+
 # Flyting (issue #454): the volley log and the local high-score table.
 #
 # Volleys live beside the transcript rather than inside it. A turn row already
@@ -456,13 +476,11 @@ CREATE UNIQUE INDEX flyting_high_scores_session_idx
 -- the meter UI, and it must not go in setup_json, which records the immutable
 -- creation request.
 ALTER TABLE turn_sessions ADD COLUMN flyting_state_json TEXT;
-"""
 
-# The scenario's game mode (issue #454), indexed so the mode is queryable and
-# so a card has an answer even when its YAML cannot be read. NULL means the
-# pre-#454 default, 'conversation': the column is read through a fallback rather
-# than backfilled, so an existing install needs no rewrite.
-_SCENARIO_MODE_SQL = """
+-- The scenario's game mode, indexed so the mode is queryable and so a card has
+-- an answer even when its YAML cannot be read. NULL means 'conversation': the
+-- column is read through a fallback rather than backfilled, so an existing
+-- install needs no rewrite.
 ALTER TABLE scenarios ADD COLUMN mode TEXT;
 
 CREATE INDEX scenarios_mode_idx ON scenarios(mode);
@@ -488,8 +506,9 @@ MIGRATIONS: list[tuple[str, str]] = [
     ("0016_relationship_memory", _RELATIONSHIP_MEMORY_SQL),
     ("0017_onboarding_outcome", _ONBOARDING_OUTCOME_SQL),
     ("0018_setup_install_jobs", _SETUP_INSTALL_JOBS_SQL),
-    ("0019_flyting_volleys", _FLYTING_SQL),
-    ("0020_scenario_mode", _SCENARIO_MODE_SQL),
+    ("0019_install_error_code", _INSTALL_ERROR_CODE_SQL),
+    ("0020_scenario_logic_state", _SCENARIO_LOGIC_STATE_SQL),
+    ("0021_flyting", _FLYTING_SQL),
 ]
 
 

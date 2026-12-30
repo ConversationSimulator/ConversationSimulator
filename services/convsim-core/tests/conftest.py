@@ -6,6 +6,14 @@ import convsim_core.app as app_mod
 from convsim_core.app import create_app
 from convsim_core.config import ServiceConfig
 
+# The `--part=N/TOTAL` option CI uses to run this suite side by side.
+from tests.parts import (  # noqa: F401
+    pytest_addoption,
+    pytest_configure,
+    pytest_ignore_collect,
+    pytest_report_header,
+)
+
 
 @pytest.fixture(scope="session")
 def _absent_official_packs_dir(tmp_path_factory):

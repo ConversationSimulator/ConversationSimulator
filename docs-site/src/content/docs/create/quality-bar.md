@@ -2,7 +2,7 @@
 title: "Official pack quality bar"
 description: "Defines what makes an official Conversation Simulator pack polished, safe, replayable, and reviewable, including structure, safety, design guidelines, and review checklists."
 sidebar:
-  order: 4
+  order: 5
 ---
 
 This document defines what makes an official Conversation Simulator pack
@@ -62,6 +62,25 @@ All files must have an SPDX license header comment on the first line:
 ```yaml
 # SPDX-License-Identifier: CC-BY-4.0
 ```
+
+### Raise the version with every change
+
+An install keeps its own copy of each official pack, and replaces it only
+when the pack the app ships has a higher `version` in `manifest.yaml`. Edit a
+scenario without raising the version and the edit reaches new installs only:
+everyone who already has the app keeps the old file, and nothing reports it.
+
+So every change to a pack's files comes with a higher version:
+
+```sh
+# after editing the pack and raising `version` in its manifest.yaml
+python scripts/pack-versions.py --write   # records the version and a fingerprint
+python scripts/pack-versions.py           # the check CI runs
+```
+
+`packs/pack-versions.lock.json` holds what was recorded. The check fails when
+a pack's files have changed under the version on record, and `--write`
+refuses to record them until the version has gone up.
 
 ---
 
@@ -263,6 +282,12 @@ the persona described in `public_persona`, fix the persona or the opening.
 what is my character, and what do I need to accomplish? Keep it to two or
 three sentences. Do not give away the hidden goals.
 
+Only the player sees the brief and the visible goals. The NPC is told the
+player's role label and nothing more of their side, so it cannot say the
+player's part for them. Whatever the NPC has to know of the situation (the
+position it is hiring for, what the two agreed last week) belongs in its
+persona or in the scenario's `logic`.
+
 ### Goals: visible and hidden
 
 `goals.player_visible` tells the player what success looks like from their
@@ -281,7 +306,34 @@ goals:
 ```
 
 Write hidden goals as observable NPC evaluation criteria, not as abstract
-virtues.
+virtues. Never put a figure the character keeps back (a floor, a budget, a
+next counter-offer) in a hidden goal: everything in `goals.hidden` is in the
+prompt, and a model that has read a number will say it.
+
+### Rules the engine enforces
+
+Every official scenario a model plays declares a `logic` block: what the
+conversation turns on, decided in code and the same every time. A price
+ladder and the reasons that move it. The stages an interview goes through and
+what each one needs. A bill added up from a menu. The model writes the
+character's words; it does not decide who offered what, whether an offer is
+higher or lower than the last, which stage the conversation is in, or how it
+ends. [Scenario logic](/create/scenario-logic/) describes the block.
+
+- **Say the rules in words.** `logic.summary` is the brief's "How this is
+  decided", and `logic.explain` the debrief's "How this was decided". Write
+  both to the player, and give nothing away in them that the character would
+  keep back.
+- **Keep private numbers in `logic` and nowhere else.** A ladder, a limit and
+  a last offer never reach a prompt from there. In a hidden goal, an NPC
+  agenda item or an event instruction, they do.
+- **Name every ending** the rules decide, and write the line the player hears
+  when the conversation is decided on their last line.
+- **Play it before you ship it.** `python scripts/logic-play.py
+  <scenario.yaml> "your line" …` prints each ruling with no model running.
+
+A scenario whose every reply is authored, like the tutorial, has nothing for
+rules to decide and needs no block.
 
 ### State variables
 
@@ -301,23 +353,57 @@ to reflect what the NPC is tracking internally:
 | `default` | Set a neutral starting value, not 0 unless the variable is a counter |
 | `visibility` | `visible` if the player can plausibly monitor it; `hidden` otherwise |
 | `max_delta_per_turn` | Match how quickly the NPC would realistically change their view. Impression rarely shifts more than 15 points per turn. |
+| `description` | Required. One or two sentences, 45 words at most: what the variable means to the character, and what raises or lowers it. |
+
+The model reports a change for every variable it plays, every turn, from the
+`description` alone; past 45 words the prompt clips it. A variable the
+scenario's rules set says so ("Counted by the simulator"): the model is
+neither shown it nor asked for it.
 
 ### Events
 
-Events let the NPC respond to state changes with specific instructions.
-Write event `npc_instruction` in prose that tells the NPC exactly what to do
-and optionally provides a suggested phrase:
+Events let the NPC respond to a change of state. An event's
+`npc_instruction` reaches the prompt on the turn after its condition becomes
+true.
+
+Every event of an official pack has a `label`: the player reads "Something
+changed:" and that line, so it says what is now different between the two
+people ("Your manager is taking your case seriously"), in a few plain words,
+without a number, a variable's name or the way to win. A test fails for an
+event that has none.
+
+In a scenario with rules, what the character says, asks, offers or decides on
+a turn is the ruling's. An event sets the tone and leaves the rest:
 
 ```yaml
 npc_instruction: >-
-  The candidate has been giving lengthy, unfocused answers. Gently but firmly
-  redirect: "That's helpful context — let me zoom in. Can you walk me through
-  one specific situation? What exactly did you do, and what was the result?"
+  Marcus is feeling cornered. He is not being malicious; he is scared, and it
+  comes out clipped and guarded. What he says or asks is in the RULING.
 ```
 
-Provide suggested phrasing when the NPC's response needs to match a specific
-tone or pacing. Without phrasing guidance, the NPC will interpolate, which
-can produce inconsistent results.
+An instruction that hands the character a line of its own ("Say: my manager
+won't go below…") contradicts the ruling on every turn it holds, and a figure
+in it is a figure in the prompt.
+
+Describe the reaction and leave the words to the character. A quoted line
+("I can see you've done your homework") is said word for word, on top of any
+time the character has already said it, and by an event with `repeat: true`
+every time it fires. For a repeating event say what happens the first time
+and what happens after it: "The first time, say in a sentence of your own
+that you want to keep this constructive; after that, just stay formal and
+brief."
+
+Place every event where it can be said:
+
+- **Not true at the defaults**, unless it is written for the character's
+  first reply. An event true at the defaults fires on turn 1 whatever the
+  player says.
+- **A full turn before the ending it leads into.** An event on the failure
+  variable sits at least one `max_delta_per_turn` short of the failure
+  threshold. Closer than that, one line crosses both and the conversation
+  ends on a warning nobody heard.
+- **Within the rules' reach.** If the rules end the conversation the second
+  time something happens, an event waiting for the third never speaks.
 
 ### Endings
 
@@ -340,6 +426,13 @@ ending_conditions:
     threshold: 15
 ```
 
+With rules, success is the rules' to decide: a deal, or the last stage with
+what it requires. The `success` condition is still declared, and names the
+meter the player watches, but it never ends the conversation. The `failure`
+condition does. Place it at least three turns from the variable's default at
+its `max_delta_per_turn`: two bad lines should cost the player, not end the
+conversation before anything can be recovered.
+
 ### Replay variation
 
 Set `replay_seed` when you want deterministic replay for testing or demo
@@ -347,12 +440,33 @@ purposes. Omit it in production scenarios unless the scenario explicitly calls
 for a fixed sequence — varied LLM sampling produces the natural replay
 variation that makes the scenario worth practicing more than once.
 
-Difficulty levels (warm/standard/hard/adversarial) should produce meaningfully different
-challenges, not just cosmetic variation:
+### Difficulty levels
 
-- `easy`: Lower expectations, more patience from the NPC.
-- `normal`: Realistic professional standards.
-- `hard`: Stricter evaluation, less patience, more probing follow-ups.
+Official scenarios offer four levels: `warm`, `standard`, `hard` and
+`adversarial`. Each one sets four traits (patience, volatility, disclosure,
+time pressure; the [authoring guide](/create/scenario-authoring/) says what each does)
+and has a `label` (Warm-up, Standard, Hard, Adversarial) and a `description`
+of its own:
+
+```yaml
+hard:
+  patience: 25
+  volatility: 70
+  disclosure: 25
+  time_pressure: 60
+  label: Hard
+  description: Marcus is defensive and brief. Anything that sounds like blame shuts him down quickly.
+```
+
+The description is one sentence or two, 120 characters at most, about this
+character by name. The player chooses the level by it on the brief, and the
+model is shown the same words. At `standard`, where no trait is extreme
+enough to add a line of its own to the prompt, it is all the model is told
+about the level.
+
+A level changes the character's manner, never the rules: the ladder, the
+stages and what a success requires are the same at every level. Do not
+promise in a description what the `logic` block does not do.
 
 ---
 
@@ -457,9 +571,10 @@ response_style:
 
 ### Negotiation packs
 
-- Establish a clear BATNA (best alternative to negotiated agreement) as a
-  hidden variable or hidden agenda item for the NPC. This gives the NPC a
-  principled walk-away point.
+- Give the character a principled walk-away point, and put it in
+  `logic.negotiation` with the ladder that leads to it: the opening figure,
+  each concession and what earns it, the limit, the last offer. Never in a
+  hidden goal or an agenda item, where the model would read it.
 - Include both a visible variable the player can track (e.g. `deal_progress`)
   and a hidden variable the NPC uses internally (e.g. `npc_flexibility`).
 - Write events that shift the NPC's stance when leverage changes hands.
@@ -472,9 +587,14 @@ response_style:
 
 - Target a specific proficiency level (A2, B1, B2, C1). State this clearly in
   `summary` and `player_role.brief`.
-- The NPC should adapt naturally to the player's language level — correct
-  errors by modelling correct usage in their response, not by explicitly
-  teaching.
+- How the NPC handles mistakes follows the level, and the NPC's
+  `speaking_style` states one rule per level by the level's name, because the
+  name is what the prompt shows ("Difficulty preset: hard"): at warm-up it
+  never corrects; at standard it recasts, using the right form in a natural
+  reply; at hard it replies first, then names one error and invites another
+  try; at adversarial it leaves mistakes alone and offers no hints.
+- Prices, a menu and anything else the player can order belong in
+  `logic.order`, so the bill is added up in code.
 - Include a rubric dimension for language accuracy/complexity alongside
   content dimensions (e.g. communication effectiveness).
 - Set `supported_languages` in `manifest.yaml` to the language being practiced
@@ -543,6 +663,9 @@ continues to pursue after rejection.
 
 Use this checklist when authoring or reviewing an official pack submission.
 Items marked **[validator]** are automatically enforced by `convsim validate-pack`.
+Items marked **[test]** are checked for the official and sample packs by
+`tests/test_pack_scenario_logic.py`, `tests/test_shipped_scenario_content.py`
+and `tests/test_pack_versions.py` in `services/convsim-core`.
 Items marked **[manual]** require human review.
 
 ### Structure and files
@@ -555,6 +678,7 @@ Items marked **[manual]** require human review.
 - [ ] All rubric refs resolve to existing files **[validator]**
 - [ ] Safety policy path resolves to existing file **[validator]**
 - [ ] SPDX header on every YAML file **[manual]**
+- [ ] `version` raised with every change to the pack's files, and recorded with `scripts/pack-versions.py --write` **[test]**
 
 ### Licensing and identity
 
@@ -595,10 +719,17 @@ Items marked **[manual]** require human review.
 - [ ] `player_role.brief` answers: who am I, what must I do **[manual]**
 - [ ] `goals.player_visible` gives the player at least one concrete target **[manual]**
 - [ ] `goals.hidden` reveals the NPC's evaluation criteria (not shown to player) **[manual]**
+- [ ] A `logic` block states what decides the conversation, unless every reply is scripted **[test]**
+- [ ] `logic.summary` and `logic.explain` say the rules in the player's words **[test]**
+- [ ] No figure the character keeps back appears outside `logic` **[test]**
 - [ ] State variables have meaningful names and appropriate defaults **[manual]**
-- [ ] At least one event is defined **[manual]**
+- [ ] Every state variable has a `description` of 45 words or fewer **[test]**
+- [ ] At least one event is defined **[test]**
+- [ ] No event is true at the defaults unless written for the first reply, and every event can be said **[test]**
 - [ ] `ending_conditions.success` and `ending_conditions.failure` are both defined **[manual]**
-- [ ] Ending thresholds are achievable with reasonable performance **[manual]**
+- [ ] Failure is at least three turns from the defaults, and a warning is a full turn before it **[test]**
+- [ ] Four difficulty levels, each with a label and a description of this character (120 characters at most) **[test]**
+- [ ] The prompt keeps its full transcript window at every level, with the rules and two events in it **[test]**
 - [ ] `response_style.max_words` set to ≤ 100 for professional contexts **[manual]**
 
 ### Rubric
@@ -664,6 +795,14 @@ convsim test-pack packs/official/my-pack
 Both commands must exit with code `0`. A pack that fails either command will
 not be merged.
 
+An official pack is also held to the content tests, which read every shipped
+scenario and play its rules with no model:
+
+```sh
+cd services/convsim-core
+python -m pytest tests/test_pack_scenario_logic.py tests/test_shipped_scenario_content.py
+```
+
 See the [pack validation guide](/create/pack-validation/) for a full description of
 what each command checks and how to interpret common errors.
 
@@ -683,7 +822,9 @@ Key gaps to look for in submissions:
    "adequate" with no concrete description of observable behaviour.
 3. **Missing endings** — only `timeout` is implicitly defined; `success` and
    `failure` are absent.
-4. **Safety policy copy-paste** — the redirect message is the same generic
+4. **Fuzzy outcomes** — the scenario has no `logic` block, or the numbers and
+   steps it turns on live in prose, where the model can change them.
+5. **Safety policy copy-paste** — the redirect message is the same generic
    sentence in every pack rather than being written in the NPC's voice.
 5. **No hidden agendas** — `private_persona.hidden_agenda` is empty or
    identical to the player-visible goals.

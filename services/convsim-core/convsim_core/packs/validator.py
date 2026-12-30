@@ -30,8 +30,10 @@ from convsim_core.packs.models import (
     ValidationResult,
     ValidationSeverity,
 )
+from convsim_core.scenario_logic import LogicError, lint_lines, parse_logic
 from convsim_core.schema_paths import get_schema
 from convsim_core.tts.voices import APPROVED_VOICES
+from convsim_core.yaml_reader import safe_load
 
 # ---------------------------------------------------------------------------
 # Schema validators — compiled once at import time (schemas are immutable).
@@ -108,8 +110,9 @@ class _PackValidator:
     YAML/JSON parsing and JSON Schema validation.
     """
 
-    def __init__(self, pack_dir: Path) -> None:
+    def __init__(self, pack_dir: Path, *, check_lines: bool = True) -> None:
         self._pack_dir = pack_dir.resolve()
+        self._check_lines = check_lines
         self._issues: list[ValidationIssue] = []
         # Track resolved paths whose content has already been validated so that
         # _check_scenario_ref does not re-emit errors for files already covered
@@ -192,7 +195,7 @@ class _PackValidator:
             )
             return None
         try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+            raw = safe_load(path.read_text(encoding="utf-8"))
         except yaml.YAMLError as exc:
             self._error(
                 "INVALID_YAML",
@@ -565,10 +568,85 @@ class _PackValidator:
             return
         rel = self._rel(scenario_path)
         self._schema_errors(scenario_data, "scenario", rel)
+        self._check_scenario_logic(scenario_data, rel)
         self._check_scenario_ref(scenario_data, scenario_path, "npc", "npc")
         self._check_scenario_ref(scenario_data, scenario_path, "rubric", "rubric")
         self._check_scenario_ref(scenario_data, scenario_path, "scene", "scene")
         self._check_flyting_scenario(scenario_data, scenario_path)
+
+    def _check_scenario_logic(self, scenario_data: dict, rel: str) -> None:
+        """Refuse a ``logic`` block the engine could not enforce as written.
+
+        The schema checks its shape. This checks what a schema cannot: that a
+        price ladder only ever concedes, that no step passes the limit, that
+        every rule names a move the block defines, that a rule which changes
+        this turn's ruling rests on a move code can find, and that the events
+        and endings of the scenario do not read a meter the engine now drives
+        in a way that could contradict it.
+        """
+        block = scenario_data.get("logic")
+        if block is None:
+            return
+        state = scenario_data.get("state")
+        variables = state.get("variables") if isinstance(state, dict) else None
+        try:
+            logic = parse_logic(
+                block, variables=list(variables) if isinstance(variables, dict) else []
+            )
+        except LogicError as exc:
+            self._error(
+                "LOGIC_NOT_ENFORCEABLE",
+                rel,
+                "/logic" + exc.path.replace(".", "/").replace("[", "/").replace("]", ""),
+                f"The scenario's logic cannot be enforced as written: {exc.message}.",
+                "Fix the logic block so every rule can be applied by code. "
+                "See docs/scenario-logic.md.",
+            )
+            return
+        if logic is None or not self._check_lines:
+            return
+        # The engine's own lines are held to the same check as the model's
+        # replies. One that fails it could never be spoken: the character
+        # would be left with the built-in wording where the author meant its
+        # own, or with a line that says the opposite of the ruling.
+        for problem in lint_lines(logic):
+            if problem.startswith("stages."):
+                pointer = "/logic/stages"
+                fix = (
+                    "Reword the stage's line so it states only figures the scenario's facts give, "
+                    "grants nothing the stage withholds and says nothing it never says. "
+                    "See docs/scenario-logic.md."
+                )
+            elif problem.startswith("numbers."):
+                pointer = "/logic/numbers/fallback"
+                fix = "Reword the line so it states no amount. See docs/scenario-logic.md."
+            elif problem.startswith("order."):
+                pointer = "/logic/order/lines"
+                fix = (
+                    "Reword the line so it plainly asks that question about the items in {items} "
+                    "('¿Cuántas unidades de {items} quieres?' for how_many) and states no price of "
+                    "its own. See docs/scenario-logic.md."
+                )
+            elif problem.startswith("final."):
+                pointer = "/logic/negotiation/final"
+                fix = (
+                    "List in final.terms the words the note itself uses for the terms "
+                    "('18 month' for 'on an 18-month lease'). See docs/scenario-logic.md."
+                )
+            else:
+                pointer = "/logic/negotiation/lines"
+                fix = (
+                    "Reword the line so it states only {price} and does what its ruling says "
+                    "(a line for holding firm must not accept; a line for accepting must agree). "
+                    "See docs/scenario-logic.md."
+                )
+            self._error(
+                "LOGIC_LINE_BREAKS_RULING",
+                rel,
+                pointer,
+                f"A line the scenario gives the engine would break the ruling it is for: {problem}.",
+                fix,
+            )
 
     def _check_scenario_ref(
         self,
@@ -1091,7 +1169,7 @@ class _PackValidator:
 # Public API
 # ---------------------------------------------------------------------------
 
-def validate_pack_dir(pack_dir: Path) -> ValidationResult:
+def validate_pack_dir(pack_dir: Path, *, check_lines: bool = True) -> ValidationResult:
     """Validate *pack_dir* and return a :class:`ValidationResult`.
 
     Supports both ``manifest.yaml`` (YAML format) and ``pack.json`` (JSON
@@ -1099,13 +1177,18 @@ def validate_pack_dir(pack_dir: Path) -> ValidationResult:
     never short-circuits on the first error and never executes any content from
     the pack.
 
+    ``check_lines=False`` leaves out one check, of the lines a scenario gives
+    the engine against that scenario's own rules. It is the longest one, and
+    only the author of a pack can act on what it finds. It is for the packs the
+    app ships, which had it when the app was built.
+
     Returns:
         A :class:`ValidationResult` whose ``valid`` flag is ``True`` when there
         are no errors (warnings are permitted).  The ``manifest`` field is
         populated whenever the manifest could be parsed, regardless of other
         validation failures.
     """
-    return _PackValidator(pack_dir).validate()
+    return _PackValidator(pack_dir, check_lines=check_lines).validate()
 
 
 def errors_to_rule_ids(errors: list[str]) -> list[str]:
@@ -1189,7 +1272,7 @@ def _read_version(pack_dir: Path) -> str:
     json_path = pack_dir / "pack.json"
     try:
         if yaml_path.exists():
-            raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+            raw = safe_load(yaml_path.read_text(encoding="utf-8")) or {}
             return str(raw.get("version", ""))
         if json_path.exists():
             raw = json.loads(json_path.read_text(encoding="utf-8"))

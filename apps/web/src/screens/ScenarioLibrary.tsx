@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, useEffect, useMemo, useId, useRef, useCallback } from 'react'
 import { Link } from 'react-router-dom'
-import type { ScenarioInfo, PackValidationResult } from '@convsim/shared'
+import type { ScenarioInfo, PackValidationResult, RuntimeReadiness } from '@convsim/shared'
 import { api, apiClient } from '../api/client'
 import type { PackSummary, ImportPackResponse } from '../api/client'
 import type { ApiError } from '../api/errors'
 import { errorHeadline } from '../api/errors'
 import { ApiErrorView } from '../components/ApiErrorView'
 import { CopyDiagnosticsButton } from '../components/CopyDiagnosticsButton'
+import { copyTextToClipboard } from '../lib/clipboard'
 import { useSteamStatus } from '../hooks/useSteamStatus'
 import { useSteamWorkshop } from '../hooks/useSteamWorkshop'
 
@@ -38,6 +39,17 @@ type ValidationState =
 
 type ImportState = 'idle' | 'uploading' | 'success' | 'error'
 
+const bannerActionStyle: React.CSSProperties = {
+  flexShrink: 0,
+  padding: '0.3rem 0.75rem',
+  borderRadius: '4px',
+  border: '1px solid rgba(251,191,36,0.4)',
+  color: '#fbbf24',
+  textDecoration: 'none',
+  fontSize: '0.8rem',
+  whiteSpace: 'nowrap',
+}
+
 export default function ScenarioLibrary() {
   const [scenarios, setScenarios] = useState<ScenarioInfo[] | null>(null)
   const [loadError, setLoadError] = useState<ApiError | null>(null)
@@ -64,8 +76,21 @@ export default function ScenarioLibrary() {
   // Restore official packs state
   const [restoreState, setRestoreState] = useState<'idle' | 'restoring' | 'done' | 'error'>('idle')
 
-  // Model readiness warning
-  const [modelMissing, setModelMissing] = useState(false)
+  // Whether a conversation could start now, as Home and the brief see it. The
+  // engine's own state is not that: it is still loading when the app has just
+  // opened, and the page then said that there was no model.
+  const [runtime, setRuntime] = useState<RuntimeReadiness | null>(null)
+  const [engineStarting, setEngineStarting] = useState(false)
+  const readReadiness = useCallback(async () => {
+    const r = await api.health()
+    if (r.ok) setRuntime(r.data.runtime ?? null)
+  }, [])
+  const startEngine = async () => {
+    setEngineStarting(true)
+    await api.startEngine()
+    await readReadiness()
+    setEngineStarting(false)
+  }
 
   // Steam Workshop sync state
   const steamStatus = useSteamStatus()
@@ -175,13 +200,8 @@ export default function ScenarioLibrary() {
     loadWorkshopItems()
     loadWorkshopQuarantine()
 
-    void api.getModels().then((r) => {
-      if (r.ok) {
-        const { status } = r.data.runtime_health
-        setModelMissing(status !== 'ready' && status !== 'degraded')
-      }
-    })
-  }, [])
+    void readReadiness()
+  }, [readReadiness])
 
   const { allRatings, allLanguages, allDifficulties, allTags, allModels } = useMemo(() => {
     if (!scenarios) return { allRatings: [], allLanguages: [], allDifficulties: [], allTags: [], allModels: [] }
@@ -396,7 +416,7 @@ export default function ScenarioLibrary() {
         </div>
       )}
 
-      {modelMissing && (
+      {runtime != null && !runtime.llm_ready && (
         <div
           role="alert"
           data-testid="model-missing-banner"
@@ -414,23 +434,26 @@ export default function ScenarioLibrary() {
             gap: '1rem',
           }}
         >
-          <span>No model is ready. Launching a scenario requires a local or API-connected model.</span>
-          <Link
-            to="/model-manager"
-            data-testid="model-manager-link"
-            style={{
-              flexShrink: 0,
-              padding: '0.3rem 0.75rem',
-              borderRadius: '4px',
-              border: '1px solid rgba(251,191,36,0.4)',
-              color: '#fbbf24',
-              textDecoration: 'none',
-              fontSize: '0.8rem',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            Set up model
-          </Link>
+          <span>
+            {runtime.engine_failed
+              ? runtime.last_error || 'The AI engine is not running.'
+              : 'No model is ready. A conversation needs an AI model on this computer.'}
+          </span>
+          {runtime.engine_failed ? (
+            <button
+              type="button"
+              data-testid="start-engine"
+              onClick={() => void startEngine()}
+              disabled={engineStarting}
+              style={{ ...bannerActionStyle, background: 'none', cursor: engineStarting ? 'wait' : 'pointer' }}
+            >
+              {engineStarting ? 'Starting…' : 'Start it again'}
+            </button>
+          ) : (
+            <Link to="/model-manager" data-testid="model-manager-link" style={bannerActionStyle}>
+              Set up model
+            </Link>
+          )}
         </div>
       )}
 
@@ -794,7 +817,7 @@ export default function ScenarioLibrary() {
                   {indexedPack.pack_root}
                 </code>
                 <button
-                  onClick={() => void navigator.clipboard.writeText(indexedPack.pack_root ?? '')}
+                  onClick={() => void copyTextToClipboard(indexedPack.pack_root ?? '')}
                   aria-label="Copy pack folder path"
                   data-testid={`copy-folder-${pack.pack_id}`}
                   style={{

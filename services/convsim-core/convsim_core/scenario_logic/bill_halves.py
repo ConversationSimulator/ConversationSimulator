@@ -12,10 +12,10 @@ second is a sandwich as well, and not the cheesecake that the menu has.
 from __future__ import annotations
 
 import functools
-import re
 import unicodedata
 from typing import Collection, Dict, List, Pattern, Set, Tuple
 
+from . import patterns as re
 from .bill_absent import absent_in, with_absent
 from .bill_families import families
 from .bill_kana import KANA_COUNT, is_japanese

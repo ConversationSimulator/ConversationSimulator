@@ -11,13 +11,12 @@ import zipfile
 from pathlib import Path
 from typing import Optional
 
-import yaml
-
 from convsim_core.errors import ConvsimError
 from convsim_core.packs.asset_indexer import index_pack_assets
 from convsim_core.packs.models import ImportResult, PackManifest, ScenarioInsertData
 from convsim_core.packs.validator import validate_pack_dir
 from convsim_core.storage.repositories.pack_repo import get_pack_by_slug, insert_pack, insert_scenario
+from convsim_core.yaml_reader import safe_load
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +113,7 @@ def safe_extract_zip(zip_bytes: bytes, dest: Path) -> None:
 def _parse_scenario_yaml(path: Path) -> dict:
     """Load a scenario YAML file, returning {} on any parse error."""
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = safe_load(path.read_text(encoding="utf-8"))
         return raw if isinstance(raw, dict) else {}
     except Exception:
         return {}
@@ -200,6 +199,8 @@ def _install_from_dir(
     source_dir: Path,
     packs_base_dir: Path,
     conn: sqlite3.Connection,
+    *,
+    check_lines: bool = True,
 ) -> ImportResult:
     """
     Validate and atomically install a pack from source_dir into packs_base_dir.
@@ -207,7 +208,7 @@ def _install_from_dir(
     On any failure: DB changes are rolled back and temp files are cleaned up,
     leaving the packs_base_dir in its prior state.
     """
-    validation = validate_pack_dir(source_dir)
+    validation = validate_pack_dir(source_dir, check_lines=check_lines)
     if validation.errors:
         raise ConvsimError(
             "PACK_INVALID",
@@ -308,11 +309,16 @@ def import_from_folder(
     folder_path: Path,
     packs_base_dir: Path,
     conn: sqlite3.Connection,
+    *,
+    check_lines: bool = True,
 ) -> ImportResult:
-    """Import a pack from a local folder (read-only source; files are copied)."""
+    """Import a pack from a local folder (read-only source; files are copied).
+
+    ``check_lines`` is passed on to ``validate_pack_dir``.
+    """
     if not folder_path.is_dir():
         raise ConvsimError("NOT_FOUND", f"Folder not found: {folder_path}", status_code=404)
-    return _install_from_dir(folder_path, packs_base_dir, conn)
+    return _install_from_dir(folder_path, packs_base_dir, conn, check_lines=check_lines)
 
 
 def import_from_zip(

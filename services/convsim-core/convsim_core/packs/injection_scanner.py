@@ -39,7 +39,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Optional
 
-import yaml
+from convsim_core.yaml_reader import safe_load
 
 # ---------------------------------------------------------------------------
 # Rule definitions
@@ -459,7 +459,7 @@ def _load_yaml_safe(path: Path) -> Optional[dict]:
     """Load a YAML file, returning None on any error (parse errors are the
     validator's responsibility — the scanner skips unreadable files)."""
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = safe_load(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
     except Exception:
         return None
@@ -488,7 +488,7 @@ def _resolve_safety_path(pack_dir: Path) -> Optional[Path]:
             continue
         try:
             if manifest_name.endswith(".yaml"):
-                raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
+                raw = safe_load(manifest_path.read_text(encoding="utf-8")) or {}
             else:
                 import json
                 raw = json.loads(manifest_path.read_text(encoding="utf-8"))

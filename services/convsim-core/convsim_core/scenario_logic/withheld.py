@@ -30,9 +30,9 @@ reply, is what "that" stands for in the words that follow.
 from __future__ import annotations
 
 import functools
-import re
 from typing import Optional, Sequence
 
+from . import patterns as re
 from .text import fold, phrase_pattern, split_sentences, straighten
 
 _phrase_pattern = functools.lru_cache(maxsize=512)(phrase_pattern)

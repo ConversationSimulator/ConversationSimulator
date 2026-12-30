@@ -11,8 +11,9 @@ and stay unless a verb follows; so does "dont", which is French as well.
 """
 from __future__ import annotations
 
-import re
 from typing import Callable, Dict, List, Tuple, Union
+
+from . import patterns as re
 
 _IT = re.IGNORECASE
 #: Before a verb, and after "I will" or "I would".

@@ -18,6 +18,7 @@ rules that give the same answer every time.
              ``finish_turn`` commits. A negotiation is ruled figure by figure;
              a staged conversation step by step.
 ``views``    what the model, the player and the debrief are each told
+``patterns`` ``re`` for all of these, with patterns compiled when first used
 """
 from .amounts import Amount, find_amounts, format_amount
 from .bill import (
@@ -71,6 +72,7 @@ from .model import (
     Stage,
     parse_logic,
 )
+from .patterns import compile_in_background, loaded
 from .reading import (
     Offer, asks_again, find_moves, player_accepts, read_offer,
 )
@@ -80,7 +82,7 @@ __all__ = [
     "ACCEPT", "ANY_REPLY", "COUNTER", "FINAL", "HOLD", "HOLD_FINAL", "LOWBALL", "NONE",
     "Amount", "BillRead", "Fact", "LogicError", "LogicState", "Move", "Negotiation", "Offer", "Order", "Problem",
     "Ruling", "ScenarioLogic", "Stage", "TurnLogic",
-    "asks_again", "begin_turn", "brief_lines", "check_reply", "closing_note", "closing_words", "decides_success",
+    "asks_again", "begin_turn", "brief_lines", "check_reply", "closing_note", "closing_words", "compile_in_background", "decides_success",
     "derived_variables", "find_amounts", "find_moves", "find_problem", "finish_turn", "format_amount", "goes_on_with", "has_own_answer",
     "heard_figures", "heard_order", "initial_state", "item_counting", "item_dropping", "item_offered", "items_checked", "keep_closing", "keep_obedient",
     "lint_lines", "load_state",
@@ -88,3 +90,6 @@ __all__ = [
     "public_view", "put_reply_right", "put_right", "read_asked", "read_bill", "read_cancelled", "read_kept", "read_offer", "read_order",
     "repair_reply", "report", "states_figure", "success_allowed",
 ]
+
+# Whatever is still to be compiled waits for its first use, or for the background.
+loaded()

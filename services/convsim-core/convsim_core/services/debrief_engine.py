@@ -11,6 +11,9 @@ Processing steps:
   7. Assemble and persist the full debrief document.
   8. Transition session flow_state to DebriefReady (or Error on failure).
 
+A session in which the player said nothing skips steps 3 to 5: the model is
+not called, no dimension is scored, and the narrative says why.
+
 Scoring (issue #578). A scenario with a rubric is scored on the rubric's
 dimensions only, labelled with their names, and its overall score weights them
 by the rubric's weights. The debrief model places each dimension in one of the
@@ -38,7 +41,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field, fields as dataclass_fields
 from datetime import datetime, timezone
-from typing import Any, Collection, Dict, List, Optional, Set
+from typing import Any, Collection, Dict, Iterable, List, Optional, Set
 
 from convsim_prompt import (
     DebriefNarrative,
@@ -600,6 +603,39 @@ def _build_debrief_turn_records(
     return records
 
 
+def _player_spoke(turns: Iterable[sqlite3.Row]) -> bool:
+    return any(turn["role"] == "player" for turn in turns)
+
+
+def session_has_player_turn(conn: sqlite3.Connection, session_id: str) -> bool:
+    """Whether the player said anything in the session.
+
+    Without a player turn the debrief is a fixed text that needs no model.
+    """
+    return conn.execute(
+        "SELECT 1 FROM turn_session_turns WHERE session_id = ? AND role = 'player' LIMIT 1",
+        (session_id,),
+    ).fetchone() is not None
+
+
+def _nothing_said_narrative() -> DebriefNarrative:
+    """The debrief of a session that ended before the player said anything.
+
+    Not marked as a fallback: nothing went wrong, and the notice the debrief
+    screen shows for a fallback is about a model whose answer was not used.
+    """
+    return DebriefNarrative(
+        summary=(
+            "This practice session ended before you said anything, "
+            "so there is nothing to score or review."
+        ),
+        strengths=[],
+        improvements=[],
+        turning_points=[],
+        replay_suggestions=["Start the scenario again and say one thing, however short."],
+    )
+
+
 async def _collect_runtime_output(runtime: ChatRuntime, request: ChatRequest) -> str:
     raw_text = ""
     async for chunk in runtime.chat_stream(request):
@@ -721,53 +757,6 @@ async def generate_debrief(
             hidden_variables=_hidden_variables(state_variable_overrides, played_variables),
         )
 
-        # Identify key turning points for fallback and for the LLM.
-        key_turns = _identify_key_turns(npc_turn_rows)
-
-        # Build prompt.
-        turn_records = _build_debrief_turn_records(all_turn_rows)
-        composer_input = DebriefComposerInput(
-            session_id=session_id,
-            scenario_id=scenario_id,
-            scenario_title=scenario_data.title,
-            player_role_label=scenario_data.player_role_label,
-            outcome=outcome,
-            total_turns=total_turns,
-            final_state=final_state,
-            scores=turn_scores,
-            turns=turn_records,
-            rubric_dimension_names=dimension_names,
-            pack_id=pack_id,
-            difficulty_preset=difficulty_preset,
-            rubric_dimensions=list(rubric.dimensions) if rubric else [],
-            player_visible_goals=list(scenario_data.player_visible_goals),
-            npc_name=scenario_data.npc.display_name,
-        )
-        prompt = compose_debrief_prompt(composer_input)
-
-        # Call runtime.
-        messages = [
-            ChatMessage(role="system", content=prompt.system_prompt),
-            ChatMessage(role="user", content=prompt.user_prompt),
-        ]
-        # Same model, same sampling as the session's turns: the registry's
-        # temperature and top_p when its entry declares them (issue #580).
-        # The schema asks for a band per rubric dimension when there is a
-        # rubric (issue #578); the prompt quotes the same schema.
-        request = ChatRequest(
-            messages=messages,
-            json_schema=build_debrief_narrative_schema(
-                rubric_ids=rubric.dimension_ids if rubric else None,
-            ),
-            max_tokens=_DEBRIEF_MAX_TOKENS,
-            **active_model_sampling(conn, runtime.id, config).request_fields(),
-        )
-        logger.debug(
-            "Calling runtime %s for debrief of session %s (~%d tokens)",
-            runtime.id, session_id, prompt.estimated_token_count,
-        )
-        raw_text = await _collect_runtime_output(runtime, request)
-
         # Whole turns actually played in this session. The opening maps to 0 and
         # is excluded: a turning point has to point at an exchange the player
         # can be shown, and the transcript labels the opening rather than
@@ -776,15 +765,68 @@ async def generate_debrief(
             n for n in (whole_turn_of(r["turn_number"]) for r in all_turn_rows) if n > 0
         }
 
-        # Validate / repair / fallback.
-        narrative: DebriefNarrative = parse_debrief_narrative(
-            raw_text,
-            fallback_outcome=outcome,
-            fallback_scores=turn_scores,
-            fallback_key_turns=key_turns,
-            fallback_dimension_names=dimension_names,
-            fallback_overall_score=_compute_overall_score(turn_scores, rubric),
-        )
+        # With nothing from the player there is nothing to assess, and a model
+        # asked to assess it anyway makes the evidence up: it scored such
+        # sessions and quoted lines nobody said. So it is not asked.
+        if not _player_spoke(all_turn_rows):
+            narrative = _nothing_said_narrative()
+        else:
+            # Identify key turning points for fallback and for the LLM.
+            key_turns = _identify_key_turns(npc_turn_rows)
+
+            # Build prompt.
+            turn_records = _build_debrief_turn_records(all_turn_rows)
+            composer_input = DebriefComposerInput(
+                session_id=session_id,
+                scenario_id=scenario_id,
+                scenario_title=scenario_data.title,
+                player_role_label=scenario_data.player_role_label,
+                outcome=outcome,
+                total_turns=total_turns,
+                final_state=final_state,
+                scores=turn_scores,
+                turns=turn_records,
+                rubric_dimension_names=dimension_names,
+                pack_id=pack_id,
+                difficulty_preset=difficulty_preset,
+                rubric_dimensions=list(rubric.dimensions) if rubric else [],
+                player_visible_goals=list(scenario_data.player_visible_goals),
+                npc_name=scenario_data.npc.display_name,
+            )
+            prompt = compose_debrief_prompt(composer_input)
+
+            # Call runtime.
+            messages = [
+                ChatMessage(role="system", content=prompt.system_prompt),
+                ChatMessage(role="user", content=prompt.user_prompt),
+            ]
+            # Same model, same sampling as the session's turns: the registry's
+            # temperature and top_p when its entry declares them (issue #580).
+            # The schema asks for a band per rubric dimension when there is a
+            # rubric (issue #578); the prompt quotes the same schema.
+            request = ChatRequest(
+                messages=messages,
+                json_schema=build_debrief_narrative_schema(
+                    rubric_ids=rubric.dimension_ids if rubric else None,
+                ),
+                max_tokens=_DEBRIEF_MAX_TOKENS,
+                **active_model_sampling(conn, runtime.id, config).request_fields(),
+            )
+            logger.debug(
+                "Calling runtime %s for debrief of session %s (~%d tokens)",
+                runtime.id, session_id, prompt.estimated_token_count,
+            )
+            raw_text = await _collect_runtime_output(runtime, request)
+
+            # Validate / repair / fallback.
+            narrative = parse_debrief_narrative(
+                raw_text,
+                fallback_outcome=outcome,
+                fallback_scores=turn_scores,
+                fallback_key_turns=key_turns,
+                fallback_dimension_names=dimension_names,
+                fallback_overall_score=_compute_overall_score(turn_scores, rubric),
+            )
 
         # The final scores: the rubric's bands, as the model placed them, plus
         # the turns' notes (see _compute_scores). With no rubric, or with the

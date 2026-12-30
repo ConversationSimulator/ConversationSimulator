@@ -1021,6 +1021,18 @@ class TestDebriefMissedOpportunities:
 # ---------------------------------------------------------------------------
 
 
+class _InventingDebriefRuntime(FakeChatRuntime):
+    """Answers any debrief request with evidence that is not in the transcript."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+
+    async def chat_stream(self, request: ChatRequest) -> AsyncGenerator[Any, None]:
+        self.calls += 1
+        yield ChatFinal(text=json.dumps(_VALID_NARRATIVE))
+
+
 class TestEndedEarlySessions:
     def test_debrief_on_session_ended_after_one_turn(self, client):
         """Debrief should succeed for a session ended early after just one turn."""
@@ -1052,7 +1064,43 @@ class TestEndedEarlySessions:
         assert res.status_code == 200
         body = res.json()
         assert body["total_turns"] == 0
-        assert isinstance(body["summary"], str) and len(body["summary"]) > 0
+        assert "before you said anything" in body["summary"]
+
+    def test_debrief_with_nothing_said_never_asks_the_model(self, tmp_config):
+        """No player turn: no model call, no score, and nothing quoted."""
+        app = create_app(tmp_config)
+        with TestClient(app) as client:
+            _activate_real_runtime(app)
+            res = client.post("/api/sessions", json=_UNPINNED_SETUP)
+            session_id = res.json()["session_id"]
+            client.post(f"/api/sessions/{session_id}/start")
+            client.post(f"/api/sessions/{session_id}/end")
+            app.state.runtime = _InventingDebriefRuntime()
+
+            first = client.post(f"/api/sessions/{session_id}/debrief")
+            assert first.status_code == 200
+            again = client.post(f"/api/sessions/{session_id}/debrief")
+            profile = client.get("/api/logbook/profile").json()
+            recaps = app.state.db.connection().execute(
+                "SELECT COUNT(*) FROM relationship_state"
+            ).fetchone()[0]
+
+        body = first.json()
+        assert app.state.runtime.calls == 0
+        assert body["scores"] == {}
+        assert body["overall_score"] is None
+        assert body["strengths"] == []
+        assert body["improvements"] == []
+        assert body["missed_opportunities"] == []
+        assert body["turning_points"] == []
+        assert body["dimension_bands"] == {}
+        assert body["used_fallback"] is False
+        assert again.json()["summary"] == body["summary"]
+        assert again.json()["overall_score"] is None
+        # Nothing is carried into the logbook's skills or the character's memory.
+        assert profile["dimension_scores"] == []
+        assert profile["personal_records"] == []
+        assert recaps == 0
 
     def test_debrief_for_ended_early_session_references_simulation_context(self, client):
         """Early-exit debrief text must still be grounded in the practice context."""

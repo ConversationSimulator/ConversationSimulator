@@ -1414,6 +1414,7 @@ Outputs:
 The debrief must:
 
 * Cite specific moments from the transcript.
+* Give no score and quote nothing when the player said nothing.
 * Avoid vague coaching.
 * Avoid pretending to be a therapist.
 * Separate “scenario outcome” from “real-world truth.”

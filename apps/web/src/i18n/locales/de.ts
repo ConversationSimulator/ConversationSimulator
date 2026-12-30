@@ -608,6 +608,21 @@ export const de: LocaleMessages = {
         'Das Zwischenspeichern generierter Sprache beschleunigt wiederholte Sätze. Zwischengespeichertes Audio bleibt auf Ihrem Gerät und wird niemals geteilt.',
       vadNotNeeded:
         'Nicht erforderlich. Ein freihändiges Gespräch hört anhand der Lautstärke zu, und die Geräuschkalibrierung des Mikrofons funktioniert auch ohne.',
+      micTest: {
+        heading: 'Mikrofon testen',
+        description:
+          'Sagen Sie ein paar Worte und sehen Sie, was die App verstanden hat. Die Aufnahme wird auf diesem Computer in Text umgewandelt.',
+        start: 'Testsatz aufnehmen',
+        stop: 'Beenden und prüfen · {{seconds}} s',
+        asking: 'Warten auf das Mikrofon…',
+        checking: 'Wird geprüft…',
+        heard: 'Verstanden: „{{transcript}}“ Sie können Ihre Beiträge sprechen.',
+        nothing: 'Es wurden keine Worte erkannt. Prüfen Sie in den Systemeinstellungen, ob das richtige Mikrofon ausgewählt ist, gehen Sie näher heran und versuchen Sie es erneut.',
+        denied: 'Das Mikrofon ist blockiert. Erlauben Sie es in den Browser- oder Systemeinstellungen und versuchen Sie es erneut.',
+        noMicrophone: 'Es konnte kein Mikrofon geöffnet werden. Prüfen Sie, ob eines angeschlossen ist, und versuchen Sie es erneut.',
+        lost: 'Das Mikrofon wurde getrennt. Schließen Sie eines an und versuchen Sie es erneut.',
+        failed: 'Die Aufnahme konnte nicht in Text umgewandelt werden. Versuchen Sie es erneut; wenn es wieder passiert, kopieren Sie die Diagnose unter Support.',
+      },
     },
     talking: {
       heading: 'Sprechen',
@@ -922,7 +937,7 @@ export const de: LocaleMessages = {
     voiceInvite: {
       heading: 'Sagen Sie es beim nächsten Mal laut',
       description:
-        'Laut üben bringt den größten Fortschritt. Fügen Sie Sprache hinzu — Spracherkennung, Antworten werden vorgelesen, alles verarbeitet auf diesem Gerät (~350 MB Download).',
+        'Laut üben bringt den größten Fortschritt. Fügen Sie Sprache hinzu — Spracherkennung, Antworten werden vorgelesen, alles verarbeitet auf diesem Gerät ({{size}} Download).',
       setupButton: 'Sprache einrichten',
       laterButton: 'Vielleicht später',
     },

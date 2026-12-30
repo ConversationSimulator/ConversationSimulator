@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import Debrief from '../screens/Debrief'
 import type { ScenarioInfo, SessionDebriefResponse } from '@convsim/shared'
+import { readyPlan, voiceJob, voicePlan } from './voiceFixtures'
 
 vi.mock('../api/client', () => ({
   api: {
     generateDebrief: vi.fn(),
+    getVoiceSetup: vi.fn(),
     exportSession: vi.fn(),
     exportTranscriptText: vi.fn(),
     createSession: vi.fn(),
@@ -123,6 +125,10 @@ function ConversationRouteStub() {
   )
 }
 
+function SettingsRouteStub() {
+  return <div>Settings page{useLocation().hash}</div>
+}
+
 function renderDebrief(routeState?: unknown) {
   return render(
     <MemoryRouter initialEntries={[{ pathname: `/debrief/${SESSION_ID}`, state: routeState }]}>
@@ -130,7 +136,7 @@ function renderDebrief(routeState?: unknown) {
         <Route path="/debrief/:sessionId" element={<Debrief />} />
         <Route path="/library" element={<div>Library page</div>} />
         <Route path="/setup/:scenarioId" element={<div>Setup page</div>} />
-        <Route path="/settings" element={<div>Settings page</div>} />
+        <Route path="/settings" element={<SettingsRouteStub />} />
         <Route path="/conversation/:sessionId" element={<ConversationRouteStub />} />
       </Routes>
     </MemoryRouter>,
@@ -139,6 +145,7 @@ function renderDebrief(routeState?: unknown) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockApi.getVoiceSetup.mockResolvedValue({ ok: true, data: voicePlan() })
   // The screens record played packs in localStorage, which setupTests backs with
   // a single in-memory store for the whole file. Clear it so one test's pack
   // ledger cannot push a later test over an unlock threshold.
@@ -917,8 +924,30 @@ describe('Debrief screen', () => {
       fireEvent.click(screen.getByTestId('voice-invite-setup-btn'))
       expect(mockWriteVoiceInviteState).toHaveBeenCalledWith('setup')
       await waitFor(() =>
-        expect(screen.getByText('Settings page')).toBeInTheDocument(),
+        expect(screen.getByText('Settings page#voice')).toBeInTheDocument(),
       )
+    })
+
+    it('states the size the engine reports, not a fixed one', async () => {
+      mockApi.generateDebrief.mockResolvedValue({ ok: true, data: fullDebriefResponse })
+      renderDebrief()
+      expect(await screen.findByTestId('voice-invite-card')).toHaveTextContent('(559 MB download)')
+    })
+
+    it.each([
+      ['voice already works', { ok: true as const, data: readyPlan() }],
+      ['voice cannot be installed here', { ok: true as const, data: voicePlan({ supported: false }) }],
+      ['voice is being installed', { ok: true as const, data: voicePlan({ job: voiceJob() }) }],
+      ['the engine cannot say', { ok: false as const, error: { kind: 'network' as const, message: 'down' } }],
+    ])('is not shown, or used up, when %s', async (_why, answer) => {
+      mockApi.getVoiceSetup.mockResolvedValue(answer)
+      mockApi.generateDebrief.mockResolvedValue({ ok: true, data: fullDebriefResponse })
+      renderDebrief()
+      await screen.findByTestId('summary-section')
+      await waitFor(() => expect(mockApi.getVoiceSetup).toHaveBeenCalled())
+      await act(async () => {})
+      expect(screen.queryByTestId('voice-invite-card')).not.toBeInTheDocument()
+      expect(mockWriteVoiceInviteState).not.toHaveBeenCalled()
     })
 
   })

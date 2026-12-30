@@ -375,6 +375,8 @@ In a **hands-free** conversation you press nothing: the status area in the reply
 
 [voice-setup.md](voice-setup.md#talking-in-a-conversation) describes each step of a hands-free turn.
 
+To find out whether the app can hear you before you start a conversation, open **Settings → Voice output** (full app) and press **Record a test phrase** under **Test your microphone**: it shows the words it heard, or says what went wrong.
+
 If the microphone is the problem, **Voice readiness** shows *permission denied* with *Allow microphone access in your browser or OS settings to use voice input*, and in a conversation the reply box says *Microphone access denied* with a **Try again** button for when you have allowed it. See [platform-notes.md](platform-notes.md) for each system's microphone permission. Errors from voice input and output are in `app.log`.
 
 A `whisper-cli` and a Kokoro server set up by hand ([`runtimes/whisper_cpp/README.md`](../runtimes/whisper_cpp/README.md), [`runtimes/kokoro/README.md`](../runtimes/kokoro/README.md)) still work; with those the rows above read **STT not loaded** and **— not loaded** when the piece is missing.

@@ -274,9 +274,11 @@ describe('Home — status card links', () => {
     await screen.findByText(liText('AI engine: Ready'))
     const settingsLinks = screen
       .getAllByRole('link')
-      .filter((el) => el.getAttribute('href') === '/settings')
+      .filter((el) => el.getAttribute('href')?.startsWith('/settings'))
     // Install model, Import pack, LLM badge, STT badge, TTS badge = 5
     expect(settingsLinks.length).toBeGreaterThanOrEqual(5)
+    // The two voice badges open the section that installs voice.
+    expect(settingsLinks.filter((el) => el.getAttribute('href') === '/settings#voice')).toHaveLength(2)
   })
 
   it('AI engine badge links to the recovery section when offline', async () => {

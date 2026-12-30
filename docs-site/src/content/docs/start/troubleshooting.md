@@ -653,6 +653,10 @@ The repository's
 [voice setup reference](https://github.com/ConversationSimulator/ConversationSimulator/blob/main/docs/voice-setup.md#talking-in-a-conversation)
 describes each step of a hands-free turn.
 
+To find out whether the app can hear you before you start a conversation, open
+**Settings → Voice output** (full app) and press **Record a test phrase** under
+**Test your microphone**: it shows the words it heard, or says what went wrong.
+
 If the microphone is the problem, **Voice readiness** shows *permission
 denied* with *Allow microphone access in your browser or OS settings to use
 voice input*, and in a conversation the reply box says *Microphone access

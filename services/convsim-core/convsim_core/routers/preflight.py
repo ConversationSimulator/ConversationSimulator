@@ -32,6 +32,7 @@ from convsim_core.edition import is_demo, resolve_demo_model_id
 from convsim_core.runtime.sidecar import find_executable
 from convsim_core.services.bundled_model_service import bundled_model_id
 from convsim_core.services.model_manager_service import get_active_config
+from convsim_core.voice import catalog as voice_catalog
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -314,7 +315,9 @@ def _check_packs_seeded(conn) -> CheckResult:
     )
 
 
-async def _check_voice_ready(stt_worker, tts_worker, vad_worker) -> CheckResult:
+async def _check_voice_ready(
+    stt_worker, tts_worker, vad_worker, *, demo: bool = False, installable: bool = True
+) -> CheckResult:
     """Check 7: Optional voice feature readiness — informational, never blocks onboarding."""
     severity, autofix = CHECK_TRIAGE["voice-ready"]
 
@@ -333,10 +336,16 @@ async def _check_voice_ready(stt_worker, tts_worker, vad_worker) -> CheckResult:
     ready: list[str] = []
     issues: list[str] = []
     for label, health in [("STT", stt_h), ("TTS", tts_h), ("VAD", vad_h)]:
-        if isinstance(health, Exception):
-            issues.append(f"{label}: error")
-        elif getattr(health, "status", None) == "ready":
+        if getattr(health, "status", None) == "ready":
             ready.append(label)
+        elif label == "VAD":
+            # No install includes the voice activity model and no conversation
+            # needs it (docs/voice-setup.md), so its absence is not a gap: as a
+            # warning it could never be cleared, even where voice ships with
+            # the app.
+            continue
+        elif isinstance(health, Exception):
+            issues.append(f"{label}: error")
         elif getattr(health, "status", None) == "unavailable":
             issues.append(f"{label}: not installed")
         elif health is not None:
@@ -358,10 +367,17 @@ async def _check_voice_ready(stt_worker, tts_worker, vad_worker) -> CheckResult:
         message=(
             f"Some voice features are unavailable: {'; '.join(issues)}. "
             "Text-only mode is always available."
+            + (" Voice can be installed from any conversation's brief." if demo and installable else "")
         ),
         severity=severity,
         autofix=autofix,
-        fix_action=FixAction(kind="navigate", href="/settings", label="Voice Settings"),
+        # The section that holds Install voice. The demo's Settings has none,
+        # and where there is no engine build there is nothing to install.
+        fix_action=(
+            FixAction(kind="navigate", href="/settings#voice", label="Set up voice")
+            if installable and not demo
+            else None
+        ),
     )
 
 
@@ -430,6 +446,8 @@ async def run_preflight(request: Request) -> PreflightResponse:
             request.app.state.stt_worker,
             request.app.state.tts_worker,
             request.app.state.vad_worker,
+            demo=is_demo(config),
+            installable=voice_catalog.engine_asset() is not None,
         ),
     )
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
-import type { DebriefTurningPoint, DebriefMetrics, SessionDebriefResponse, SessionCreateRequest, LogbookProfile } from '@convsim/shared'
+import type { DebriefTurningPoint, DebriefMetrics, SessionDebriefResponse, SessionCreateRequest, LogbookProfile, VoiceSetupStatus } from '@convsim/shared'
 import { recommendNext } from '@convsim/shared'
 import { api } from '../api/client'
 import type { ApiError } from '../api/errors'
@@ -24,6 +24,7 @@ import { wholeTurnNumbersFor } from '../lib/wholeTurns'
 import { readExport, type TranscriptEvent } from '../lib/sessionExport'
 import RulesReport from '../components/RulesReport'
 import { asLogicReport } from '../lib/logicView'
+import { formatDownloadSize, voiceInstallOffered } from '../lib/voiceInstall'
 
 /** False only when the engine says that the player never sent a message. */
 function playerTookATurn(debrief: SessionDebriefResponse): boolean {
@@ -43,9 +44,25 @@ export default function Debrief() {
   // Reads localStorage so "Maybe later" persists across relaunches. Every
   // conversation is a real-model conversation (issue #473), so no runtime
   // gating is needed here.
-  const [voiceInviteVisible, setVoiceInviteVisible] = useState(
+  const [voiceInvitePending, setVoiceInvitePending] = useState(
     () => readVoiceInviteState() === 'pending'
   )
+  // The invite offers a download, so it needs to know there is one to make:
+  // store builds ship voice, and some computers have no engine build. Until
+  // the engine has said, or if it cannot, the invite waits for a later debrief.
+  const [voicePlan, setVoicePlan] = useState<VoiceSetupStatus | null>(null)
+  useEffect(() => {
+    if (!voiceInvitePending || isDemo) return
+    let cancelled = false
+    void api.getVoiceSetup().then((r) => {
+      if (!cancelled && r.ok) setVoicePlan(r.data)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [voiceInvitePending, isDemo])
+  const voiceInviteVisible =
+    voiceInvitePending && !isDemo && voicePlan !== null && voiceInstallOffered(voicePlan)
 
   const [phase, setPhase] = useState<'loading' | 'loaded' | 'error' | 'transcript_only'>('loading')
   const [debrief, setDebrief] = useState<SessionDebriefResponse | null>(null)
@@ -170,10 +187,10 @@ export default function Debrief() {
   // "Maybe later" buttons overwrite this with 'setup'/'dismissed' when clicked.
   // The demo never renders the invite, so it must not mark it seen either.
   useEffect(() => {
-    if (phase === 'loaded' && voiceInviteVisible && !isDemo) {
+    if (phase === 'loaded' && voiceInviteVisible) {
       writeVoiceInviteState('dismissed')
     }
-  }, [phase, voiceInviteVisible, isDemo])
+  }, [phase, voiceInviteVisible])
 
   // One whole turn is the player's message plus the NPC's reply, and the
   // opening belongs to neither (issue #501 §4). The debrief's own key-moment
@@ -856,7 +873,7 @@ export default function Debrief() {
           )}
 
           {/* Voice invite card — shown once after the first real AI conversation */}
-          {voiceInviteVisible && !isDemo && (
+          {voiceInviteVisible && (
             <div
               data-testid="voice-invite-card"
               role="region"
@@ -872,15 +889,15 @@ export default function Debrief() {
                 🎙️ {t('debrief.voiceInvite.heading')}
               </p>
               <p style={{ margin: '0 0 0.75rem', fontSize: '0.875rem', color: '#a1a1aa', lineHeight: 1.5 }}>
-                {t('debrief.voiceInvite.description')}
+                {t('debrief.voiceInvite.description', { size: formatDownloadSize(voicePlan.download_bytes) })}
               </p>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <button
                   data-testid="voice-invite-setup-btn"
                   onClick={() => {
                     writeVoiceInviteState('setup')
-                    setVoiceInviteVisible(false)
-                    navigate('/settings')
+                    setVoiceInvitePending(false)
+                    navigate('/settings#voice')
                   }}
                   style={{
                     padding: '0.4rem 1rem',
@@ -899,7 +916,7 @@ export default function Debrief() {
                   data-testid="voice-invite-later-btn"
                   onClick={() => {
                     writeVoiceInviteState('dismissed')
-                    setVoiceInviteVisible(false)
+                    setVoiceInvitePending(false)
                   }}
                   style={{
                     padding: '0.4rem 1rem',

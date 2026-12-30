@@ -41,7 +41,7 @@ build-from-source instructions — no pre-built binary download is attempted.
    mkdir -p ~/.convsim/models/stt
    # Example: base English model (~142 MB)
    curl -L -o ~/.convsim/models/stt/ggml-base.en.bin \
-     https://huggingface.co/ggml-org/whisper.cpp/resolve/main/ggml-base.en.bin
+     https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
    ```
 
    Available models (smallest to largest): `tiny.en`, `base.en`, `small.en`, `medium.en`, `large-v3`  
@@ -103,5 +103,5 @@ recoverable `SttError` and the app falls back to text input.
 ## References
 
 - whisper.cpp source: <https://github.com/ggml-org/whisper.cpp>
-- GGML model hub: <https://huggingface.co/ggml-org/whisper.cpp>
+- GGML model hub: <https://huggingface.co/ggerganov/whisper.cpp>
 - OpenAI Whisper paper: <https://arxiv.org/abs/2212.04356>

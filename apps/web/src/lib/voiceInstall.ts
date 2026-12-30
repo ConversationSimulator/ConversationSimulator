@@ -3,7 +3,7 @@
 // Small calculations behind the voice install card
 // (components/VoiceInstallCard.tsx), kept apart from the component so a screen
 // can ask them without importing it.
-import type { VoiceInstallJob } from '@convsim/shared'
+import type { VoiceInstallJob, VoiceSetupStatus } from '@convsim/shared'
 import type { UseVoiceInstall } from '../hooks/useVoiceInstall'
 
 /** A download size the way a store page states it: decimal, rounded. */
@@ -25,6 +25,12 @@ export function jobPercent(job: VoiceInstallJob): number {
   }
   if (total <= 0) return job.status === 'complete' ? 100 : 0
   return Math.min(100, Math.round((done / total) * 100))
+}
+
+/** Whether there is a voice install to suggest: something is missing, it can be fetched, and it is not on its way. */
+export function voiceInstallOffered(status: VoiceSetupStatus): boolean {
+  const installing = status.job?.status === 'pending' || status.job?.status === 'running'
+  return status.supported && !installing && status.components.some((c) => !c.ready)
 }
 
 /**

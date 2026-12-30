@@ -121,3 +121,17 @@ class TestP8VoiceDeferral:
         client, _ = fresh_profile
         checks = client.get("/api/preflight").json()["checks"]
         assert_no_forbidden_in_preflight(checks)
+
+    def test_deferred_voice_has_a_way_back(self, fresh_profile):
+        """The warning leads to the section that installs voice, and looking downloads nothing."""
+        client, _ = fresh_profile
+        plan = client.get("/api/voice/setup").json()
+        assert plan["job"] is None, "Reading the plan must not start an install"
+
+        checks = client.get("/api/preflight").json()["checks"]
+        voice_check = next(c for c in checks if c["id"] == "voice-ready")
+        assert voice_check["status"] == "warn"
+        if plan["supported"]:
+            assert voice_check["fix_action"]["href"] == "/settings#voice"
+        else:
+            assert voice_check["fix_action"] is None

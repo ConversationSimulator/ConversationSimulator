@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Local models
 
-Conversation Simulator requires a local language model to run NPC dialogue. No model weights are bundled with the application. You download exactly what you need, after the app has shown you the model's size and license.
+Conversation Simulator requires a local language model to run NPC dialogue. Store builds include the recommended starter model; builds from source download it. Every other model is a download you choose, after the app has shown you the model's size and license.
 
 Inference happens on your computer, and no prompts, transcripts, or model outputs are sent to any external server during play, unless you point the app at an AI server on another computer yourself: `CONVSIM_OLLAMA_BASE_URL` for Ollama, or `CONVSIM_LLAMA_CPP_BASE_URL` for a llama.cpp server (see [Runtime environment variables](#runtime-environment-variables)). See [privacy.md](privacy.md) for the full data-handling policy and [network-security.md](network-security.md) for how the local-only guarantee is enforced.
 
@@ -14,7 +14,7 @@ shows the recommended model's size and license, and the download starts when
 you click, unless the preflight check finds something to fix first, such as too
 little free disk space (a **Getting things ready** screen then says what it
 is). The recommended model is the registry's `role: starter` entry
-(Qwen3 4B Instruct Q4_K_M) on every machine; it is not chosen by hardware.
+(Qwen3 4B Instruct 2507 Q4_K_M) on every machine; it is not chosen by hardware.
 
 After first-run setup you can switch model in the **AI engine** section of
 **Settings** (Provider and Model, then **Apply**). Its llama.cpp model list
@@ -22,16 +22,14 @@ shows only models the app downloaded (install status `ready`); a GGUF file you
 registered yourself is stored as `complete` and is not listed. The section's
 **Open model manager →** link opens the model manager (**Set up your model**).
 
-A switch to another llama.cpp model or GGUF file does not reach an engine that
-is already running, which it is after **Set me up** and whenever the app starts
-with llama.cpp selected. `POST /api/models/use` starts the engine only when it
-is not answering, and the GGUF path's engine start treats the engine's "already
-running" answer as success. The choice is saved: Settings reports **Provider
-and model updated.** and the Home screen shows the new name. But the engine
-keeps the model it started with, and on the GGUF path the **Model benchmark**
-measures that model too. The new model is used after you quit and reopen the
-app, because the startup autostart tries the saved selection first. If the
-engine is not running, **Apply** starts it with the model you chose.
+A switch to another llama.cpp model or GGUF file loads it (`POST
+/api/models/use`): the engine is stopped and started again on the new file, so
+**Apply** and **Use this file** take as long as the model takes to load. The
+next reply comes from the new model, in a conversation that is already under
+way too. If the engine cannot start with it, for example because it needs more
+memory than is free, the page says so, and the model you had is loaded again
+and stays your choice. If the engine is not running, **Apply** starts it with
+the model you chose.
 
 The model manager offers the same three choices as first-run setup: the
 recommended model, **Use existing Ollama model**, and **Use a local GGUF file**.
@@ -62,7 +60,7 @@ reads **File name** and shows the file name alone.
 
 | Tier | Model | Size | Download at 50 Mbps | Min VRAM | CPU fallback |
 |---|---|---|---|---|---|
-| Starter | Qwen3 4B Instruct Q4_K_M | 2.5 GB | ~7 min | 4 GB | Yes (slow) |
+| Starter | Qwen3 4B Instruct 2507 Q4_K_M | 2.5 GB | ~7 min | 4 GB | Yes (slow) |
 | Standard | Qwen3 8B Instruct Q4_K_M | 5.0 GB | ~13 min | 6 GB | Yes (very slow) |
 | High-quality | Qwen3 14B Instruct Q4_K_M | 9.0 GB | ~24 min | 10 GB | Not practical |
 | High-quality | Mistral Small 3.1 24B Instruct Q4_K_M | 14.3 GB | ~38 min | 16 GB | Not practical |
@@ -72,23 +70,39 @@ reads **File name** and shows the file name alone.
 
 **CPU fallback:** any model can run on CPU without a GPU, but inference is significantly slower — expect anywhere from 30 seconds to a few minutes per turn instead of 1–5 seconds, most of it spent reading the prompt back in. The app waits for a slow turn rather than failing it; see [performance](performance.md#timeout-errors). The Qwen3 4B starter model is the only practical choice for CPU-only machines.
 
-**Partial VRAM fit:** if you have less VRAM than the minimum, llama.cpp can still run the model with a reduced number of GPU-offloaded layers. Inference will be slower but may be acceptable. The app passes no `--n-gpu-layers` to the engine it starts, so the engine's own default decides the split; the **GPU layers** field in **Settings → AI engine** (under **Show advanced engine settings**) is saved but not applied to that engine at this release. See [troubleshooting](troubleshooting.md#low-vram-or-slow-inference).
+**Partial VRAM fit:** if you have less VRAM than the minimum, llama.cpp can still run the model with some of its layers on the graphics card and the rest on the processor. Inference will be slower but may be acceptable. The app passes no `--n-gpu-layers` to the engine it starts, so the engine fits the layers to the card's free memory itself, sized for the explicit context the app passes. A number in the **GPU layers** field (**Settings → AI engine**, under **Show advanced engine settings**) is passed the next time the engine starts and turns that fit off. See [troubleshooting](troubleshooting.md#low-vram-or-slow-inference).
 
 The engine the app starts runs with one slot, the context size from the model's registry entry (8 192 tokens unless the entry says otherwise), a 256-token batch and a 1 GiB prompt cache. See [runtime-adapters.md](runtime-adapters.md) for how those settings are passed and overridden.
+
+### Graphics card
+
+Windows and Linux builds ship two llama.cpp engines: the CPU build and the Vulkan build, which runs on NVIDIA, AMD and Intel graphics through the driver's own Vulkan support (issue #530). **Settings → Graphics card** says which one is writing the replies and offers three choices:
+
+| Choice | What it does |
+|---|---|
+| **Automatic** (default) | Asks the Vulkan engine which devices it can use (`llama-server --list-devices`) and uses the graphics card when it lists a separate (discrete) one. Built-in graphics alone, or no card, uses the processor: built-in chips speed up reading the conversation but not reliably writing the reply. |
+| **Graphics card** | Uses the Vulkan engine on any card it lists, built-in graphics included. |
+| **Processor only** | Never starts the Vulkan engine. The CPU engine never loads the Vulkan backend or touches the graphics driver. |
+
+A choice takes effect at once: the AI model restarts with it. On macOS there is one engine, which uses Metal, so the section only says so.
+
+**When the graphics card fails, the processor takes over.** The app falls back to the CPU engine when the Vulkan engine cannot list its devices, cannot load the model, fails a short check request, gives the wrong answer to it (the check asks it to continue *1, 2, …, 8,* at temperature 0 with no grammar, because a broken driver can load and run and still produce garbage), or stops during a conversation — in which case the turn in flight is sent again to the processor and recorded once, as long as none of its words had reached the screen yet. The app then says so once, in a strip at the top of the window, and remembers the failure against the graphics card, its driver version and the engine, so it does not try the card again at every start. Updating the graphics driver clears the record by itself; **Try the graphics card again** in **Settings → Graphics card** clears it at once and restarts the AI model on the card.
+
+On this project's reference laptop (RTX 4080 Laptop GPU, Core i9-14900HX), the starter model read a 3 000-token prompt at about 3 500 tokens/s on the Vulkan engine against about 100 on the CPU engine, and wrote at about 92 tokens/s against 15. The very first reply after the Vulkan engine's first-ever start is slower, because the graphics driver compiles the engine's shaders once (about 12 seconds on that laptop) and keeps them for later starts. Measurements on more hardware are tracked in #532.
 
 ---
 
 ## Recommended models
 
-The app's screens install only the starter model. The other three are in the registry, but to use one at this release you download its file yourself (the registry lists the pinned URL and SHA-256) and select it as a [custom GGUF model](#using-a-custom-gguf-model). A file selected that way is not matched to its registry entry, so the engine starts it with the default 8 192-token context, not the context length listed below. If the engine is already running, as it is after **Set me up**, the new file is used after you quit and reopen the app (see [How the model manager works](#how-the-model-manager-works)).
+The app's screens install only the starter model. The other three are in the registry, but to use one at this release you download its file yourself (the registry lists the pinned URL and SHA-256) and select it as a [custom GGUF model](#using-a-custom-gguf-model). A file selected that way is not matched to its registry entry, so the engine starts it with the default 8 192-token context, not the context length listed below, and its conversations are sent at temperature 0.8 and top-p 0.95 instead of the entry's `temperature_default` and `top_p_default`, which a model the app installed is sent at. If the engine is already running, as it is after **Set me up**, the new file is used after you quit and reopen the app (see [How the model manager works](#how-the-model-manager-works)).
 
-### Qwen3 4B Instruct Q4_K_M — starter
+### Qwen3 4B Instruct 2507 Q4_K_M — starter
 
 - **License:** Apache-2.0
 - **Size:** 2.5 GB — about 7 minutes on a 50 Mbps connection
 - **Best for:** machines with 4–6 GB VRAM, or CPU-only installs
 - **Context length:** 8 192 tokens
-- **Notes:** Fastest model in the registry. Suitable for all text-only scenarios. NPC responses may be shorter and less contextually rich than larger models.
+- **Notes:** Fastest model in the registry. Suitable for all text-only scenarios. NPC responses may be shorter and less contextually rich than larger models. This is the non-thinking instruct release of Qwen3 4B; it replaced the hybrid Qwen3 4B as the starter in v0.4, after the demo-gate replays found it more coherent in all five demo conversations (issue #580). An install of the earlier starter keeps working.
 
 ### Qwen3 8B Instruct Q4_K_M — standard
 
@@ -177,12 +191,12 @@ folder that **Settings → Local folders** shows. On Linux, for example:
 
 ```bash
 # macOS / Linux
-shasum -a 256 ~/.local/share/com.outrightmental.convsim/models/llm/qwen3-4b-instruct-q4_k_m.gguf
+shasum -a 256 ~/.local/share/com.outrightmental.convsim/models/llm/qwen3-4b-instruct-2507-q4_k_m.gguf
 ```
 
 ```powershell
 # Windows PowerShell
-Get-FileHash "$env:LOCALAPPDATA\com.outrightmental.convsim\models\llm\qwen3-4b-instruct-q4_k_m.gguf" -Algorithm SHA256
+Get-FileHash "$env:LOCALAPPDATA\com.outrightmental.convsim\models\llm\qwen3-4b-instruct-2507-q4_k_m.gguf" -Algorithm SHA256
 ```
 
 On macOS the folder is `~/Library/Application Support/com.outrightmental.convsim/models/llm/`.
@@ -204,7 +218,7 @@ To use a GGUF file you obtained independently:
    A leading `~` is not expanded.
 3. Click **Use this file**. A short **Model benchmark** runs before **Continue to Home**.
 
-On first launch the engine is not running yet, so it starts with your file before the benchmark. You can also choose a file later from the model manager (**Settings → AI engine → Open model manager →**, then **Use a local GGUF file**). If the engine is already running then, it keeps its current model, the benchmark measures that model, and your file is used after you quit and reopen the app.
+On first launch the engine is not running yet, so it starts with your file before the benchmark. You can also choose a file later from the model manager (**Settings → AI engine → Open model manager →**, then **Use a local GGUF file**). If the engine is already running then, it is started again with your file, in place of the model it had.
 
 The app stores the path and uses the file where it is; it does not copy it. It loads the file without checksum verification, because only registry-managed models have known checksums. Ensure you have the right to use the model under its license; the application cannot verify the license of a user-supplied file.
 

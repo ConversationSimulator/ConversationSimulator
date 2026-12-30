@@ -29,6 +29,39 @@ export const FULL_APP_STEAM_APP_ID = 4963030
 export const FULL_APP_STEAM_URL =
   `https://store.steampowered.com/app/${FULL_APP_STEAM_APP_ID}/Conversation_Simulator/`
 
+/** The paid base app on the Microsoft Store. */
+export const FULL_APP_MSSTORE_PRODUCT_ID = '9NTNF4X3GQ95'
+export const FULL_APP_MSSTORE_URL = `https://apps.microsoft.com/detail/${FULL_APP_MSSTORE_PRODUCT_ID}`
+
+/**
+ * The store this build is sold through, baked in as VITE_CONVSIM_STORE by the
+ * store's build lane: Steam unless a lane says otherwise. A demo sold through
+ * one store must send players to the full game in that same store — a store
+ * does not accept a listing that points buyers at another.
+ */
+export type Store = 'steam' | 'microsoft-store' | 'mac-app-store'
+
+export function buildStore(): Store {
+  const raw = (import.meta.env.VITE_CONVSIM_STORE ?? '').toString().trim().toLowerCase()
+  if (raw === 'microsoft-store' || raw === 'mac-app-store') return raw
+  return 'steam'
+}
+
+/** Where the demo's "Get the full game" goes, and the store's name for the button. */
+export function fullAppLink(store: Store = buildStore()): { url: string; storeName: string } {
+  const override = (import.meta.env.VITE_FULL_APP_URL ?? '').toString().trim()
+  switch (store) {
+    case 'microsoft-store':
+      return { url: override || FULL_APP_MSSTORE_URL, storeName: 'Microsoft Store' }
+    case 'mac-app-store':
+      // The App Store address exists only once the app record does; the lane
+      // passes it in. Until then the site, which lists every store.
+      return { url: override || 'https://www.conversationsimulator.com/', storeName: 'App Store' }
+    default:
+      return { url: FULL_APP_STEAM_URL, storeName: 'Steam' }
+  }
+}
+
 /** Edition baked into this bundle, or null when the build did not say. */
 export function buildEdition(): Edition | null {
   const raw = (import.meta.env.VITE_CONVSIM_EDITION ?? '').toString().trim().toLowerCase()
@@ -41,6 +74,10 @@ export interface EditionState {
   edition: Edition
   /** What the engine reports the demo exposes; null until known or in the full app. */
   demo: DemoInfo | null
+  /** The conversations Home opens on, in display order; null until the engine has said. */
+  featuredScenarioIds: string[] | null
+  /** The recommended model's registry id when it came with the install (store builds); null otherwise. */
+  bundledModelId: string | null
   /** Where `edition` came from — useful for diagnostics and tests. */
   source: 'build' | 'server' | 'default'
 }
@@ -48,8 +85,8 @@ export interface EditionState {
 function initialState(): EditionState {
   const built = buildEdition()
   return built
-    ? { edition: built, demo: null, source: 'build' }
-    : { edition: 'full', demo: null, source: 'default' }
+    ? { edition: built, demo: null, featuredScenarioIds: null, bundledModelId: null, source: 'build' }
+    : { edition: 'full', demo: null, featuredScenarioIds: null, bundledModelId: null, source: 'default' }
 }
 
 /**
@@ -60,6 +97,10 @@ function initialState(): EditionState {
 export function reconcileEdition(state: EditionState, health: HealthResponse): EditionState {
   const serverEdition = health.edition ?? 'full'
   const demo = health.demo ?? null
+  // An older core named them for the demo only.
+  const featuredScenarioIds = health.featured_scenario_ids ?? demo?.scenario_ids ?? null
+  // v0.4.13's core reported only the demo's flag.
+  const bundledModelId = health.bundled_model_id ?? (demo?.model_bundled ? demo.model_id : null)
   if (state.source === 'build') {
     if (serverEdition !== state.edition) {
       // eslint-disable-next-line no-console
@@ -68,9 +109,15 @@ export function reconcileEdition(state: EditionState, health: HealthResponse): E
           'Set CONVSIM_EDITION and VITE_CONVSIM_EDITION to the same value.',
       )
     }
-    return { ...state, demo: state.edition === 'demo' ? demo : null }
+    return { ...state, demo: state.edition === 'demo' ? demo : null, featuredScenarioIds, bundledModelId }
   }
-  return { edition: serverEdition, demo: serverEdition === 'demo' ? demo : null, source: 'server' }
+  return {
+    edition: serverEdition,
+    demo: serverEdition === 'demo' ? demo : null,
+    featuredScenarioIds,
+    bundledModelId,
+    source: 'server',
+  }
 }
 
 // A sentinel (rather than a default value) so `useEdition()` outside a
@@ -119,6 +166,17 @@ export function EditionProvider({ children }: { children: ReactNode }) {
 export function useEdition(): EditionState {
   const ctx = useContext(EditionContext)
   return ctx ?? initialState()
+}
+
+/** The recommended model's id when it came with the install, so nothing is downloaded for it. */
+export function useBundledModelId(): string | null {
+  return useEdition().bundledModelId
+}
+
+/** True when this demo's AI model came with the install, so nothing is downloaded for it. */
+export function useDemoModelBundled(): boolean {
+  const { edition, demo, bundledModelId } = useEdition()
+  return edition === 'demo' && bundledModelId != null && bundledModelId === demo?.model_id
 }
 
 /** True when this is the Steam Next Fest demo edition. */

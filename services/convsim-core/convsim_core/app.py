@@ -19,17 +19,22 @@ from convsim_core.logging_setup import configure_logging
 from convsim_core.origins import TAURI_WEBVIEW_ORIGINS
 from convsim_core.packs.seeder import seed_official_packs
 from convsim_core.paths import legacy_convsim_dir, platform_data_root
-from convsim_core.routers import cloud_settings as cloud_settings_router, diag as diag_router, health, logbook as logbook_router, models as models_router, packs as packs_router, performance as performance_router, preflight as preflight_router, session_ws as session_ws_router, privacy as privacy_router, relationship_memory as relationship_memory_router, runtime_settings as runtime_settings_router, scenarios as scenarios_router, sessions as sessions_router, settings as settings_router, setup as setup_router, setup_install as setup_install_router, sidecar as sidecar_router, stt as stt_router, tts as tts_router, vad as vad_router, workbench as workbench_router, workshop as workshop_router
+from convsim_core.routers import cloud_settings as cloud_settings_router, diag as diag_router, health, logbook as logbook_router, models as models_router, packs as packs_router, performance as performance_router, preflight as preflight_router, session_ws as session_ws_router, privacy as privacy_router, relationship_memory as relationship_memory_router, runtime_settings as runtime_settings_router, scenarios as scenarios_router, sessions as sessions_router, settings as settings_router, setup as setup_router, setup_install as setup_install_router, sidecar as sidecar_router, stt as stt_router, tts as tts_router, vad as vad_router, voice_setup as voice_setup_router, workbench as workbench_router, workshop as workshop_router
 from convsim_core.runtime import build_runtime
 from convsim_core.runtime.sidecar import LlamaCppSidecar
 from convsim_core.runtime.kokoro_sidecar import KokoroSidecar
 from convsim_core.runtime.supervisor import ProcessSupervisor
+from convsim_core.scenario_logic import compile_in_background
 from convsim_core.services.session_events import SessionEventBus
+from convsim_core.services.speech_jobs import SpeechRegistry
 from convsim_core.storage.database import Database
 from convsim_core.storage.repositories.settings_repo import load_settings
 from convsim_core.stt import build_stt_worker
 from convsim_core.tts import build_tts_worker
 from convsim_core.vad import build_vad_worker
+from convsim_core.voice.jobs import VoiceInstallManager
+from convsim_core.voice.layout import VoiceLayout
+from convsim_core.voice.workers import apply_voice_workers
 
 
 # Origins the packaged Tauri desktop shell serves its web UI from. Defined once
@@ -95,6 +100,10 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         # crash can never leave a session unable to accept a turn.
         app.state.session_bus = SessionEventBus()
         app.state.turn_locks = {}                    # session_id → asyncio.Lock
+        # Replies whose audio is still being synthesised (issue #533): the
+        # turn answers with the words, and each sentence's audio is collected
+        # from here as it becomes ready.
+        app.state.speech = SpeechRegistry()
         app.state.app_settings = load_settings(db.connection(), config.data_dir, config.log_dir)
         # Boot with the user's persisted runtime selection (written by
         # /api/models/use and the setup pipeline) rather than the static config
@@ -106,11 +115,20 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         )
 
         app.state.runtime = build_runtime(
-            resolve_startup_runtime_id(db.connection(), config.runtime_id)
+            resolve_startup_runtime_id(db.connection(), config.runtime_id, config)
         )
         app.state.stt_worker = build_stt_worker(config.stt_worker_id)
         app.state.tts_worker = build_tts_worker(config.tts_worker_id)
         app.state.vad_worker = build_vad_worker(config.vad_worker_id)
+        # One-click voice (convsim_core/voice). If the player has installed it,
+        # the default STT/TTS workers above give way to the built-in engine;
+        # the manager re-applies that the moment an install finishes, so voice
+        # switches on without a restart.
+        app.state.voice_install = VoiceInstallManager(
+            VoiceLayout(config.voice_dir),
+            on_installed=lambda: apply_voice_workers(app),
+        )
+        apply_voice_workers(app)
         sidecar = LlamaCppSidecar(log_dir=config.log_dir)
         app.state.sidecar = sidecar
         kokoro_sidecar = KokoroSidecar(log_dir=config.log_dir)
@@ -142,6 +160,17 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
             import logging as _logging
 
             _logging.getLogger(__name__).warning("Model registry seeding failed: %s", _exc)
+        # A demo build's shipped model can disappear (the demo was uninstalled) or
+        # move (the Steam library was). After the registry seeding above, which
+        # holds the checksum a record must match, and before any model is loaded.
+        try:
+            from convsim_core.services.bundled_model_service import reconcile_bundled_records
+
+            reconcile_bundled_records(db.connection(), config)
+        except Exception as _exc:  # noqa: BLE001 - bookkeeping must not block startup
+            import logging as _logging
+
+            _logging.getLogger(__name__).warning("Bundled model check failed: %s", _exc)
         # Re-drive any one-click install pipeline that a crash/kill left mid-flight
         # so the download resumes from its .part offset instead of freezing.
         setup_install_router.resume_orphaned_jobs(app)
@@ -149,7 +178,13 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         # background so the first conversation after a restart works without
         # a manual step. Failures are logged; health endpoints stay truthful.
         schedule_startup_autostart(app)
+        # The rules read what people say with patterns nobody needs until someone
+        # speaks. They are compiled from here, behind whatever the app asks for
+        # first, so that neither its window nor the first reply waits for them.
+        compile_in_background()
         yield
+        await app.state.speech.shutdown()
+        await app.state.voice_install.shutdown()
         await supervisor.stop_all()
         db.close()
 
@@ -182,6 +217,9 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
     app.include_router(stt_router.router)
     app.include_router(tts_router.router)
     app.include_router(vad_router.router)
+    # Open in the demo too: voice is the one extra download a demo player may
+    # choose (docs/steam-next-fest-demo.md).
+    app.include_router(voice_setup_router.router)
     app.include_router(packs_router.router)
     app.include_router(scenarios_router.router)
     app.include_router(sessions_router.router)

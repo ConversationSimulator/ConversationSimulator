@@ -41,58 +41,72 @@ other two answers, or no answer, keep plain wording. You can change it at any
 time under **Settings → Wording**, and in the full app the debrief of the
 **First Words** tutorial asks the question once more.
 
-Click **Set me up**. The card shows the model's download size and license
-before you click. The app first checks that it can write to its data folder and
-that the disk has room for the model; if either needs your attention it shows
-**Getting things ready**, otherwise the download starts. The **Setting up your
-AI** screen lists each installation stage under an overall progress bar, and
-while the model downloads it explains how to play and previews your first
-missions. **Cancel and go home** stops the install.
+Click **Set me up**. The card shows the model's size and license before you
+click, and says whether the model is included or downloads. The app first checks
+that it can write to its data folder and that the disk has room for the model;
+if either needs your attention it shows **Getting things ready**, otherwise
+setup starts: it downloads the model, or, where the model came with the app,
+checks the file and starts it. The **Setting up your AI** screen lists each
+installation stage under an overall progress bar, and meanwhile explains how to
+play and previews your first missions. **Cancel and go home** stops the install;
+Home then offers the step that is missing.
 
-When every stage is done, the app opens the **Scenario Library**. The demo
-opens its Home screen instead.
+When every stage is done, the app opens **Home**, which starts with
+conversations to pick from.
 
-The recommended model is **Qwen3 4B Instruct Q4_K_M** (2.5 GB, Apache-2.0). The
+The recommended model is **Qwen3 4B Instruct 2507 Q4_K_M** (2.5 GB, Apache-2.0). The
 model registry gives 4 GB of GPU memory as its minimum, and it also runs on the
-CPU alone, more slowly. No internet connection is needed after this one-time
-download. To use Ollama or your own GGUF file instead, expand **Advanced: use
-Ollama or a local GGUF file** on the welcome screen. The demo installs its one
+CPU alone, more slowly. Store builds include it. A build from source downloads
+it once, and needs no internet connection after that. To use Ollama or your own
+GGUF file instead, expand **Advanced: use Ollama or a local GGUF file** on the
+welcome screen. The demo installs its one
 model and has no **Advanced** option. See [local-models.md](local-models.md)
 for all available models and hardware recommendations.
 
 ### The Home screen
 
+Home opens on **Start a conversation**: five conversations that are good ones to
+begin with. Each has a **Start** button that opens its brief, and a last tile
+opens the whole Scenario Library. The demo opens on the same five, as **Your
+five conversations**.
+
+If no model is ready, for example because you left setup with **Cancel and go
+home**, Home asks for the missing step first. Where the model came with the app
+that is **One step and you're in**: **Get it ready →** checks the file, starts
+the model and brings you back to Home. Where it did not, it is **No model
+configured**, with a choice between a downloaded model and Ollama; the demo says
+**One download and you're in** and offers **Install the demo model →**.
+
 Home's **Status** panel lists the **AI engine** and the **AI model**. Each shows
 a green badge once it is ready, and the AI model badge shows the model's name.
 If Home cannot reach the engine it shows **The conversation engine is not
-responding** with a **Restart the app** button; if the engine reported an error
-it shows the error with **Restart conversation engine**. See
-[troubleshooting](troubleshooting.md) if the problem persists.
+responding** with a **Restart the app** button. If the AI engine could not
+start or has stopped, **The AI engine is not running** appears above the
+conversations, with the reason and **Start it again**. Any other error is shown
+with **Restart conversation engine**. See [troubleshooting](troubleshooting.md)
+if the problem persists.
 
 ---
 
 ## 3. Choose a scenario
 
-The Scenario Library lists each installed pack with its scenarios, under a
-search box and filters. You can also reach it from Home with **Start a
-scenario**, or with **Scenarios** in the header. Click **Launch** on a scenario
-to open its brief.
-
-Some scenarios to get started:
+Click **Start** on one of the five conversations on Home:
 
 | Pack | Scenario | What it practices |
 |---|---|---|
 | Job Interview Basics | The Behavioral Interview | Specific, structured answers using the STAR method |
 | Everyday Negotiation | The Used Car Deal | Anchoring early, citing your research, closing a fair deal |
+| Difficult Conversations | Making the Case | Asking for a raise with a result, a number and what the number is based on |
+| Dating — Confidence & Boundaries | The Coffee Cart | Getting a real conversation going before you ask someone out |
 | Language Café | Coffee at Café Sol | Ordering and small talk in Spanish |
-| Difficult Conversations | The Feedback Conversation | Honest, specific feedback to a peer that keeps the working relationship intact |
 
-**In the demo** there is no library. Home lists **Your five conversations**:
-The Behavioral Interview, The Used Car Deal, Making the Case (Difficult
-Conversations), The Coffee Cart and Coffee at Café Sol. Each card has a
-**Start** button that opens the brief. If the demo's model is not installed
-yet, Home first shows **One download and you're in** with **Install the demo
-model →**.
+The **Scenario Library** has all of them. Open it with the last tile on Home or
+with **Scenarios** in the header. It lists each installed pack with its
+scenarios, under a search box and filters; **Launch** on a scenario opens its
+brief.
+
+**In the demo** there is no library: the five conversations on Home are all of
+it.
 
 ---
 
@@ -104,6 +118,26 @@ objective**: the scenario's goals as a numbered list. Under them a row of facts
 gives **You play**, **Estimated length**, **Turn limit**, **Content rating** and
 **Voice**.
 
+Under the situation, **How this is decided** states the scenario's rules. A
+conversation here is not decided by the character's mood: each scenario
+declares rules, and the app plays them and keeps the score while the model
+plays the character. The brief shows as much of them as you are meant to know
+going in:
+
+- the rules in a sentence or two;
+- **Where it starts**, in a negotiation: the figure the other person opens at
+  (or **Nothing yet**), and **Your target**;
+- **What you know going in**: the facts both sides argue from, such as the list
+  price and what comparable cars sell for;
+- **How it runs**, where the conversation moves through steps, and **On the
+  menu**, with prices, where it keeps a bill;
+- **What counts**: the things the rules look for. One marked **needed** has to
+  happen for a good ending, and one marked *2 times* has to happen twice.
+
+What the scenario keeps back is not here: the other person's limit, the steps
+they have to give, and anything that would end the conversation against you.
+You find those by talking, and the debrief shows them afterwards.
+
 Next come the two decisions that change the conversation:
 
 - **Difficulty**: how the character will behave. Each level says what it does
@@ -114,7 +148,11 @@ Next come the two decisions that change the conversation:
 
 **Session setup** groups the mechanical settings in one quieter card: **Input
 mode**, **Audio output**, **Language**, **Privacy** and an optional **Variation
-seed**. Under **Privacy**, **Save transcript locally** keeps the transcript for
+seed**. Once voice is installed, **Hands-free voice** is the input mode chosen
+for you and is marked **recommended**; **Push-to-talk voice** and **Text only**
+are the other two. Until then the voice modes read **Not installed**, each with
+a button that installs voice from the brief. Under **Privacy**, **Save
+transcript locally** keeps the transcript for
 the debrief, and **Show the conversation meters** is on wherever the scenario
 allows meters. Beside the cards, **Runtime readiness** shows whether the model
 and the voice services are loaded, followed by **What this practises** and the
@@ -142,6 +180,9 @@ The conversation screen shows, from the top:
   any: one bar per meter on a scale of 0 to 100, each marked with how far the
   last turn moved it, for example *▲ +5 this turn*. The panel notes that the
   meters are not moods.
+- **What decides this**, in every scenario that has rules: where the rules
+  stand, kept by the app turn by turn. See
+  [What decides this](#what-decides-this) below.
 - The transcript. The character's first line is labelled **Opening**, because
   it comes before the first exchange. After that each exchange is labelled
   **Turn N**: one turn is your message plus the reply to it, so both carry the
@@ -180,6 +221,68 @@ message until the scene has updated. Either way the screen says **Session
 ended.** with the outcome, and offers **Generate debrief** and **Back to
 library** (**Back to home** in the demo).
 
+### What decides this
+
+The **What decides this** panel is the app's own record, not the model's. It
+sits beside the conversation, under the name of the person you are talking to
+(above the transcript in a narrow window), and stays in view while the page
+scrolls. It is brought up to date with every reply, and it shows only what has
+been said out loud:
+
+- **On the table**, in a negotiation: the other person's figure, **Your
+  offer** (**None yet** until you make one) and **Your target**. A last offer
+  is marked **Final offer**, and once you agree the panel shows **Agreed**
+  with the figure. The app reads the amounts and does the comparing: an offer
+  of $12,000 against a price of $15,500 is $3,500 lower, whatever the model
+  would have made of it, and the character is told so before they answer.
+- **The bill**, where you order things: each item, its amount and the
+  **Total**, added up by the app from the scenario's price list.
+- **Where you are**, where the conversation runs in steps: *Step 2 of 4* with
+  the step's name, and the list of steps with the current one marked.
+- **What counts**: each thing the rules look for, ticked when you have done it
+  and lit for a moment on the turn that earned it. Something needed more than
+  once shows *1 of 2*.
+- **Show the rules** opens the rules in a sentence, the facts you went in
+  knowing and, in a scenario with a bill, the menu.
+
+When the rules reach a verdict the panel states it in the scenario's own
+words, for example **A fair deal**, with what ended the conversation or what
+was still missing if it went against you. The panel is shown whether or not
+the meters are: the meters are how the character feels, and this is how the
+conversation is decided.
+
+### Talking instead of typing
+
+With **Hands-free voice** you press nothing. The status area in the reply box
+stays at the bottom of the window, so it is on screen wherever the page is
+scrolled to, and it says whose turn it is:
+
+- **Your turn**: your microphone is on. Just talk. The first time, the app asks
+  you to turn the microphone on; after that it opens by itself.
+- While you speak it reads **Hearing you**. When you stop, a ring and a timer
+  count the quiet up to the wait, for example *1.4 s / 3 s*. Speak again and
+  the count starts over, so a pause to think does not send half a sentence.
+  When it fills, your words are sent. **Send now** (or **Enter**) sends at once
+  and **Start over** discards what you said.
+- From then until the other person has finished thinking and speaking, the
+  status names whose turn it is (for example *Ray's turn*) and the microphone
+  button reads **Mic locked**. Your microphone is off, so you cannot talk over
+  the reply by accident, and it opens by itself when they finish.
+
+The wait is 3 seconds unless you choose another (2, 3, 4 or 5 seconds) under
+**Listening settings** in the reply box, or in Settings (**Voice output →
+Talking**; **Talking** in the demo). **Check my words before sending**, in the
+same place in Settings, shows what was heard and sends it only when you say
+so. Typing still works at any time: listening pauses while there is text in
+the reply box.
+
+With **Push-to-talk voice** you hold the microphone button, or **Space** when
+you are not typing, speak, and let go; your words are sent as soon as they are
+transcribed. It is the only mode in which you can cut in while the other
+person is speaking. See
+[Troubleshooting](troubleshooting.md#voice-unavailable) if the microphone does
+not behave as you expect.
+
 ### Leaving and coming back
 
 You do not have to finish a conversation in one sitting. While a conversation
@@ -214,6 +317,15 @@ debrief…**, then the **Session Debrief** shows:
 - The scenario, the number of turns, an overall score where the scenario's
   rubric gives one, and the outcome.
 - **Summary**.
+- **How this was decided**, in every scenario that has rules: the record the
+  app kept while you talked. It gives the verdict in the scenario's words; the
+  rules in plain language; **Turn by turn**, what each of your turns put
+  forward and what it earned; **What the rules were looking for**, with the
+  turn each thing was found on and whether fixed rules or the model recognised
+  it; and, in a negotiation, **The figures**, including the ones marked *kept
+  back until now*: the steps there were to give, the last offer there was, the
+  figure the other person would never go past, and what a deal left on the
+  table.
 - **Scorecard**: a score out of 100 for each rubric dimension, where the
   scenario defines them.
 - **Telemetry**: talk ratio, words per turn and questions asked, and
@@ -224,6 +336,9 @@ debrief…**, then the **Session Debrief** shows:
   time**, where the debrief has them.
 - The **Transcript**, numbered as on the conversation screen: **Opening**, then
   **Turn N**, with the character's mood under each reply.
+
+If you end a conversation before saying anything, the debrief says there is
+nothing to score or review, and gives no score.
 
 If the debrief came from a template rather than the model, a notice at the top
 says so.

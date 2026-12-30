@@ -21,9 +21,10 @@ There are exactly **two ways to get it**:
 
 :::caution[There are no installers to download]
 Conversation Simulator does **not** publish `.dmg`, `.exe`, `.msi`, `.deb`, or
-`AppImage` downloads — not on GitHub, not on our website. Steam is the only
-channel that ships prebuilt binaries. If you find an installer for this app
-anywhere else, it did not come from us.
+`AppImage` downloads — not on GitHub, not on our website. Steam, and on Windows
+the Microsoft Store ($9.99, the same full edition without Steam's achievements,
+Workshop and DLC), are the only channels that ship prebuilt binaries. If you
+find an installer for this app anywhere else, it did not come from us.
 
 The GitHub releases page carries release notes and source tags only. To run the
 free version, build it from source at a release tag (below).
@@ -67,7 +68,7 @@ Check out a **release tag** rather than `main` — tags are the versions we test
 and ship:
 
 ```bash
-git clone https://github.com/outrightmental/ConversationSimulator.git
+git clone https://github.com/ConversationSimulator/ConversationSimulator.git
 cd ConversationSimulator
 git checkout v0.4.0        # latest release tag
 ```
@@ -106,16 +107,16 @@ it shows a **Getting things ready** screen, otherwise the download starts.
   launch, and preparing scenarios.
 - While the model downloads, the same screen explains how to play and previews
   your first scenarios.
-- When all stages complete, the app opens the **Scenario Library**. Pick a
-  scenario to start playing.
+- When all stages complete, the app opens **Home**. Click **Start** on one of
+  the conversations there to begin.
 
 The recommended model is the registry's starter entry, currently
-**Qwen3 4B Instruct Q4_K_M** (2.5 GB, Apache-2.0). It is saved in the
+**Qwen3 4B Instruct 2507 Q4_K_M** (2.5 GB, Apache-2.0). It is saved in the
 `models/llm/` folder under the data folder (see [Data locations](#data-locations)).
 
-No model weights are bundled with the app. The one-time download is the only
-step that requires an internet connection — after it completes, everything works
-offline.
+Store builds include this model, so there is nothing to download. Built from
+source, the app downloads it once; that is the only step that needs an internet
+connection, and everything works offline after it.
 
 Want to use Ollama or a custom model file instead? Expand **Advanced: use
 Ollama or a local GGUF file** on the welcome screen, or see

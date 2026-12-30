@@ -10,8 +10,10 @@ import { useSteamStatus } from '../hooks/useSteamStatus'
 import { announceSessionsChanged } from '../hooks/useResumableSession'
 import RuntimeSettingsPanel from '../components/RuntimeSettingsPanel'
 import ReplySpeedPanel from '../components/ReplySpeedPanel'
+import GraphicsCardPanel from '../components/GraphicsCardPanel'
 import WordingPanel from '../components/WordingPanel'
 import VoiceSettingsPanel from '../components/VoiceSettingsPanel'
+import TalkingSettings from '../components/TalkingSettings'
 import { useTranslation, formatDate, SUPPORTED_LOCALES } from '../i18n'
 import { useScenarios } from '../api/useScenarios'
 import { useUiLanguageLevel } from '../hooks/useUiLanguageLevel'
@@ -108,9 +110,11 @@ export default function Settings() {
   // Demo edition (issue #495): Settings keeps language, transcript saving,
   // local folders, sessions and clear-data — the privacy controls every
   // edition must have (gate F-06) — and reply speed, the one speed control a
-  // player with a fixed curated model has (issue #501 §1). Runtime/model
-  // tiers, voice, Steam Cloud, pack management, NPC memory, system health and
-  // the advanced toggles are full-app depth and are not rendered.
+  // player with a fixed curated model has (issue #501 §1), and the two
+  // controls over how a spoken turn is sent, because the demo speaks too.
+  // Runtime/model tiers, the voice panel, Steam Cloud, pack management, NPC
+  // memory, system health and the advanced toggles are full-app depth and are
+  // not rendered.
   const isDemo = useIsDemo()
 
   const [saveTranscripts, setSaveTranscripts] = useState(() => readPrivacyPref(PRIVACY_KEYS.saveTranscripts, true))
@@ -502,6 +506,22 @@ export default function Settings() {
         <ReplySpeedPanel />
       </section>
 
+      {/* Graphics card or processor (issue #531). In every edition, like reply
+          speed: the demo's first reply is where the card matters most, and a
+          demo player whose card failed needs "Try the graphics card again"
+          too. The panel renders the section, and none at all when the core
+          predates it. */}
+      <GraphicsCardPanel
+        header={
+          <>
+            <SectionHeading>{t('settings.graphicsCard.heading')}</SectionHeading>
+            <p style={{ fontSize: '0.875rem', color: '#a1a1aa', marginBottom: '0.75rem' }}>
+              {t('settings.graphicsCard.description')}
+            </p>
+          </>
+        }
+      />
+
       {/* Runtime settings */}
       {!isDemo && (
       <section style={{ marginBottom: '2rem' }}>
@@ -532,6 +552,19 @@ export default function Settings() {
           description={t('settings.voice.cacheDescription')}
         />
         <VoiceSettingsPanel />
+      </section>
+      )}
+
+      {/* Talking, in the demo. The demo holds the same hands-free
+          conversation as the full app, so its players get the same two
+          controls over it: how long the quiet lasts before their words are
+          sent, and whether they check the words first. In the full app these
+          sit inside the voice panel above, which the demo does not show. They
+          are kept on this computer and call nothing. */}
+      {isDemo && (
+      <section style={{ marginBottom: '2rem' }} data-testid="settings-talking-section">
+        <SectionHeading>{t('settings.talking.heading')}</SectionHeading>
+        <TalkingSettings />
       </section>
       )}
 

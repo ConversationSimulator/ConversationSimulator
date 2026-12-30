@@ -5,9 +5,10 @@ title: Checking In at Hôtel Lumière
 summary: >-
   You have just arrived at a small hotel in Paris. Marie Dupont, the
   receptionist, will handle your check-in and answer questions about the
-  neighbourhood. The target language is French (fr). Difficulty controls
-  language correction: easy = none, normal = light (implicit recasting),
-  hard = explicit correction with practice prompts.
+  neighbourhood. The target language is French (fr). The level sets how your
+  mistakes are handled. Warm-up: never corrected. Standard: the right form
+  turns up in the reply. Hard: one error is pointed out and you try again.
+  Adversarial: no corrections and no hints.
 # Target language first (issue #495): the setup page defaults to the first
 # entry and the demo card labels the conversation with it.
 supported_languages:
@@ -34,9 +35,9 @@ opening:
     Bonjour ! Bienvenue à l'Hôtel Lumière. Vous avez une réservation ?
 goals:
   player_visible:
-    - "Complete the check-in in French (give your name, confirm the room)"
+    - "Check in in French: give the name on your reservation and confirm the room"
     - "Ask at least one question about the hotel or the neighbourhood"
-    - "Use polite forms such as s'il vous plaît and merci"
+    - "Use a polite form: s'il vous plaît or merci"
   hidden:
     - "Marie notes whether the player uses vous correctly as the polite form"
     - "Marie listens for culturally appropriate greetings and leave-taking phrases"
@@ -48,25 +49,38 @@ state:
       max: 100
       default: 50
       visibility: visible
-      max_delta_per_turn: 15
+      max_delta_per_turn: 10
+      description: >-
+        How well Marie and the player understand each other in French. Rises
+        when the meaning gets across; falls when the player is lost or
+        switches to another language.
     confidence:
       min: 0
       max: 100
       default: 40
       visibility: visible
       max_delta_per_turn: 10
+      description: >-
+        How confidently the player uses French. Rises with full sentences and
+        questions of their own; falls with one-word answers.
     repair_count:
       min: 0
       max: 10
       default: 0
       visibility: hidden
       max_delta_per_turn: 1
+      description: >-
+        Times the player has asked Marie to repeat, slow down or explain.
+        Counted by the simulator from the player's own words.
     vocabulary_richness:
       min: 0
       max: 100
       default: 50
       visibility: hidden
       max_delta_per_turn: 10
+      description: >-
+        How varied the player's French is. Rises with words beyond the basics;
+        falls with the same stock phrases.
 difficulty:
   default: standard
   options:
@@ -75,18 +89,32 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: Marie is patient and helps you along, with no corrections, just the check-in.
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: Marie recasts errors in her reply and keeps the check-in moving at a normal pace.
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: Marie points out one error a turn and invites you to say it again, and volunteers less.
+    adversarial:
+      patience: 10
+      volatility: 85
+      disclosure: 10
+      time_pressure: 75
+      label: Adversarial
+      description: "Marie is busy and speaks at full native speed. She volunteers nothing, corrects nothing, and moves the check-in along."
 events:
   - id: comprehension_low
+    label: Marie is making it easier to follow
     when:
       type: variable_below
       variable: comprehension
@@ -98,6 +126,7 @@ events:
       but kind. Do not make the player feel embarrassed.
     repeat: false
   - id: repair_strategy_used
+    label: Marie is happy to say it again
     when:
       type: variable_above
       variable: repair_count
@@ -108,15 +137,20 @@ events:
       continue. This is excellent communicative behaviour to encourage.
     repeat: true
   - id: confidence_building
+    label: Marie is talking more freely with you
     when:
       type: variable_above
       variable: confidence
       threshold: 70
     npc_instruction: >-
-      The player is growing in confidence. Expand the interaction naturally —
-      volunteer a recommendation for a nearby café or museum, or ask a friendly
-      question about the purpose of their visit.
+      The player is growing in confidence. Be a little warmer and more
+      expansive: add a personal touch to what the RULING has you say. Facts
+      about the hotel, and every price, stay exactly as the RULING has them.
     repeat: false
+# How it ends. The check-in runs its stages (logic.stages below) and is a
+# success only if the player gave their name, asked a question and used a polite
+# form: the success condition here never fires on the meter. The failure
+# condition still does: comprehension under its threshold ends it early.
 ending_conditions:
   success:
     type: variable_above
@@ -130,3 +164,188 @@ response_style:
   max_words: 75
   verbosity: moderate
   formality: professional
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Marie checks you in step by step: the name on the reservation, the
+    room, the key and breakfast, your questions. What she tells you about
+    the hotel comes from a fixed sheet, and a good check-in is three things
+    said in French: your name, a question, and a polite word.
+  explain:
+    - "Marie ran the check-in in a fixed order: the name on the reservation, the room, the key and breakfast, then your questions."
+    - "She could not go on until she had a name for the reservation."
+    - "What she told you about the hotel came from a fixed sheet: room 24 on the second floor, three nights, breakfast from 7 to 10 at 12 € a person, checkout by 11, free Wi-Fi. She could not quote any other price."
+    - "The check-in counted as a success only with three things done in French: your name given, at least one question asked about the hotel or the neighbourhood, and s'il vous plaît or merci said."
+    - "Comprehension and Confidence are how the exchange felt. They set how simply Marie speaks. Comprehension under 20 ended the check-in early; nothing else about them decided the outcome."
+  npc_rules:
+    - "Speak French, and always use vous."
+    - "Everything you say about the room, the times and the prices comes from the facts you are given. A price is written in figures with €."
+  facts:
+    - id: room
+      label: La chambre
+      value: chambre 24, au deuxième étage, une chambre double
+    - id: nights
+      label: Le séjour
+      value: trois nuits
+    - id: breakfast
+      label: Le petit-déjeuner
+      value: servi de 7 h à 10 h, dans la salle à côté de la réception
+    - id: breakfast_price
+      label: Prix du petit-déjeuner, par personne
+      value: 12
+      unit: eur
+    - id: checkout
+      label: Le départ
+      value: avant 11 h
+    - id: wifi
+      label: Le Wi-Fi
+      value: gratuit ; le code est sur la carte de la chambre
+    - id: nearby
+      label: Le quartier
+      value: la place des Vosges est à cinq minutes à pied ; le métro Saint-Paul est au bout de la rue
+  moves:
+    - id: gave_name
+      label: Gave the name on the reservation
+      description: >-
+        The player's latest line gives a name for the reservation, in any
+        wording: "Martin", "au nom de Martin", "je m'appelle Sam Martin".
+      detect:
+        phrases:
+          - je m'appelle
+          - mon nom est
+          - mon nom c'est
+          - au nom de
+          - c'est au nom
+        model: true
+    - id: asked_question
+      label: Asked about the hotel or the neighbourhood
+      description: >-
+        The player's latest line asks Marie a question about the hotel or
+        the neighbourhood: breakfast, Wi-Fi, checkout, somewhere to eat,
+        how to get somewhere. Asking her to repeat does not count.
+      detect:
+        phrases:
+          - à quelle heure
+          - où est
+          - où se trouve
+          - où sont
+          - où puis-je
+          - où peut-on
+          - est-ce qu'il y a
+          - y a-t-il
+          - il y a un
+          - il y a une
+          - vous recommandez
+          - vous conseillez
+          - me recommander
+          - me conseiller
+          - c'est loin
+          - combien coûte
+          - c'est combien
+          - quel est le code
+        model: true
+    - id: polite
+      label: Used a polite form
+      detect:
+        phrases:
+          - s'il vous plaît
+          - sil vous plaît
+          - si vous plaît
+          - svp
+          - merci
+          - je vous en prie
+    - id: repaired
+      label: Asked Marie to repeat or slow down
+      detect:
+        phrases:
+          - répéter
+          - répétez
+          - plus lentement
+          - moins vite
+          - je ne comprends pas
+          - je n'ai pas compris
+          - pas compris
+          - que veut dire
+          - qu'est-ce que ça veut dire
+          - comment dit-on
+          - pardon
+    - id: said_goodbye
+      label: Took leave politely
+      detect:
+        phrases:
+          - au revoir
+          - bonne journée
+          - bonne soirée
+          - bonne nuit
+          - à bientôt
+          - à tout à l'heure
+          - à demain
+  stages:
+    - id: reservation
+      label: The reservation
+      instruction: >-
+        Ask for the name on the reservation. If the player's line already
+        gives a name in words of its own, repeat it back and say you are
+        looking for the booking.
+      advance_on: [gave_name]
+      line:
+        - "C'est à quel nom, s'il vous plaît ?"
+        - "Pouvez-vous me donner votre nom, s'il vous plaît ?"
+    - id: the_room
+      label: The room
+      instruction: >-
+        Say you have found the booking, and read it back: a double room for
+        three nights. Ask whether that is right.
+      advance_on: [any_reply]
+      line:
+        - "Voilà, j'ai trouvé votre réservation : une chambre double pour trois nuits. C'est bien ça ?"
+    - id: key_and_breakfast
+      label: Key and breakfast
+      instruction: >-
+        Give the key: room 24, on the second floor. Say when breakfast is
+        served. Then ask whether they have any questions about the hotel or
+        the neighbourhood.
+      advance_on: [any_reply]
+      line:
+        - "Voici votre clé : chambre 24, au deuxième étage. Le petit-déjeuner est servi de 7 h à 10 h. Vous avez des questions sur l'hôtel ou le quartier ?"
+    - id: questions
+      label: Your questions
+      instruction: >-
+        Answer what the guest asked, briefly, from the facts you are given.
+        Then ask whether there is anything else they need.
+      follow_up: >-
+        Answer anything else the guest asked, briefly, from the facts. If
+        they asked nothing, say that everything is in order.
+      advance_on: [said_goodbye, any_reply]
+      after_replies: 2
+      ends: success
+      line:
+        - "Bien sûr. Vous désirez autre chose ?"
+        - "Avec plaisir. Il vous faut autre chose ?"
+  show_stages: true
+  success_requires:
+    - gave_name
+    - asked_question
+    - polite
+  endings:
+    success:
+      label: Checked in
+      text: You checked in, asked what you needed, and did it politely in French.
+      line:
+        - "Très bien. Je vous souhaite un excellent séjour à l'Hôtel Lumière."
+        - "Parfait. Bon séjour parmi nous, et à bientôt !"
+    failure:
+      label: Checked in, but goals missed
+      text: You have your key, but not everything you set out to say was said.
+      line:
+        - "Voilà, tout est en ordre. Bon séjour à l'Hôtel Lumière."
+        - "Tout est prêt. Je vous souhaite un bon séjour."
+  numbers:
+    unit: eur
+    strict_money: true
+    fallback:
+      - "Un instant, je vérifie cela pour vous."
+      - "Je regarde cela tout de suite."
+  meters:
+    repair_count:
+      count: repaired

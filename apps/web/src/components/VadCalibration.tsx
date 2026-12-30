@@ -1,18 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, useEffect, useRef, useCallback } from 'react'
 import type { UseVadReturn, VadSettings } from '../hooks/useVad'
+import { useTranslation } from '../i18n'
+import { HANDS_FREE_WAIT_CHOICES_MS } from '../lib/voicePrefs'
 
 interface VadCalibrationProps {
   vad: UseVadReturn
   stream: MediaStream | null
   onDone: () => void
+  /**
+   * Hands-free: how long the player must be quiet before their words are sent,
+   * and the callback that changes it. The choice is shown when both are given.
+   */
+  waitMs?: number
+  onWaitMsChange?: (ms: number) => void
 }
 
 type Phase = 'ready' | 'countdown' | 'recording' | 'done' | 'error'
 
 const CALIBRATION_SECONDS = 3
 
-export default function VadCalibration({ vad, stream, onDone }: VadCalibrationProps) {
+export default function VadCalibration({ vad, stream, onDone, waitMs, onWaitMsChange }: VadCalibrationProps) {
+  const { t } = useTranslation()
   const [phase, setPhase] = useState<Phase>('ready')
   const [countdown, setCountdown] = useState(CALIBRATION_SECONDS)
   const [settings, setLocalSettings] = useState<VadSettings>(vad.settings)
@@ -98,19 +107,35 @@ export default function VadCalibration({ vad, stream, onDone }: VadCalibrationPr
   }, [stream])
 
   const handleThresholdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const t = Number(e.target.value)
-    setLocalSettings((s) => ({ ...s, threshold: t }))
-    vad.setThreshold(t)
-  }
-
-  const handleSilenceDurationChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const ms = Number(e.target.value)
-    setLocalSettings((s) => ({ ...s, silenceDurationMs: ms }))
-    vad.setSilenceDurationMs(ms)
+    const threshold = Number(e.target.value)
+    setLocalSettings((s) => ({ ...s, threshold }))
+    vad.setThreshold(threshold)
   }
 
   return (
     <div style={panelStyle}>
+      {waitMs !== undefined && onWaitMsChange && (
+        <>
+          <label style={labelStyle}>
+            {t('settings.talking.waitLabel')}
+            <select
+              value={waitMs}
+              onChange={(e) => onWaitMsChange(Number(e.target.value))}
+              style={selectStyle}
+              data-testid="hands-free-wait-inline"
+            >
+              {HANDS_FREE_WAIT_CHOICES_MS.map((ms) => (
+                <option key={ms} value={ms}>
+                  {t('settings.talking.waitOption', { seconds: ms / 1000 })}
+                </option>
+              ))}
+            </select>
+            <span style={sliderHintStyle}>{t('handsFree.controls.waitHint')}</span>
+          </label>
+          <hr style={dividerStyle} />
+        </>
+      )}
+
       <p style={titleStyle}>Noise calibration</p>
 
       {phase === 'ready' && (
@@ -185,22 +210,6 @@ export default function VadCalibration({ vad, stream, onDone }: VadCalibrationPr
         <span style={sliderHintStyle}>← quieter / louder →</span>
       </label>
 
-      <label style={labelStyle}>
-        Auto-stop delay:{' '}
-        <strong>{(settings.silenceDurationMs / 1000).toFixed(1)} s</strong>
-        <input
-          type="range"
-          min={500}
-          max={3000}
-          step={100}
-          value={settings.silenceDurationMs}
-          onChange={handleSilenceDurationChange}
-          style={sliderStyle}
-          aria-label="Auto-stop silence duration"
-        />
-        <span style={sliderHintStyle}>← faster / slower →</span>
-      </label>
-
       <button onClick={onDone} style={doneBtnStyle}>
         Done
       </button>
@@ -255,6 +264,16 @@ const labelStyle: React.CSSProperties = {
 const sliderStyle: React.CSSProperties = {
   width: '100%',
   accentColor: '#2563eb',
+}
+
+const selectStyle: React.CSSProperties = {
+  alignSelf: 'flex-start',
+  padding: '0.3rem 0.5rem',
+  borderRadius: '6px',
+  border: '1px solid #3f3f46',
+  background: '#09090b',
+  color: '#e4e4e7',
+  fontSize: '0.85rem',
 }
 
 const sliderHintStyle: React.CSSProperties = {

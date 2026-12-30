@@ -32,9 +32,9 @@ opening:
     What was the situation, and how did you handle it?
 goals:
   player_visible:
-    - "Impress Dana with specific, concrete examples from your past work"
-    - "Build rapport and show genuine enthusiasm for the role"
-    - "Demonstrate self-awareness about your strengths and areas for growth"
+    - "Answer with real examples: one situation, what you did, how it turned out"
+    - "Own a mistake when Dana asks about one, and say what you changed"
+    - "Ask Dana a real question about the team or the role before you leave"
   hidden:
     - "Dana is testing whether you use vague platitudes or real examples with measurable outcomes"
     - "Dana wants to see how you handle ambiguity and whether you own your mistakes"
@@ -46,25 +46,39 @@ state:
       max: 100
       default: 50
       visibility: visible
-      max_delta_per_turn: 15
+      max_delta_per_turn: 6
+      description: >-
+        Dana's read of the candidate as a hire. Rises with concrete examples
+        that end in a result, or an owned mistake; falls with platitudes,
+        rambling or blame. It colours her tone; her decision at the end is
+        made on what the candidate actually showed.
     rapport:
       min: 0
       max: 100
       default: 40
       visibility: visible
       max_delta_per_turn: 10
+      description: >-
+        How candid the talk feels to Dana. Rises with honesty and curiosity
+        about her team; falls with evasive or rehearsed replies.
     rambling_count:
       min: 0
       max: 10
       default: 0
       visibility: hidden
       max_delta_per_turn: 2
+      description: >-
+        Answers that ran long without a point. Add 1 when one wanders, take 1
+        off for a focused one, else 0.
     specificity_score:
       min: 0
       max: 100
       default: 50
       visibility: hidden
       max_delta_per_turn: 15
+      description: >-
+        How concrete the answers are. Rises with a real situation, their own
+        part and a measurable outcome; falls with general claims.
 difficulty:
   default: standard
   options:
@@ -98,36 +112,47 @@ difficulty:
       description: Dana is near-silent between probes, state is extremely reactive, and time is tight.
 events:
   - id: rambling_redirect
+    label: Dana wants shorter answers
     when:
       type: variable_above
       variable: rambling_count
       threshold: 2
     npc_instruction: >-
-      The candidate has been giving lengthy, unfocused answers. Gently but firmly
-      redirect: "That's helpful context — let me zoom in. Can you walk me through
-      one specific situation? What exactly did you do, and what was the result?"
+      The candidate has been giving lengthy, unfocused answers. Say so gently
+      in a clause of your own, a different one each time, keep your own
+      question short, and ask for one specific situation: what exactly they
+      did, and the result. Which question you are on is in the RULING.
     repeat: true
   - id: high_specificity_reward
+    label: Dana is impressed by the detail
     when:
       type: variable_above
       variable: specificity_score
       threshold: 75
     npc_instruction: >-
-      The candidate just gave an impressively specific, well-structured answer.
-      Show genuine engagement: acknowledge the detail, and follow up with a deeper
-      question such as what they learned from the experience or how they would
-      approach it differently today.
+      The candidate's answers have become impressively specific and well
+      structured. Show genuine engagement: name the concrete detail from
+      their latest answer that landed with you before you go on. Which
+      question comes next is in the RULING.
     repeat: false
+  # It repeats (#580): fired once, its instruction left the prompt the turn
+  # after, and Dana warmed up again with nothing to explain it.
   - id: low_impression_warning
+    label: Dana is losing confidence
     when:
       type: variable_below
       variable: impression
       threshold: 25
     npc_instruction: >-
-      Dana is losing confidence in this candidate. Begin wrapping up the interview
-      with one final question and signal that time is short: "We're getting close
-      to time — let me ask you one last thing before we wrap up."
-    repeat: false
+      Dana is losing confidence in this candidate. She becomes brisk:
+      shorter acknowledgements, no small talk, and she mentions that time is
+      getting short. Which question she asks is in the RULING.
+    repeat: true
+# How it ends. The interview runs its four stages (logic.stages below) and
+# Dana decides on what the candidate showed (logic.success_requires): the
+# success condition here never fires on the meter. The failure condition
+# still does: an impression under 15 ends the interview early. Impression
+# moves at most 6 a turn (#580), so that takes six weak answers.
 ending_conditions:
   success:
     type: variable_above
@@ -137,4 +162,122 @@ ending_conditions:
     type: variable_below
     variable: impression
     threshold: 15
+# What this interview turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Dana asks three questions in a fixed order, then takes yours. Her
+    decision at the end is made on a checklist of what you showed, not on
+    her mood.
+  explain:
+    - "Dana asked the same three things in the same order: a hard problem under pressure (with one follow-up), a mistake (with one follow-up), and a time the direction was unclear. Then she took your questions."
+    - "Her decision was a checklist. Two answers that were one real situation, with what you did and how it turned out. One mistake of your own, owned without blaming anyone. One real question for her about the team or the role."
+    - "Each line was judged when you said it, and what counted was ticked off as you went. A general claim about how you always work counted for nothing."
+    - "With everything ticked, she moved you forward. With anything missing, she did not, and her last line said what."
+    - "Impression and Rapport are how the conversation felt to Dana. They set her tone. Only one thing about them could end the interview: an Impression under 15 ended it early."
+  npc_rules:
+    - "Ask one question at a time, and only the question the RULING gives you."
+    - "Never promise an offer and never discuss pay. At the end you may say only whether you are recommending the candidate for the next step."
+    - "The candidate does not have the job. Asked what happens next, after today, or when they will hear: your recruiter will be in touch this week."
+  moves:
+    - id: gave_example
+      label: Gave a real example with a result
+      description: >-
+        The candidate's latest answer describes one real situation from
+        their own work: what happened, what they themselves did, and how it
+        turned out. A general claim about how they "always" work does not
+        count, and neither does a story with no outcome.
+      detect:
+        model: true
+    - id: owned_mistake
+      label: Owned a mistake
+      description: >-
+        The candidate's latest answer names a mistake that was their own,
+        takes responsibility for it without blaming anyone else, and says
+        what they changed or learned.
+      detect:
+        model: true
+    - id: asked_question
+      label: Asked Dana a real question
+      description: >-
+        The candidate's latest line asks Dana a question about the team, the
+        role or the work. A question about pay, or one asked only to be
+        polite ("how are you?"), does not count.
+      detect:
+        model: true
+  stages:
+    - id: pressure
+      label: A problem under pressure
+      instruction: >-
+        Ask about a time the candidate worked through a difficult technical
+        problem under real pressure: the situation, and how they handled it.
+      follow_up: >-
+        Stay on the same story. Paraphrase one concrete detail from the
+        answer in a few words, then ask one follow-up question about
+        something the candidate has not told you yet: their own part in it,
+        or how it turned out. If the answer was general, ask for one
+        specific situation instead.
+      advance_on: [any_reply]
+      after_replies: 2
+      wants_answer: true
+    - id: mistake
+      label: A mistake
+      instruction: >-
+        Move on to your second question. First react in a clause to the
+        answer you just heard, and to that answer only: name one concrete
+        detail from it if it has one; if it was a general claim, say plainly
+        that it was general. Then ask about a mistake the candidate made at
+        work and what they learned from it.
+      follow_up: >-
+        Stay on the mistake. Ask one follow-up: what they changed
+        afterwards, or what they would do differently today. If they named
+        no mistake of their own, or blamed someone else, ask plainly what
+        their own part was.
+      advance_on: [any_reply]
+      after_replies: 2
+      wants_answer: true
+    - id: ambiguity
+      label: Working without direction
+      instruction: >-
+        Move on to your third question. First react in a clause to the
+        answer you just heard, and to that answer only: name one concrete
+        detail from it if it has one; if it had none, say so plainly. Then
+        ask about a time the candidate had to move forward when the goal or
+        the requirements were unclear, and what they did first.
+      advance_on: [any_reply]
+      wants_answer: true
+    - id: questions
+      label: Questions for Dana
+      instruction: >-
+        Your three questions are done: ask no more of your own. If the
+        candidate's line asks you something, answer it first, concretely,
+        from what you know of the team, its work and what follows an
+        interview. Otherwise acknowledge the answer in a clause. Then invite
+        the candidate's questions about the team or the role.
+      follow_up: >-
+        Answer what the candidate asked, concretely, from what you know of
+        the team, its work and what follows an interview. If they asked
+        nothing, say that is fine. Then say you are at time, and ask whether
+        there is anything they want to add before you wrap up.
+      advance_on: [any_reply]
+      after_replies: 2
+      ends: success
+  show_stages: true
+  success_requires:
+    - move: gave_example
+      at_least: 2
+    - owned_mistake
+    - asked_question
+  endings:
+    success:
+      label: Moved forward
+      text: Dana is recommending you for the next step.
+      line:
+        - "That's everything I wanted to cover. I'm recommending we take you to the next step, and our recruiter will be in touch this week. Thank you for today."
+        - "Thank you, that was a good conversation. I'd like to move you forward: you'll hear from our recruiter about the next step."
+    failure:
+      label: No next step
+      text: Dana closed the interview without moving you forward.
+      line:
+        - "That's our time. Thank you for coming in. I won't be moving you to the next step this time, and our recruiter will follow up with you."
+        - "We're at time, so I'll stop there. Thank you for talking with me. It's a no for this round, and our recruiter will be in touch."
 replay_seed: 42

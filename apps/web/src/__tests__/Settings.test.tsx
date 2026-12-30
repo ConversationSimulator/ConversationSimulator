@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import type { ReplySpeed, SessionCreateRequest } from '@convsim/shared'
 import type { ImportPackResponse } from '../api/client'
@@ -43,6 +43,11 @@ vi.mock('../api/client', () => ({
     putCloudSettings: vi.fn(),
     // NPC relationship memory
     listRelationshipMemory: vi.fn(),
+    // Graphics card or processor (issue #531)
+    getEngineStatus: vi.fn(),
+    markEngineNoticeSeen: vi.fn(),
+    restartEngine: vi.fn(),
+    retryGraphicsCard: vi.fn(),
   },
 }))
 
@@ -90,6 +95,17 @@ const STUB_RUNTIME_SETTINGS = {
     reply_speed: 'balanced' as const,
   },
   requires_restart: false,
+}
+
+const STUB_ENGINE_STATUS = {
+  setting: 'auto' as const,
+  running: 'cpu' as const,
+  available: ['cpu' as const, 'vulkan' as const],
+  device: null,
+  reason: null,
+  devices: [],
+  gpu_failure: { rung: 'load' as const, detail: 'ErrorDeviceLost', device: 'GPU', at: '2026-11-16T10:00:00Z' },
+  notice_pending: false,
 }
 
 const STUB_FOLDERS = {
@@ -182,6 +198,7 @@ beforeEach(() => {
   mockApi.health.mockResolvedValue({ ok: true, data: STUB_HEALTH })
   mockApi.vadHealth.mockResolvedValue({ ok: true, data: STUB_VAD })
   mockApi.listRelationshipMemory.mockResolvedValue({ ok: true, data: { recaps: [], total: 0 } })
+  mockApi.getEngineStatus.mockResolvedValue({ ok: true, data: STUB_ENGINE_STATUS })
   // Stub navigator.permissions so tests don't hang on browser API
   Object.defineProperty(navigator, 'permissions', {
     value: { query: vi.fn().mockResolvedValue({ state: 'granted', addEventListener: vi.fn() }) },
@@ -1148,6 +1165,17 @@ describe('steam cloud sync section', () => {
   })
 })
 
+describe('talking controls in the full app', () => {
+  it('are inside Voice output, once, and not in a section of their own', async () => {
+    await renderSettings()
+    const voice = screen.getByRole('heading', { name: /voice output/i }).closest('section')!
+    await waitFor(() => expect(within(voice).getByTestId('select-hands-free-wait')).toBeInTheDocument())
+    expect(within(voice).getByTestId('toggle-review-before-send')).toBeInTheDocument()
+    expect(screen.getAllByTestId('select-hands-free-wait')).toHaveLength(1)
+    expect(screen.queryByTestId('settings-talking-section')).not.toBeInTheDocument()
+  })
+})
+
 // ── Demo edition (issue #495) ─────────────────────────────────────────────────
 
 describe('demo edition', () => {
@@ -1221,6 +1249,42 @@ describe('demo edition', () => {
   it('keeps the wording control, which is readability rather than full-app depth', async () => {
     await renderDemoSettings()
     expect(screen.getByTestId('settings-wording-section')).toBeInTheDocument()
+  })
+
+  it('has the two controls over how a spoken turn is sent, because the demo speaks too', async () => {
+    // The demo holds the same hands-free conversation as the full app. With
+    // the voice panel hidden, "Check my words before sending" could not be
+    // switched on in the demo at all, and the wait only from inside a
+    // conversation.
+    await renderDemoSettings()
+    const section = screen.getByTestId('settings-talking-section')
+    expect(within(section).getByRole('heading', { name: /^talking$/i })).toBeInTheDocument()
+
+    const wait = within(section).getByRole('combobox', { name: /quiet time before your words are sent/i })
+    expect(wait).toHaveValue('3000')
+    expect(within(section).getByRole('option', { name: '3 seconds (recommended)' })).toBeInTheDocument()
+    fireEvent.change(wait, { target: { value: '5000' } })
+    expect(wait).toHaveValue('5000')
+    expect(localStorage.getItem('convsim.voice.handsFreeWaitMs')).toBe('5000')
+
+    const review = within(section).getByRole('checkbox', { name: /check my words before sending/i })
+    expect(review).not.toBeChecked()
+    fireEvent.click(review)
+    expect(review).toBeChecked()
+    expect(localStorage.getItem('convsim.voice.reviewBeforeSend')).toBe('true')
+
+    // Still no voice panel, and nothing asked of the engine for these two.
+    expect(screen.queryByRole('heading', { name: /voice output/i })).not.toBeInTheDocument()
+    expect(mockApi.listVoices).not.toHaveBeenCalled()
+  })
+
+  it('keeps the graphics-card section and its "Try the graphics card again" action (issue #531)', async () => {
+    // The demo's first reply is where the card matters most, and a demo
+    // player whose card failed needs the same way back as everyone else.
+    await renderDemoSettings()
+    await waitFor(() => expect(screen.getByTestId('settings-graphics-card-section')).toBeInTheDocument())
+    expect(screen.getByRole('heading', { name: /^graphics card$/i })).toBeInTheDocument()
+    expect(screen.getByTestId('graphics-card-retry')).toHaveTextContent('Try the graphics card again')
   })
 
   it('says that clearing local data also clears the full version, which shares the folder', async () => {

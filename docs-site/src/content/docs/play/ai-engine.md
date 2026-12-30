@@ -15,7 +15,7 @@ Conversation Simulator runs AI inference on your computer. All three options wor
 
 | Option | Best for | What you supply |
 |---|---|---|
-| **Built-in engine** (default) | Everyone — no extra software required | Nothing; the app handles the download |
+| **Built-in engine** (default) | Everyone — no extra software required | Nothing; the model comes with the app, or the app downloads it |
 | **Ollama** | You already run Ollama; want GPU control; share models across apps | Ollama installed separately with at least one model pulled |
 | **Custom GGUF file** | Air-gapped machines, private fine-tunes | A GGUF model file you obtained independently |
 
@@ -28,28 +28,28 @@ The Steam Next Fest demo offers only the built-in engine, with its one model.
 The built-in engine is the right choice for almost everyone. It is the
 [llama.cpp](https://github.com/ggml-org/llama.cpp) inference runtime: the Steam
 build ships it inside the app, and a build from source downloads it during
-first-time setup. The app also downloads a model during that setup, then starts
-and stops the engine itself. No external software to install.
+first-time setup. The same goes for the model: store builds include it, and a
+build from source downloads it during that setup. The app starts and stops the
+engine itself. No external software to install.
 
 **Who it's for:** anyone who wants to start playing without configuring anything.
 
 ### How to set it up
 
 1. Open Conversation Simulator. On first launch the welcome screen appears.
-2. The **Set me up** card shows the download size and license of the
-   recommended model. That is the registry's starter model, Qwen3 4B Instruct
-   Q4_K_M (2.5 GB, Apache-2.0), on every machine. Click **Set me up** to begin.
-   The download starts right away, unless a quick system check finds something
-   to fix first, such as too little free disk space; a **Getting things ready**
-   screen then says what it is.
+2. The **Set me up** card shows the size and license of the recommended model,
+   and whether it is included or downloads. That is the registry's starter
+   model, Qwen3 4B Instruct Q4_K_M (2.5 GB, Apache-2.0), on every machine. Click
+   **Set me up** to begin. Setup starts right away, unless a quick system check
+   finds something to fix first, such as too little free disk space; a
+   **Getting things ready** screen then says what it is.
 3. A progress screen, **Setting up your AI**, shows each installation stage.
-   While the model downloads, it explains how to play and previews your first
-   missions.
-4. When every stage is done, the app opens the **Scenario Library**, where you
-   pick your first conversation. The demo edition opens the Home screen
-   instead, which lists **Your five conversations**.
+   Meanwhile it explains how to play and previews your first missions.
+4. When every stage is done, the app opens **Home**, where you pick your first
+   conversation.
 
-That is the complete process — no additional steps are required.
+That is the complete process — no additional steps are required. If you leave
+it half-way, Home offers the step that is missing.
 
 ### Changing the model later
 
@@ -61,16 +61,16 @@ selected yourself is not listed there, so switch back to one with
 **Open model manager →** and **Use a local GGUF file**. The demo edition has no
 **AI engine** section.
 
-A switch to **Ollama** or **Fake (Demo)** takes effect at once, although
-Ollama may not answer with the model you picked (see
-[How to select Ollama in the app](#how-to-select-ollama-in-the-app)). A switch to
-another llama.cpp model or GGUF file does not, when the engine is already
-running, which it is after **Set me up** and whenever the app starts with
-llama.cpp selected. The app saves your choice: Settings reports **Provider and
-model updated.** and the Home screen shows the new name. But the running engine
-keeps the model it started with, and the new model is used only after you quit
-and reopen the app. If the engine is not running, **Apply** starts it with the
-model you chose.
+A switch to **Ollama** or **Fake (Demo)** takes effect at once, although Ollama
+may not answer with the model you picked (see [How to select Ollama in the
+app](#how-to-select-ollama-in-the-app)). A switch to another llama.cpp model or
+GGUF file loads it: the engine is stopped and started again on the new file, so
+**Apply** and **Use this file** take as long as the model takes to load. The
+next reply comes from the new model, in a conversation that is already under
+way too. If the engine cannot start with it, for example because it needs more
+memory than is free, the page says so, and the model you had is loaded again
+and stays your choice. If the engine is not running, **Apply** starts it with
+the model you chose.
 
 ### Hardware recommendations
 
@@ -78,13 +78,12 @@ The model registry lists four models. At this release the app's screens
 install only the starter model: the larger ones are in the registry, but no
 screen offers them. To use one, download its file yourself (the registry lists
 the URL and SHA-256 checksum) and select it as a
-[custom GGUF file](#custom-gguf-file). If the engine is already running, as it
-is after **Set me up**, the new file is used after you quit and reopen the app;
-see [Changing the model later](#changing-the-model-later).
+[custom GGUF file](#custom-gguf-file); see also
+[Changing the model later](#changing-the-model-later).
 
 | Tier | Model | Size | Download at 50 Mbps | Min VRAM | CPU fallback |
 |---|---|---|---|---|---|
-| Starter | Qwen3 4B Instruct Q4_K_M | 2.5 GB | ~7 min | 4 GB | Yes (slow) |
+| Starter | Qwen3 4B Instruct 2507 Q4_K_M | 2.5 GB | ~7 min | 4 GB | Yes (slow) |
 | Standard | Qwen3 8B Instruct Q4_K_M | 5.0 GB | ~13 min | 6 GB | Yes (very slow) |
 | High-quality | Qwen3 14B Instruct Q4_K_M | 9.0 GB | ~24 min | 10 GB | Not practical |
 | High-quality | Mistral Small 3.1 24B Instruct Q4_K_M | 14.3 GB | ~38 min | 16 GB | Not practical |
@@ -101,10 +100,44 @@ slow turn rather than failing it; see
 starter model is the most practical choice for CPU-only machines.
 
 **Partial VRAM fit:** if you have less VRAM than the minimum, llama.cpp can
-still run the model with only part of it on the GPU. Inference will be slower
-but may be acceptable. The app does not choose that split: it leaves the number
-of GPU layers to the engine's own default. See
+still run the model with only part of it on the graphics card. Inference will
+be slower but may be acceptable. The app does not choose that split: it passes
+no layer count, so the engine fits the layers to the card's free memory itself,
+sized for the explicit context the app passes. A number in the **GPU layers**
+field turns that fit off. See
 [Troubleshooting](/start/troubleshooting/#low-vram-or-slow-inference).
+
+### Graphics card
+
+Windows and Linux builds ship two llama.cpp engines: the CPU build and the
+Vulkan build, which runs on NVIDIA, AMD and Intel graphics through the
+driver's own Vulkan support. **Settings → Graphics card** says which one is
+writing the replies and offers three choices:
+
+| Choice | What it does |
+|---|---|
+| **Automatic** (default) | Uses the graphics card when the Vulkan engine lists a separate (discrete) one. Built-in graphics alone, or no card, uses the processor. |
+| **Graphics card** | Uses the Vulkan engine on any card it lists, built-in graphics included. |
+| **Processor only** | Never starts the Vulkan engine. |
+
+A choice takes effect at once: the AI model restarts with it. On macOS there
+is one engine, which uses Metal.
+
+**When the graphics card fails, the processor takes over.** If the Vulkan
+engine cannot list its devices, cannot load the model, fails a short check
+request or answers it wrongly, or stops during a conversation, the app starts
+the CPU engine instead — a turn that was in flight is sent again and recorded
+once — and says so once, in a strip at the top of the window. It remembers the
+failure against the card, its driver version and the engine, so it does not
+try again at every start. A driver update clears that record by itself;
+**Try the graphics card again** in **Settings → Graphics card** clears it at
+once.
+
+On the project's reference laptop (RTX 4080 Laptop GPU), the starter model
+read a 3 000-token prompt about 35 times faster on the Vulkan engine than on
+the CPU engine, and wrote its reply about 6 times faster. The very first reply
+after the Vulkan engine's first-ever start is slower, because the graphics
+driver compiles the engine's shaders once.
 
 ---
 
@@ -126,8 +159,8 @@ can share those model files without a second download.
    with fixed settings chosen for one player in one conversation: one slot,
    the model's context size from the registry, and small prompt batches.
    **Settings → AI engine** has **Context length**, **GPU layers** and **CPU
-   threads** fields under **Show advanced engine settings**, but at this
-   release the engine the app starts does not use them.
+   threads** fields under **Show advanced engine settings**; at this release
+   the engine the app starts uses only **GPU layers** (from its next start).
 3. **You run several AI applications** and prefer managing all model storage
    in one place with `ollama pull` / `ollama rm`.
 
@@ -237,22 +270,20 @@ an earlier in-app model install put it, or as `llama-server` on your `PATH`.
 On first launch the engine is not running yet, so it starts with your file
 before the benchmark. You can also choose a file later, from **Settings → AI
 engine → Open model manager →** and **Use a local GGUF file**. If the engine
-is already running then, it keeps its current model: the benchmark measures
-that model, and your file is used after you quit and reopen the app.
+is already running then, it is started again with your file, in place of the
+model it had.
 
 ### How to verify it worked
 
 On the home screen, the **AI model** row of the **Status** list shows the
-name of the file you selected. The row reads your saved choice, not the
-engine, so the name appears as soon as the file is selected, whether or not the
-engine could load it. It says **Not installed** only when the selected file is
-no longer at that path.
+name of the file you selected, and the **AI engine** row says **Ready**. The
+model row says **Not installed** when the selected file is no longer at that
+path.
 
-A file the engine cannot load shows up elsewhere: as an error on the GGUF step
-when the engine starts with it, as **Benchmark failed** on the **Model
-benchmark** step, or as an AI engine error on your first turn in a
-conversation. If you see one of those, confirm the path is correct and the
-file is a valid GGUF file compatible with the current llama.cpp version.
+A file the engine cannot load shows up as an error on the GGUF step, and the
+model you had before is loaded again. If there was none, Home then says **The
+AI engine is not running**. Confirm that the path is correct and that the file
+is a valid GGUF file compatible with the current llama.cpp version.
 
 ---
 
@@ -293,4 +324,4 @@ used for offline smoke tests and CI.
 - [Quickstart](/start/quickstart/) — run your first conversation
 - [Troubleshooting](/start/troubleshooting/) — model load failures, slow inference, VRAM errors
 - [runtime-adapters.md](/reference/runtime-adapters/) — technical detail on the LLM runtime abstraction
-- [model-registry/registry.yaml](https://github.com/outrightmental/ConversationSimulator/blob/main/model-registry/registry.yaml) — full list of registry entries with checksums
+- [model-registry/registry.yaml](https://github.com/ConversationSimulator/ConversationSimulator/blob/main/model-registry/registry.yaml) — full list of registry entries with checksums

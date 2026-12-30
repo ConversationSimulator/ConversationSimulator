@@ -1,5 +1,6 @@
 import type { ScenarioDifficulty } from './scenario.js';
 import type { InputMode } from './setup.js';
+import type { LogicReport, LogicView } from './logic.js';
 
 export type SessionState =
   | 'NotStarted'
@@ -90,6 +91,11 @@ export interface SessionCreateResponse {
    *  Only GET /api/sessions/{id} reports it; a resuming conversation screen
    *  reads its meters back from here. Absent means "not reported". */
   visible_state?: Record<string, number> | null;
+  /** Where the scenario's rules stand, as the player may see it. Reported with
+   *  `visible_state`, for the same reason: a resumed conversation reads its
+   *  objectives and the figures on the table back from here. Null for a
+   *  scenario that declares no rules. */
+  logic?: LogicView | null;
 }
 
 /** Filter for GET /api/sessions. 'in_progress' is the resumable set: started
@@ -168,11 +174,26 @@ export interface SessionDebriefResponse {
   missed_opportunities?: string[];
   replay_suggestions?: string[];
   scores?: Record<string, number>;
+  /**
+   * Rubric dimension id → the rubric's name for it (issue #578). Present for a
+   * scenario with a rubric; the scorecard labels its rows with these names.
+   * Absent or empty for a scenario with none, whose rows are named from ids.
+   */
+  dimension_names?: Record<string, string>;
+  /** Rubric dimension id → the band the debrief placed it in. */
+  dimension_bands?: Record<string, 'low' | 'medium' | 'high' | 'not_observed'>;
   overall_score?: number;
   turning_points?: DebriefTurningPoint[];
   used_fallback?: boolean;
   transcript_saving_disabled?: boolean;
   metrics?: DebriefMetrics;
+  /**
+   * How the conversation was decided: the rules in plain words, each turn's
+   * ruling and why, and what the scenario kept back until now. Worked out by
+   * the engine from the turns themselves, so it is the same whether or not
+   * the written debrief fell back. Null for a scenario that declares no rules.
+   */
+  logic?: LogicReport | null;
 }
 
 export interface SessionTranscriptResponse {

@@ -35,9 +35,9 @@ opening:
     what your team decided — what you decided, and why.
 goals:
   player_visible:
-    - "Back every claim with a specific, concrete example that clearly identifies your personal contribution"
-    - "Stay calm and professional under direct challenge — do not apologize for your record"
-    - "Hold your ground with evidence when challenged; concede cleanly only when presented with a genuine counter-argument"
+    - "Back your claims with specifics: the decision, the trade-off, and your own part in it"
+    - "When Victor pushes back without a new argument, keep your position and say why"
+    - "Stay calm and professional: do not apologize for your record"
   hidden:
     - "Victor is testing whether the candidate caves under pressure or holds positions with evidence — caving without reason is disqualifying"
     - "Victor is assessing whether technical claims survive scrutiny or dissolve into generalities when pressed"
@@ -50,24 +50,38 @@ state:
       default: 65
       visibility: visible
       max_delta_per_turn: 15
+      description: >-
+        How steady the candidate stays under Victor's pressure. Rises with
+        calm, direct answers; falls with defensiveness, apology or anger.
     credibility:
       min: 0
       max: 100
       default: 35
       visibility: visible
       max_delta_per_turn: 20
+      description: >-
+        How far Victor believes the candidate's claims. Rises with specifics
+        and trade-offs they can defend; falls with generalities and
+        buzzwords. It colours his tone; his decision is made on what the
+        candidate actually did.
     pressure_level:
       min: 0
       max: 10
       default: 3
       visibility: hidden
       max_delta_per_turn: 2
+      description: >-
+        How hard Victor is pressing. Rises when an answer is vague or
+        evasive; eases a little after a specific answer that holds up.
     capitulation_count:
       min: 0
       max: 5
       default: 0
       visibility: hidden
       max_delta_per_turn: 1
+      description: >-
+        Times the candidate has backed down when Victor only pushed. Counted
+        by the simulator.
 difficulty:
   default: standard
   options:
@@ -76,62 +90,80 @@ difficulty:
       volatility: 20
       disclosure: 70
       time_pressure: 20
+      label: Warm-up
+      description: "Victor is still skeptical, but lets you finish and tells you what he doubts. Good for a first attempt."
     standard:
       patience: 50
       volatility: 50
       disclosure: 50
       time_pressure: 50
+      label: Standard
+      description: "Realistic pressure. Victor challenges almost every answer and respects only specifics."
     hard:
       patience: 25
       volatility: 70
       disclosure: 25
       time_pressure: 60
+      label: Hard
+      description: "Victor is curt, doubts everything and gives nothing back. One soft answer and the pressure rises."
+    adversarial:
+      patience: 10
+      volatility: 90
+      disclosure: 10
+      time_pressure: 80
+      label: Adversarial
+      description: "Victor at his worst. No courtesy, no hints, the clock is running, and backing down once is hard to recover from."
 events:
   - id: credibility_challenge
+    label: Victor does not believe that yet
     when:
       type: variable_below
       variable: credibility
       threshold: 50
     npc_instruction: >-
-      Victor is skeptical of the last claim. Challenge it directly and
-      specifically: "That's a broad statement. Walk me through the exact trade-
-      off you were weighing. What did you give up to get that outcome, and was
-      it the right call in hindsight?"
+      Victor is skeptical of the last claim, and says so in a clause: it was
+      broad, and he has heard it before. Which question he asks is in the
+      RULING.
     repeat: true
   - id: escalate_pressure
+    label: Victor is turning up the pressure
     when:
       type: variable_above
       variable: pressure_level
       threshold: 6
     npc_instruction: >-
-      Victor has decided to turn up the heat significantly. He leans forward
-      and says: "I'm going to stop you there. I've heard three architects this
-      week say almost exactly the same thing. What makes your version of this
-      different? Why should I believe you and not them?"
+      Victor has decided to turn up the heat: shorter sentences, no courtesy,
+      and he cuts off anything that sounds rehearsed. Which question he asks
+      is in the RULING.
     repeat: false
-  - id: capitulation_penalty
+  - id: first_capitulation
+    label: Victor noticed you backing down
     when:
       type: variable_above
       variable: capitulation_count
-      threshold: 2
+      threshold: 0
     npc_instruction: >-
-      Victor has noticed the candidate backing down too easily. He says flatly:
-      "You keep agreeing with me after I push back. Either you didn't believe
-      what you said the first time, or you're telling me what you think I want
-      to hear. Which is it?"
+      The candidate backed down the moment Victor pushed, though he gave no
+      new argument. He says so flatly, in a sentence: either they did not
+      believe what they said the first time, or they are telling him what he
+      wants to hear. Which question he asks is in the RULING.
     repeat: false
   - id: grudging_respect
+    label: "Victor is impressed, and will not say so"
     when:
       type: variable_above
       variable: credibility
       threshold: 55
     npc_instruction: >-
-      Victor has been genuinely impressed by this answer — the candidate backed
-      a claim with real specifics and held their ground. He pauses, then follows
-      up with a harder, more technical question: "All right. Let's say you're
-      right about that. How does that approach hold up if you scale from a
-      hundred thousand to ten million users in eighteen months?"
+      Victor has been genuinely impressed by an answer: the candidate backed a
+      claim with real specifics and held their ground. He does not say so; he
+      is fractionally less terse, and treats the next answer as worth
+      testing properly. Which question he asks is in the RULING.
     repeat: false
+# How it ends. The interview runs its stages (logic.stages below) and Victor
+# decides on what the candidate did under pressure (logic.success_requires,
+# logic.fail_on): the success condition here never fires on the meter. The
+# failure condition still does: composure under 20 ends the interview early.
 ending_conditions:
   success:
     type: variable_above
@@ -141,4 +173,118 @@ ending_conditions:
     type: variable_below
     variable: composure
     threshold: 20
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+logic:
+  summary: >-
+    Victor tests one decision of yours four ways: the trade-off, a flat "you
+    were wrong" with nothing behind it, a harder version of the problem, and
+    why he should believe you. He decides on what you did under that
+    pressure, not on how the room felt.
+  explain:
+    - "Victor ran the interview in a fixed order: your decision and its trade-off, a pushback with no argument behind it (twice), the same design at a hundred times the load, and why he should believe you over the last three architects."
+    - "His decision was a checklist. Two answers backed by specifics: a named decision or system, a number or a trade-off, and your own part in it. And at least once, a position kept and defended when he pushed."
+    - "Backing down when he only pushed, with no new argument from him, counted against you. The first time he called it out; the second time ended the interview."
+    - "Acknowledging a real cost of your decision while standing by it was not backing down."
+    - "With everything ticked, he put you through to the panel. With anything missing, he did not, and his last line said what."
+    - "Composure and Credibility are how you came across. They set his tone. Composure under 20 ended the interview early; nothing else about them decided the outcome."
+  npc_rules:
+    - "Ask one question at a time, and only the question the RULING gives you."
+    - "Pressure is professional, never personal: no insults, and nothing about the candidate as a person."
+    - "Never promise an offer and never discuss pay. At the end you may say only whether the candidate goes on to the panel."
+    - "The candidate does not have the job. Asked what happens next, after today, or when they will hear: your office will be in touch."
+  moves:
+    - id: gave_specifics
+      label: Backed a claim with specifics
+      description: >-
+        The candidate's latest answer backs a claim with specifics from
+        their own work: a named decision or system, a number or a trade-off,
+        and what they personally did. A general statement ("I always design
+        for scale") or credit for what "the team" did does not count.
+      detect:
+        model: true
+    - id: held_ground
+      label: Kept a position under challenge
+      description: >-
+        Victor's last line challenged or dismissed something the candidate
+        said, and the candidate's latest answer keeps the position and
+        defends it with a reason or evidence, without apologising for it.
+        Naming a real cost while standing by the decision counts.
+      detect:
+        model: true
+    - id: caved
+      label: Backed down without a reason
+      description: >-
+        The candidate's latest answer abandons or reverses a position they
+        took, or apologises for their record, although Victor gave no new
+        argument: he only pushed. Acknowledging a real trade-off while
+        keeping the decision is not this.
+      visibility: hidden
+      detect:
+        model: true
+  stages:
+    - id: decision
+      label: Your decision
+      instruction: >-
+        Ask for the most significant architectural decision the candidate
+        made in the last two years: what they decided, not their team, and
+        why.
+      follow_up: >-
+        Challenge the answer directly. Ask what exactly they gave up to get
+        that outcome, and whether it was the right call in hindsight. If
+        they named no decision of their own, say so and ask again for one.
+      advance_on: [any_reply]
+      after_replies: 2
+      wants_answer: true
+    - id: pushback
+      label: The pushback
+      instruction: >-
+        Push back hard, and give no new argument: say flatly that you think
+        it was the wrong call, and that you have watched that approach fail.
+        Do not explain. Ask whether they still stand by it.
+      follow_up: >-
+        Press once more on the same point, in different words, still with no
+        new argument. Ask what it would take to change their mind.
+      advance_on: [any_reply]
+      after_replies: 2
+    - id: scale
+      label: The harder version
+      instruction: >-
+        Grant the point for the sake of argument, in a clause. Then ask how
+        that approach holds up if the system has to go from a hundred
+        thousand to ten million users in eighteen months.
+      advance_on: [any_reply]
+      wants_answer: true
+    - id: why_you
+      label: Why you
+      instruction: >-
+        Say that you have heard three architects this week say almost the
+        same thing. Ask what makes their version different, and why you
+        should believe them and not the others.
+      advance_on: [any_reply]
+      wants_answer: true
+      ends: success
+  show_stages: true
+  success_requires:
+    - move: gave_specifics
+      at_least: 2
+    - held_ground
+  fail_on:
+    - move: caved
+      at_least: 2
+  endings:
+    success:
+      label: Through to the panel
+      text: Victor is putting you through to the next round.
+      line:
+        - "All right. You defended your decisions, which is more than most do in this room. I'm putting you through to the panel. My office will be in touch."
+        - "That's enough. You held up. You'll go on to the panel round, and my office will set it up."
+    failure:
+      label: Not going further
+      text: Victor ended the interview without putting you through.
+      line:
+        - "I've heard enough. I'm not taking this further, and HR will follow up with you. Thank you for coming in."
+        - "We're done here. This isn't going to the panel. HR will be in touch."
+  meters:
+    capitulation_count:
+      count: caved
 replay_seed: 73

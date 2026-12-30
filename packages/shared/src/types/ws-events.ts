@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { SessionState, EndingType } from './session.js';
 import type { TurnStage, TurnTiming } from './metrics.js';
+import type { LogicView } from './logic.js';
 
 /** Base fields present on every WebSocket event. */
 export interface WsEventBase {
@@ -19,6 +20,8 @@ export interface WsSessionStateEvent extends WsEventBase {
     state: SessionState;
     state_vars?: Record<string, number>;
     ending_type?: EndingType | null;
+    /** Where the scenario's rules stand; null or absent without rules. */
+    logic?: LogicView | null;
   };
 }
 
@@ -78,10 +81,14 @@ export interface WsScenarioStateDeltaEvent extends WsEventBase {
     emotion?: string;
     event_flags?: string[];
     triggered_scenario_events?: string[];
+    /** What each of those changed, in the scenario author's words, by event id. */
+    scenario_event_labels?: Record<string, string>;
     ending_type?: EndingType | null;
     /** True when the turn was built from released words plus whatever bookkeeping completed (#538). */
     salvaged?: boolean;
     timing?: TurnTiming | null;
+    /** Where the scenario's rules stand after this turn; null or absent without rules. */
+    logic?: LogicView | null;
   };
 }
 
@@ -128,14 +135,29 @@ export interface WsSttFinalEvent extends WsEventBase {
   payload: { text: string; confidence: number };
 }
 
-/** A synthesized sentence chunk from the local TTS cache. */
+/**
+ * One sentence of the character's reply, to be spoken.
+ *
+ * With voice on, the core sends one of these as each sentence of a reply is
+ * released, while the rest of the turn is still being written (issue #544).
+ * `audio_path` says where the sentence's audio will be served from; a request
+ * there waits until it is synthesised. The turn's REST response lists the same
+ * sentences at the same addresses, so a client plays each address once,
+ * whichever delivers it first.
+ */
 export interface WsTtsAudioChunkEvent extends WsEventBase {
   type: 'tts.audio_chunk';
   payload: {
     /** Zero-based position of this chunk within the utterance. */
     chunk_index: number;
-    /** Total number of chunks for this utterance. */
-    total_chunks: number;
+    /** Total number of chunks for this utterance; absent while it is still being written. */
+    total_chunks?: number;
+    /** The turn the sentence belongs to (0 is the opening line). */
+    turn_number?: number;
+    /** Where the sentence's audio is served from, relative to `/api`. */
+    audio_path?: string;
+    /** True while the sentence is still being synthesised. */
+    pending?: boolean;
     /** Sentence text (always present; use as fallback when cache_path is null). */
     text: string;
     /** Voice used for synthesis. */

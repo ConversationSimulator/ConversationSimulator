@@ -136,6 +136,10 @@ class ScenarioCard(BaseModel):
     #: label (issue #501 §2 — "NPC" is the most technical word on the
     #: conversation screen).
     npc_name: Optional[str] = None
+    #: The character's own voice: an approved built-in voice id from the NPC
+    #: file's ``voice.voice_id``. None when the pack casts none, in which case
+    #: the brief uses the player's default voice.
+    npc_voice_id: Optional[str] = None
 
     # ── Canonical ScenarioInfo contract fields ────────────────────────────────
     player_role: PlayerRoleInfo = PlayerRoleInfo(label="")
@@ -171,6 +175,12 @@ class ScenarioDetail(ScenarioCard):
     opening_npc_says: Optional[str] = None
     player_visible_goals: list[str] = []
     hidden_goals: Optional[list[str]] = None
+    #: How the conversation is decided, as the player may know it before it
+    #: starts (``scenario_logic.public_view``): one sentence on the rules, the
+    #: facts both sides argue from, the objectives, and the figure the other
+    #: side opens at. Nothing private is in it. None for a scenario that
+    #: declares no logic.
+    logic: Optional[dict] = None
 
 
 @dataclass

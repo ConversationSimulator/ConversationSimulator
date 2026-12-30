@@ -19,6 +19,19 @@ rename everything, and use it as the skeleton for your own pack.
 | `safety/hello_safety.yaml` | G-rated safety policy |
 | `tests/smoke_friendly_introduction.yaml` | Smoke test that runs in CI without a model |
 
+## What each conversation turns on
+
+A model plays the character; it does not keep the score. Each scenario states
+its rules in a `logic` block, and the engine applies them in code, the same
+way every time. The player reads this summary on the brief, and the debrief
+shows how each turn was decided.
+
+- **The Friendly Introduction** (`friendly_introduction`): Sam stays polite and a little reserved until two things have happened: you have introduced yourself, and you have asked about Sam. After that it is a real conversation, and it counts as a success if you also shared one specific thing about yourself.
+
+How the block is written: [`docs/scenario-logic.md`](../../../docs/scenario-logic.md).
+To see what the rules make of a line, with no model:
+`python scripts/logic-play.py packs/sample/hello-conversation/scenarios/friendly_introduction.yaml "your line"`.
+
 ## How to use it
 
 **In the Creator Workbench:**

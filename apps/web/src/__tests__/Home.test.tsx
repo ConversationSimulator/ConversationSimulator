@@ -435,6 +435,71 @@ describe('Home — recovery card actions', () => {
   })
 })
 
+describe('Home — an engine that could not start, or died', () => {
+  const SAID = 'The AI engine could not start. It may be short of memory: close other programs, then start it again.'
+
+  /** The health of an engine that is down until it is started. */
+  function stubEngine({ startsNow }: { startsNow: boolean }) {
+    let up = false
+    const mockFetch = vi.fn((url: string, init?: RequestInit) => {
+      const answer = (body: object) =>
+        Promise.resolve({ ok: true, text: () => Promise.resolve(JSON.stringify(body)) })
+      if (url.includes('/packs')) return answer(makePacks(3))
+      if (url.includes('/logbook')) return answer(makeLogbook())
+      if (url.includes('/sessions')) return answer({ sessions: [] })
+      if (url.includes('/scenarios')) return answer([])
+      if (url.endsWith('/runtime/engine/start') && init?.method === 'POST') {
+        up = startsNow
+        return answer({ setting: 'auto', running: up ? 'cpu' : null, available: ['cpu'], devices: [] })
+      }
+      return answer(
+        makeHealth(
+          up
+            ? { llm_ready: true, llm_model_name: 'Qwen3 4B' }
+            : { llm_ready: false, llm_model_name: 'Qwen3 4B', engine_failed: true, last_error: SAID },
+        ),
+      )
+    })
+    vi.stubGlobal('fetch', mockFetch)
+    return mockFetch
+  }
+
+  it('says so above the conversations, and offers its start, not a model', async () => {
+    stubEngine({ startsNow: true })
+    renderHome()
+    const card = await screen.findByRole('alert')
+    expect(card).toHaveTextContent('The AI engine is not running')
+    expect(card).toHaveTextContent(SAID)
+    // Before the status section at the foot of the page.
+    const status = screen.getByRole('region', { name: /system readiness/i })
+    // Node.DOCUMENT_POSITION_FOLLOWING === 4
+    expect(card.compareDocumentPosition(status) & 4).toBeTruthy()
+    expect(status).not.toContainElement(card)
+    expect(screen.queryByRole('heading', { name: /no model configured/i })).not.toBeInTheDocument()
+    expect(screen.getByText(liText('AI engine: Not running'))).toBeInTheDocument()
+    expect(screen.getByText(liText('AI model: Qwen3 4B'))).toBeInTheDocument()
+  })
+
+  it('starts it again, and is ready when it answers', async () => {
+    stubEngine({ startsNow: true })
+    renderHome()
+    fireEvent.click(await screen.findByRole('button', { name: /start it again/i }))
+    expect(await screen.findByText(liText('AI engine: Ready'))).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('still says why when it fails once more', async () => {
+    const mockFetch = stubEngine({ startsNow: false })
+    renderHome()
+    fireEvent.click(await screen.findByRole('button', { name: /start it again/i }))
+    await waitFor(() =>
+      expect(mockFetch.mock.calls.filter(([url]) => url.endsWith('/health')).length).toBeGreaterThan(1),
+    )
+    expect(await screen.findByRole('button', { name: /start it again/i })).toBeEnabled()
+    expect(screen.getByRole('alert')).toHaveTextContent(SAID)
+  })
+})
+
 describe('Home — no-model recovery cards', () => {
   it('shows Install a GGUF model as a styled recovery card', async () => {
     stubFetches(makeHealth(), makePacks(0))

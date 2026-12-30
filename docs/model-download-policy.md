@@ -2,18 +2,21 @@
 # Model Download Policy
 
 > **Purpose:** Define the rules that govern how LLM model weights are
-> downloaded, verified, and surfaced to players. No model weights are bundled
-> in Steam depots or in the repository. All weights are downloaded explicitly
-> after first launch at the player's request.
+> downloaded, verified, and surfaced to players. No model weights are kept in
+> the repository. Store builds ship the recommended starter model
+> [inside the install](#the-model-in-store-builds); every other model, and the
+> starter in builds from source, is downloaded explicitly after first launch at
+> the player's request.
 >
 > **Scope:** Conversation Simulator Steam edition and builds from source. The
 > policy applies to registry-managed models and to user-supplied GGUF files.
-> Section 8 covers the inference engine binary, which is the only other file
-> the app downloads, and the update manifest that builds from source fetch.
+> Section 8 covers the inference engine binary and the update manifest that
+> builds from source fetch. The optional voice install (speech engine, Whisper
+> and Kokoro models) is covered under [Voice models](#voice-models).
 >
 > **Compliance cross-references:** MD-01 (silent download), MD-02 (checksum),
-> MD-03 (licence disclosure), MD-04 (bundled weights) in
-> [`publishing/STEAM_COMPLIANCE_AND_RISK_REGISTER.md`](../publishing/STEAM_COMPLIANCE_AND_RISK_REGISTER.md).
+> MD-03 (licence disclosure), MD-04 (bundled weights) in the studio's Steam
+> compliance and risk register, kept outside this repository.
 
 ---
 
@@ -65,6 +68,38 @@ that the player's own Ollama installation already holds. The app downloads
 nothing for it (the step tells the player to pull a model with Ollama first),
 so it is outside this policy. The demo edition does not show the card.
 
+### The model in store builds
+
+Every store build (Steam, the Microsoft Store and the Mac App Store, the full
+app and the demo) carries the recommended model, the registry's starter entry,
+so first launch has nothing to download and the size the store shows is the
+real one. The file is in a `bundled-model/` folder with its licence: beside the
+app in a Steam install, at the root of the Microsoft Store package, and inside
+the Mac App Store app. Builds from source carry none and download it. The rules
+are the same as for a download:
+
+- Nothing happens until the player presses **Set me up**. The card states the
+  model's size and licence and says it is included.
+- The app checks the file against the registry's pinned SHA-256 before using
+  it. If the file is missing or does not match, the app falls back to the
+  download described in this policy.
+- The file is used where it is. The app never copies, moves or deletes it; it
+  goes when the store uninstalls the app.
+
+The standard and high-quality tiers are always downloads. On Steam the demo
+and the full app share one data folder, so the one set up second uses the copy
+already registered. When that copy goes with an uninstall, the app switches to
+its own at the next start, with nothing to download.
+
+Voice ships the same way in the Steam and Microsoft Store builds: the speech
+engine, Whisper and Kokoro in a `bundled-voice/` folder, each part checked
+against its pinned SHA-256 when the build is made, with the licences and the
+eSpeak NG source the GPL asks for. The app uses it in place and voice is
+ready at first launch. A shipped copy that is incomplete, of another version,
+or on a path that is not plain ASCII is not used, and the optional voice
+download below applies. The Mac App Store edition and builds from source do
+not ship voice.
+
 ### Destination directory
 
 Downloaded model files are written to `models/llm/` under the app's data
@@ -102,21 +137,33 @@ Files are named after the model ID:
 
 ```
 <models folder>/
-  qwen3-4b-instruct-q4_k_m.gguf
+  qwen3-4b-instruct-2507-q4_k_m.gguf
   qwen3-8b-instruct-q4_k_m.gguf
   ...
-  qwen3-4b-instruct-q4_k_m.gguf.part   # only while a download is in progress
+  qwen3-4b-instruct-2507-q4_k_m.gguf.part   # only while a download is in progress
 ```
 
 ### Voice models
 
-The app does not download speech models. The Whisper speech-to-text and
-Silero voice-detection model files are fetched by the developer scripts
-`runtimes/whisper_cpp/download-runtime.sh` and
-`runtimes/silero_vad/download-model.sh` into `~/.convsim/models/stt/` and
-`~/.convsim/models/vad/`, or placed there by the player; the Kokoro
-text-to-speech worker talks to a server the player runs. See the READMEs in
-`runtimes/`.
+Voice is an optional install, started by **Install voice** on the conversation
+brief or in **Settings → Voice output**. It follows this policy's rules: the
+card states the total size, and its **What gets downloaded** list names each
+asset's source, licence and size, before the button is pressed; every file is
+verified against a pinned SHA-256 before it is used; a cancel leaves no
+partial download behind.
+
+Three things are fetched, into `models/voice/` under the app's data folder:
+the sherpa-onnx speech engine for this platform, the Whisper *base* listening
+model, and the Kokoro v1.0 voices with their pronunciation data. The pins
+live in `services/convsim-core/convsim_core/voice/catalog.py`, not in the
+model registry. [`docs/voice-setup.md`](voice-setup.md) lists each
+file, its source and its licence, and where the rules differ from an LLM
+download (a voice install is not resumed automatically at the next launch;
+pressing **Install voice** again continues it).
+
+The developer scripts under `runtimes/` are the manual alternative: a
+`whisper-cli` with a GGML model, a Kokoro server the player runs. An in-app
+install takes over from them.
 
 ---
 
@@ -168,7 +215,7 @@ include a valid 64-character lowercase hex SHA-256 checksum in the
 `download.sha256` field. The schema (`schemas/model-registry.schema.json`)
 also accepts the literal `PENDING` for a pre-release entry, but a registry
 entry with `PENDING` cannot be merged: `test_actual_registry_no_pending_values`
-fails the Backend tests job, and the setup pipeline refuses to download such
+fails one of the Backend tests jobs, and the setup pipeline refuses to download such
 an entry (see Section 4).
 
 ### Post-download verification
@@ -219,12 +266,12 @@ download begins until you click Confirm & install."
 
 | Row on screen | Source | Example |
 |---------------|--------|---------|
-| **Model** | `name` field in registry | `Qwen3 4B Instruct Q4_K_M` |
+| **Model** | `name` field in registry | `Qwen3 4B Instruct 2507 Q4_K_M` |
 | **Size** | `size_gb` in registry | `2.5 GB` |
 | **License** | `license` + `license_url` in registry | `Apache-2.0`, linked to `https://www.apache.org/licenses/LICENSE-2.0` |
 | **Min VRAM** / **Recommended VRAM** | `hardware` in registry | `4 GB` / `6 GB` |
 | **Integrity checksum** (**SHA-256 checksum** in the model manager) | `download.sha256` in registry | 64 hex chars |
-| **Saves to** (**Storage path** in the model manager) | Models folder from `GET /api/privacy/folders`, plus `<model-id>.gguf` | `/home/you/.local/share/com.outrightmental.convsim/models/llm/qwen3-4b-instruct-q4_k_m.gguf` on Linux. Until the folder loads the row reads **File name** and shows `qwen3-4b-instruct-q4_k_m.gguf` alone (see Section 1) |
+| **Saves to** (**Storage path** in the model manager) | Models folder from `GET /api/privacy/folders`, plus `<model-id>.gguf` | `/home/you/.local/share/com.outrightmental.convsim/models/llm/qwen3-4b-instruct-2507-q4_k_m.gguf` on Linux. Until the folder loads the row reads **File name** and shows `qwen3-4b-instruct-2507-q4_k_m.gguf` alone (see Section 1) |
 | **Source** (model manager only) | `source_type` | `Official registry` |
 
 The licence row is a link that opens the full licence text at `license_url`
@@ -266,7 +313,7 @@ The model registry schema at `schemas/model-registry.schema.json` enforces:
 
 Validation runs in three places:
 
-- The **Backend tests** job in `.github/workflows/ci.yml` runs
+- One of the **Backend tests** jobs in `.github/workflows/ci.yml` runs
   `services/convsim-core/tests/test_model_registry.py` on every pull request
   and every push to `main`. It validates `registry.yaml` against the schema,
   rejects any `PENDING` value, and fails if a model weight file (`.gguf`,
@@ -399,7 +446,7 @@ Current registry entries:
 
 | Model ID | Tier | Size | Licence |
 |----------|------|------|---------|
-| `qwen3-4b-instruct-q4_k_m` | Starter | 2.5 GB | Apache-2.0 |
+| `qwen3-4b-instruct-2507-q4_k_m` | Starter | 2.5 GB | Apache-2.0 |
 | `qwen3-8b-instruct-q4_k_m` | Standard | 5.0 GB | Apache-2.0 |
 | `qwen3-14b-instruct-q4_k_m` | High-quality | 9.0 GB | Apache-2.0 |
 | `mistral-small-3.1-24b-instruct-q4_k_m` | High-quality | 14.3 GB | Apache-2.0 |
@@ -409,7 +456,7 @@ All registry-managed download URLs are pinned to a commit SHA and paired with a
 verified SHA-256 checksum; no entry ships a `PENDING` value.
 
 The Steam Next Fest demo installs exactly one model: the `role: starter` entry
-(Qwen3 4B Instruct Q4_K_M), unless `CONVSIM_DEMO_MODEL_ID` names another
+(Qwen3 4B Instruct 2507 Q4_K_M), unless `CONVSIM_DEMO_MODEL_ID` names another
 registry id. See [`docs/steam-next-fest-demo.md`](steam-next-fest-demo.md)
 for the decision.
 
@@ -433,42 +480,53 @@ exists for API callers; the app's screens do not call it directly.
 ### Source and version
 
 Binaries come from the official llama.cpp GitHub releases
-(`https://github.com/ggml-org/llama.cpp/releases`). An in-app install fetches
-the latest release at the time of the install. The app does not show the tag,
-and no endpoint reports which tag an in-app install fetched: the pipeline
-keeps only byte counts from the engine download, and
-`GET /api/sidecar/download-runtime` reports a tag only for a download started
-through `POST /api/sidecar/download-runtime`, which the app's screens do not
-use. Steam depot builds bundle the tag pinned in
-`runtimes/llama_cpp/download-runtime.sh` and `download-runtime.ps1` (`b9415`
-at this release).
+(`https://github.com/ggml-org/llama.cpp/releases`). Every install — the Steam
+bundle, the download scripts and an in-app install — uses the one tag pinned
+in `runtimes/llama_cpp/pin.json` (`b9415` at this release). The app does not
+show the tag; `GET /api/sidecar/download-runtime` reports it for a download
+started through `POST /api/sidecar/download-runtime`.
 
 ### Integrity
 
-The archive is checked in memory against the `sha256sum.txt` published with
-the release before anything is written. A mismatch moves the download to
-`checksum_mismatch` and nothing is installed. If the release carries no
-`sha256sum.txt` entry for the asset, the download is installed unverified.
+Upstream publishes no checksum file for its releases, so the pin carries a
+SHA-256 for every archive the app can install, copied from the digest GitHub's
+release API reports for each asset. The archive is checked in memory against
+that digest before anything is written. A mismatch moves the download to
+`checksum_mismatch` and nothing is installed. An archive the pin has no digest
+for is refused before it is downloaded: there is no unverified install. The
+same rule holds in `download-runtime.sh` and `download-runtime.ps1`, and CI
+downloads every pinned archive and checks it against the pin
+(`binary-health-check.yml`, job `llama-pin-verify`).
 
 ### Destination
 
-The binary is placed at `~/.convsim/bin/llama-server` (`llama-server.exe` with
-its DLLs on Windows). convsim-core looks for the engine in this order:
+The CPU build is placed at `~/.convsim/bin/llama-server` (`llama-server.exe`
+with its DLLs on Windows); the Vulkan build goes to
+`~/.convsim/bin/vulkan/`, so the CPU build never sits beside the Vulkan
+backend library. On Linux and macOS the shared libraries are installed with
+their symlinks. convsim-core looks for the CPU build in this order:
 `CONVSIM_LLAMA_CPP_EXECUTABLE`, then `CONVSIM_BUNDLED_RUNTIME_DIR`, then
-`~/.convsim/bin`, then `PATH`.
+`~/.convsim/bin`, then `PATH`; and for the Vulkan build in
+`CONVSIM_LLAMA_CPP_VULKAN_EXECUTABLE`, then `CONVSIM_BUNDLED_RUNTIME_DIR/vulkan`,
+then `~/.convsim/bin/vulkan`.
 
 ### Variants
 
-| Variant | When to use |
-|---------|-------------|
-| `cpu` (default) | Works on every machine. The setup pipeline always installs this one. |
-| `vulkan` | GPU acceleration on Windows. `GET /api/sidecar/gpu-variant` recommends it when `nvidia-smi` or `vulkaninfo` finds a GPU; it is an opt-in request on `POST /api/sidecar/download-runtime`. |
+| Variant | Archive | Where |
+|---------|---------|-------|
+| `cpu` | `win-cpu-x64`, `win-cpu-arm64`, `ubuntu-x64`, `ubuntu-arm64`, `macos-arm64`, `macos-x64` | Every platform. On macOS this is the only build, and it uses Metal. |
+| `vulkan` | `win-vulkan-x64`, `ubuntu-vulkan-x64`, `ubuntu-vulkan-arm64` | Windows x64 and Linux. Runs on NVIDIA, AMD and Intel graphics through the driver's Vulkan runtime. |
 
-GPU variants are **never required** for first-run. Vulkan is recommended for
-NVIDIA GPUs too because the NVIDIA driver ships the Vulkan runtime and Vulkan
-is a single, self-contained release asset. llama.cpp publishes CUDA builds per
-toolkit version plus a separate `cudart-*` archive, which the single-asset
-downloader cannot provision, so CUDA is not offered.
+Steam builds for Windows and Linux ship **both**, and the app chooses at every
+engine start: the graphics card when the Vulkan build lists a discrete one,
+otherwise the processor, with a fallback to the processor when the card fails
+(see [local-models.md](local-models.md#graphics-card)). The setup pipeline,
+which runs only when no engine is bundled, installs the CPU build; the Vulkan
+build is a request on `POST /api/sidecar/download-runtime` with
+`"variant": "vulkan"`. Vulkan is used for NVIDIA cards too, because the NVIDIA
+driver ships the Vulkan runtime; llama.cpp publishes CUDA builds per toolkit
+version plus a separate `cudart-*` archive of about 390 MB, so CUDA is not
+offered.
 
 ### Offline behaviour
 
@@ -480,16 +538,17 @@ that names the connection problem. The failure is recorded with the code
 ### Steam builds
 
 Every release build bundles `llama-server` under `resources/runtimes/` in the
-app bundle. The desktop shell exposes that directory to convsim-core as
-`CONVSIM_BUNDLED_RUNTIME_DIR`, so the engine stage is skipped and no download
-is needed at first launch. Builds from source download the engine on first
-run. See [`docs/sidecar-bundling.md`](sidecar-bundling.md).
+app bundle, and on Windows and Linux the Vulkan build under
+`resources/runtimes/vulkan/`. The desktop shell exposes that directory to
+convsim-core as `CONVSIM_BUNDLED_RUNTIME_DIR`, so the engine stage is skipped
+and no download is needed at first launch. Builds from source download the
+engine on first run. See [`docs/sidecar-bundling.md`](sidecar-bundling.md).
 
 ### Update check (builds from source)
 
 A build from source asks GitHub once per visit to the Home screen whether a
 newer beta exists, by fetching
-`https://github.com/outrightmental/ConversationSimulator/releases/download/beta-channel/latest.json`.
+`https://github.com/ConversationSimulator/ConversationSimulator/releases/download/beta-channel/latest.json`.
 The request downloads no files: when a newer version is listed, the Home
 screen shows a banner whose **Install** button opens the release page in the
 player's browser. Failures are silent, so an offline machine sees nothing.
@@ -503,8 +562,6 @@ this request; Steam delivers updates itself.
 - [`model-registry/registry.yaml`](../model-registry/registry.yaml) — model metadata
 - [`model-registry/README.md`](../model-registry/README.md) — registry policy
 - [`schemas/model-registry.schema.json`](../schemas/model-registry.schema.json) — JSON Schema
-- [`publishing/STEAM_COMPLIANCE_AND_RISK_REGISTER.md`](../publishing/STEAM_COMPLIANCE_AND_RISK_REGISTER.md) — risk register (MD-01–MD-04)
-- [`publishing/STEAM_DEPOT_CONTENTS.md`](../publishing/STEAM_DEPOT_CONTENTS.md) — what ships in the depot
 - [`docs/local-models.md`](local-models.md) — player-facing model installation guide
 - [`docs/STEAM_ROADMAP.md`](STEAM_ROADMAP.md) — model download transparency specification
 - [`docs/sidecar-bundling.md`](sidecar-bundling.md) — sidecar bundling and executable resolution

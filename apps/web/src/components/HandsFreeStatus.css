@@ -1,0 +1,266 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * The hands-free status area (components/HandsFreeStatus.tsx).
+ *
+ * Colour follows docs/brand.md: violet is the player (their turn, their
+ * voice), emerald is the other person (their turn, and the lock that goes with
+ * it), amber is the moment (the wait that is about to pass the turn over). No
+ * state is told by colour alone: each has its own title, and the lock has its
+ * own words.
+ */
+
+.hands-free {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--cs-border, #27272a);
+  border-left-width: 3px;
+  border-radius: 10px;
+  background: var(--cs-raise, #18181b);
+  transition: border-color 0.2s ease;
+}
+
+.hands-free.is-listening,
+.hands-free.is-hearing {
+  border-color: var(--cs-you-deep, #7c5cdb);
+}
+
+.hands-free.is-pausing {
+  border-color: var(--cs-event, #fbbf24);
+}
+
+.hands-free.is-locked {
+  border-color: var(--cs-them-deep, #10b981);
+}
+
+.hands-free-row {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  flex-wrap: wrap;
+}
+
+.hands-free-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 12rem;
+}
+
+.hands-free-title {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+.hands-free-detail {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+/* The last seconds of a turn that is nearly as long as a turn can be. */
+.hands-free-detail.is-limit {
+  color: var(--cs-event, #fbbf24);
+}
+
+/* The dot that says the microphone is live. */
+.hands-free-live {
+  flex: none;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--cs-you, #a78bfa);
+  animation: hands-free-pulse 1.6s ease-in-out infinite;
+}
+
+.hands-free.is-hearing .hands-free-live,
+.hands-free.is-pausing .hands-free-live {
+  animation: none;
+}
+
+.hands-free.is-pausing .hands-free-live {
+  background: var(--cs-event, #fbbf24);
+}
+
+@keyframes hands-free-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* The microphone control: pause and resume, and locked while they reply. */
+.hands-free-mic {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--cs-you-deep, #7c5cdb);
+  border-radius: 8px;
+  background: var(--cs-you-dim, #1e1b4b);
+  color: var(--cs-text-strong, #f4f4f5);
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hands-free-mic:disabled {
+  border-color: var(--cs-border, #27272a);
+  background: transparent;
+  color: var(--cs-text-muted, #a1a1aa);
+  cursor: not-allowed;
+}
+
+.hands-free.is-paused .hands-free-mic {
+  border-color: var(--cs-border, #27272a);
+  background: transparent;
+}
+
+.hands-free-mic:focus-visible,
+.hands-free-action:focus-visible {
+  outline: 2px solid var(--cs-you, #a78bfa);
+  outline-offset: 2px;
+}
+
+/* The count of quiet. */
+.hands-free-timer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.hands-free-ring {
+  width: 2.6rem;
+  height: 2.6rem;
+  transform: rotate(-90deg);
+}
+
+.hands-free-ring-track,
+.hands-free-ring-fill {
+  fill: none;
+  stroke-width: 4;
+}
+
+.hands-free-ring-track {
+  stroke: var(--cs-border, #27272a);
+}
+
+.hands-free-ring-fill {
+  stroke: var(--cs-event, #fbbf24);
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.1s linear;
+}
+
+.hands-free-timer-value {
+  min-width: 5.6em;
+  font-size: 0.95rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--cs-text-strong, #f4f4f5);
+}
+
+/* How loud the microphone hears the player, with the level that counts as speech marked. */
+.hands-free-meter {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--cs-border, #27272a);
+}
+
+.hands-free-meter-fill {
+  position: absolute;
+  inset: 0;
+  transform: scaleX(0);
+  transform-origin: left center;
+  background: var(--cs-you, #a78bfa);
+  transition: transform 0.05s linear;
+}
+
+.hands-free-meter-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 33.333%;
+  width: 2px;
+  background: var(--cs-text-faint, #71717a);
+}
+
+.hands-free-notice {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--cs-event, #fbbf24);
+}
+
+.hands-free-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.hands-free-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--cs-border, #27272a);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--cs-text, #e8e8ea);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.hands-free-action.is-primary {
+  border-color: var(--cs-you-deep, #7c5cdb);
+}
+
+.hands-free-kbd {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid var(--cs-text-faint, #71717a);
+  border-radius: 3px;
+  font-family: monospace;
+  font-size: 0.7rem;
+  font-weight: 400;
+  color: var(--cs-text-muted, #a1a1aa);
+}
+
+/* Read by a screen reader, not shown. */
+.hands-free-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hands-free,
+  .hands-free-ring-fill,
+  .hands-free-meter-fill {
+    transition: none;
+  }
+
+  .hands-free-live {
+    animation: none;
+  }
+}

@@ -5,6 +5,11 @@ Conversation Simulator is designed so that **nothing leaves your computer
 during play**. This document explains exactly what data exists, where it is
 stored, and how to delete it.
 
+This page is about the app, which sends nothing anywhere. The websites
+conversationsimulator.com and docs.conversationsimulator.com are published
+separately by Outright Mental and have their own privacy notice at
+<https://conversationsimulator.com/privacy/>.
+
 For network-level enforcement of this guarantee, see
 [`network-security.md`](network-security.md).  
 For content safety policy, see [`safety-policy.md`](safety-policy.md).
@@ -128,9 +133,9 @@ Log files are rotated and stored locally only. They are never transmitted.
 
 No usage analytics, session counts, feature-use events, or performance
 metrics are sent to any server. There are no background pings and no anonymous
-reporting. The settings model carries a `telemetry_enabled` flag that defaults
-to off (surfaced read-only under the `privacy` object of the `/api/health`
-response), but the MVP ships no telemetry subsystem to act on it — nothing is
+reporting from the app. The settings model carries a
+`telemetry_enabled` flag that defaults to off (surfaced read-only under the
+`privacy` object of the `/api/health` response), but the MVP ships no telemetry subsystem to act on it — nothing is
 transmitted regardless of the flag.
 
 If telemetry is ever added in a future release, it will:

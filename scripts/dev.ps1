@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # Start the Conversation Simulator local dev services (Windows PowerShell).
 # Launches convsim-core (port 7355) and convsim-ui (port 7354).
 # Checks for port conflicts before starting. Press Ctrl-C to stop all services.
@@ -49,14 +49,16 @@ if (Test-Path $VenvUvicorn) {
 }
 
 # --- Locate package manager ---
+# Programs only (npm.cmd, pnpm.exe): a bare "npm" finds npm.ps1 first, and
+# Start-Process below cannot run a script.
 $PkgManager = $null
 $PkgManagerPath = $null
-if (Get-Command pnpm -ErrorAction SilentlyContinue) {
+if (Get-Command pnpm -CommandType Application -ErrorAction SilentlyContinue) {
     $PkgManager     = "pnpm"
-    $PkgManagerPath = (Get-Command pnpm).Source
-} elseif (Get-Command npm -ErrorAction SilentlyContinue) {
+    $PkgManagerPath = @(Get-Command pnpm -CommandType Application)[0].Source
+} elseif (Get-Command npm -CommandType Application -ErrorAction SilentlyContinue) {
     $PkgManager     = "npm"
-    $PkgManagerPath = (Get-Command npm).Source
+    $PkgManagerPath = @(Get-Command npm -CommandType Application)[0].Source
 } else {
     Fail "npm or pnpm not found. Run setup first:`n  .\scripts\setup.ps1"
 }

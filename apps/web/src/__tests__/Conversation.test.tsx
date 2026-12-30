@@ -13,7 +13,7 @@ import type {
   TurnStage,
   WsEvent,
 } from '@convsim/shared'
-import type { ApiError } from '../api/errors'
+import type { ApiError, ApiResult } from '../api/errors'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -998,6 +998,44 @@ describe('Conversation screen', () => {
       )
     })
 
+    it("says what an event changed in the scenario author's words, and names one without any by its id", async () => {
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      mockApi.submitTurn.mockResolvedValue({
+        ok: true,
+        data: {
+          ...turnResponse,
+          events: [
+            turnResponse.events[0],
+            {
+              ...turnResponse.events[1],
+              payload: {
+                ...turnResponse.events[1].payload,
+                triggered_scenario_events: ['research_anchor_reward', 'close_the_gap'],
+                scenario_event_labels: {
+                  research_anchor_reward: 'Ray respects how well prepared you are',
+                },
+              },
+            },
+          ],
+        },
+      })
+      renderConversation()
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).toBeInTheDocument(),
+      )
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'Comparable cars sell for less.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      await waitFor(() =>
+        expect(screen.getByTestId('banner-event')).toHaveTextContent(
+          'Something changed: Ray respects how well prepared you are · Close the gap',
+        ),
+      )
+      expect(screen.getByTestId('banner-event')).not.toHaveTextContent(/anchor/i)
+    })
+
     it('keeps the raw event flags in the banner at the technical level', async () => {
       localStorage.setItem('convsim.ui.languageLevel', 'technical')
       let wsCallback: ((event: WsEvent) => void) | null = null
@@ -1373,6 +1411,63 @@ describe('Conversation screen', () => {
       fireEvent.click(screen.getByRole('button', { name: /remove queued message/i }))
       expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument()
       expect(mockApi.submitTurn).toHaveBeenCalledTimes(1)
+    })
+
+    it('hands a queued message back to the reply box when the turn it waited for fails', async () => {
+      const { fire } = connectWith()
+      let resolveFirst: ((r: ApiResult<TurnResponse>) => void) | null = null
+      mockApi.submitTurn.mockReturnValueOnce(new Promise((r) => { resolveFirst = r }))
+      renderConversation()
+      await submitFirst('Opening question.')
+      fire(ev('npc.final', { content: 'Here is the reply.' }, 1))
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled(),
+      )
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), { target: { value: 'My follow-up.' } })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+      await waitFor(() => expect(screen.getByTestId('queued-message')).toHaveTextContent('My follow-up.'))
+
+      // The turn the message was queued behind fails.
+      await act(async () => {
+        resolveFirst!({ ok: false, error: { kind: 'http-error', message: 'The turn could not be saved.', status: 500 } })
+      })
+
+      // It is not sent into the failed turn, and it does not stay queued for
+      // ever either: it is back where the player typed it.
+      await waitFor(() => expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument())
+      expect(screen.getByRole('textbox', { name: /your response/i })).toHaveValue('My follow-up.')
+      expect(mockApi.submitTurn).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+
+      // Sending it now is an ordinary turn.
+      mockApi.submitTurn.mockResolvedValue({ ok: true, data: turnResponse })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+      await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(2))
+      expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false)
+    })
+
+    it('hands back a second queued message after a second failed turn', async () => {
+      const { fire } = connectWith()
+      const settle: Array<(r: ApiResult<TurnResponse>) => void> = []
+      mockApi.submitTurn.mockImplementation(() => new Promise((r) => { settle.push(r) }))
+      renderConversation()
+
+      for (const [n, queued] of [[1, 'First follow-up.'], [2, 'Second follow-up.']] as const) {
+        const box = () => screen.getByRole('textbox', { name: /your response/i })
+        if (n === 1) await submitFirst('Opening question.')
+        else fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+        await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(n))
+        fire(ev('npc.final', { content: `Reply ${n}.` }, n))
+        await waitFor(() => expect(box()).not.toBeDisabled())
+        fireEvent.change(box(), { target: { value: queued } })
+        fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+        await waitFor(() => expect(screen.getByTestId('queued-message')).toHaveTextContent(queued))
+        await act(async () => {
+          settle[n - 1]({ ok: false, error: { kind: 'http-error', message: 'The turn could not be saved.', status: 500 } })
+        })
+        await waitFor(() => expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument())
+        expect(box()).toHaveValue(queued)
+      }
     })
 
     it('applies the REST snapshot when the row was committed over the socket', async () => {
@@ -2108,6 +2203,368 @@ describe('Conversation screen', () => {
       AudioSpy.mockRestore()
     })
 
+    // ── Audio delivered by the REST responses (issue #533) ──────────────────
+    // The core never emits the socket event above. The audio a voice session
+    // produces arrives on the start and turn responses, and until those were
+    // read the character was silent.
+
+    function ttsChunk(eventId: number, index: number, total: number, file: string | null) {
+      return {
+        event_id: eventId,
+        session_id: SESSION_ID,
+        event_type: 'tts_audio_chunk',
+        payload: {
+          chunk_index: index,
+          total_chunks: total,
+          text: `Sentence ${index + 1}.`,
+          voice_id: 'af_heart',
+          cache_path: file ? `C:\\Users\\player\\cache\\tts\\${file}` : null,
+          error: file ? null : 'synthesis failed',
+        },
+        created_at: '2026-07-01T00:00:02Z',
+      }
+    }
+
+    function spyOnAudio() {
+      const created: { url: string; el: { play: ReturnType<typeof vi.fn>; onended: (() => void) | null } }[] = []
+      const spy = vi.spyOn(window, 'Audio').mockImplementation((url?: string) => {
+        const el = { play: vi.fn().mockResolvedValue(undefined), pause: vi.fn(), onended: null, onerror: null }
+        created.push({ url: url ?? '', el })
+        return el as unknown as HTMLAudioElement
+      })
+      return { created, spy }
+    }
+
+    it('speaks the opening line the start response returns, one sentence after another', async () => {
+      const { created, spy } = spyOnAudio()
+      mockApi.startSession.mockResolvedValue({
+        ok: true,
+        data: {
+          ...startResponse,
+          events: [...startResponse.events, ttsChunk(10, 0, 2, 'aaa111.wav'), ttsChunk(11, 1, 2, 'bbb222.wav')],
+        },
+      })
+
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(created).toHaveLength(1))
+
+      expect(created[0].url).toBe('/api/tts/audio/aaa111.wav')
+      expect(created[0].el.play).toHaveBeenCalled()
+      // The second sentence waits for the first to finish.
+      act(() => created[0].el.onended?.())
+      expect(created.map((c) => c.url)).toEqual([
+        '/api/tts/audio/aaa111.wav',
+        '/api/tts/audio/bbb222.wav',
+      ])
+
+      spy.mockRestore()
+    })
+
+    it('speaks the reply the turn response returns', async () => {
+      const { created, spy } = spyOnAudio()
+      mockApi.submitTurn.mockResolvedValue({
+        ok: true,
+        data: { ...turnResponse, events: [...turnResponse.events, ttsChunk(20, 0, 1, 'ccc333.wav')] },
+      })
+
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
+      expect(created).toHaveLength(0)
+
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'I have five years of experience.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      await waitFor(() => expect(created).toHaveLength(1))
+      expect(created[0].url).toBe('/api/tts/audio/ccc333.wav')
+      expect(created[0].el.play).toHaveBeenCalled()
+
+      spy.mockRestore()
+    })
+
+    it('skips a sentence whose synthesis failed and speaks the rest', async () => {
+      const { created, spy } = spyOnAudio()
+      mockApi.startSession.mockResolvedValue({
+        ok: true,
+        data: {
+          ...startResponse,
+          events: [
+            ...startResponse.events,
+            ttsChunk(10, 0, 3, 'aaa111.wav'),
+            ttsChunk(11, 1, 3, null),
+            ttsChunk(12, 2, 3, 'ccc333.wav'),
+          ],
+        },
+      })
+
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(created).toHaveLength(1))
+      act(() => created[0].el.onended?.())
+
+      expect(created.map((c) => c.url)).toEqual([
+        '/api/tts/audio/aaa111.wav',
+        '/api/tts/audio/ccc333.wav',
+      ])
+      spy.mockRestore()
+    })
+
+    it('stays silent in a text-only session even when the response carries audio', async () => {
+      const { created, spy } = spyOnAudio()
+      mockApi.startSession.mockResolvedValue({
+        ok: true,
+        data: { ...startResponse, events: [...startResponse.events, ttsChunk(10, 0, 1, 'aaa111.wav')] },
+      })
+
+      renderConversation({ tts_enabled: false })
+      await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      expect(created).toHaveLength(0)
+      spy.mockRestore()
+    })
+
+    // ── Words first, audio after (the rest of issue #533) ───────────────────
+    // The engine now answers before the audio exists. Each sentence is listed
+    // as pending, with the address it will be spoken from; a request there
+    // waits for the sentence, so queueing the address is all the screen does.
+
+    function pendingChunk(eventId: number, turn: number, index: number, total: number, pauseMs?: number) {
+      return {
+        event_id: eventId,
+        session_id: SESSION_ID,
+        event_type: 'tts_audio_chunk',
+        payload: {
+          chunk_index: index,
+          total_chunks: total,
+          text: `Sentence ${index + 1}.`,
+          voice_id: 'af_heart',
+          cache_path: null,
+          error: null,
+          pending: true,
+          audio_path: `/sessions/${SESSION_ID}/speech/${turn}/${index}`,
+          ...(pauseMs != null ? { thinking_pause_ms: pauseMs } : {}),
+        },
+        created_at: '2026-07-01T00:00:02Z',
+      }
+    }
+
+    it('speaks pending sentences from the addresses the response names, in order', async () => {
+      const { created, spy } = spyOnAudio()
+      mockApi.startSession.mockResolvedValue({
+        ok: true,
+        data: {
+          ...startResponse,
+          events: [...startResponse.events, pendingChunk(10, 0, 0, 2), pendingChunk(11, 0, 1, 2)],
+        },
+      })
+
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(created).toHaveLength(1))
+
+      // The opening line is on screen before a single sentence has played.
+      expect(screen.getByText('Thanks for coming in. Tell me about yourself.')).toBeInTheDocument()
+      expect(created[0].url).toBe(`/api/sessions/${SESSION_ID}/speech/0/0`)
+      act(() => created[0].el.onended?.())
+      expect(created.map((c) => c.url)).toEqual([
+        `/api/sessions/${SESSION_ID}/speech/0/0`,
+        `/api/sessions/${SESSION_ID}/speech/0/1`,
+      ])
+      spy.mockRestore()
+    })
+
+    it('moves on when a pending sentence turns out to have no audio', async () => {
+      const { created, spy } = spyOnAudio()
+      mockApi.startSession.mockResolvedValue({
+        ok: true,
+        data: {
+          ...startResponse,
+          events: [...startResponse.events, pendingChunk(10, 0, 0, 2), pendingChunk(11, 0, 1, 2)],
+        },
+      })
+
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(created).toHaveLength(1))
+      // The engine answered 404 for the first sentence: its synthesis failed.
+      act(() => (created[0].el as unknown as { onerror: () => void }).onerror())
+
+      expect(created.map((c) => c.url)).toEqual([
+        `/api/sessions/${SESSION_ID}/speech/0/0`,
+        `/api/sessions/${SESSION_ID}/speech/0/1`,
+      ])
+      spy.mockRestore()
+    })
+
+    // ── Spoken while it streams (issue #544) ─────────────────────────────────
+    // The core announces each sentence on the socket as it is released, long
+    // before the turn commits; the turn's response then lists the same
+    // sentences at the same addresses.
+
+    function streamedSentence(index: number, pauseMs?: number): WsEvent {
+      return {
+        type: 'tts.audio_chunk',
+        seq: 10 + index,
+        session_id: SESSION_ID,
+        ts: '2026-07-01T00:00:01Z',
+        payload: {
+          chunk_index: index,
+          turn_number: 1,
+          text: `Sentence ${index + 1}.`,
+          voice_id: 'af_heart',
+          cache_path: null,
+          error: null,
+          pending: true,
+          audio_path: `/sessions/${SESSION_ID}/speech/1/${index}`,
+          ...(pauseMs != null ? { thinking_pause_ms: pauseMs } : {}),
+        },
+      }
+    }
+
+    it('starts speaking a sentence as soon as the socket announces it', async () => {
+      const { created, spy } = spyOnAudio()
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
+
+      act(() => wsCallback?.(streamedSentence(0, 0)))
+
+      expect(created.map((c) => c.url)).toEqual([`/api/sessions/${SESSION_ID}/speech/1/0`])
+      expect(created[0].el.play).toHaveBeenCalled()
+      spy.mockRestore()
+    })
+
+    it('plays a streamed sentence once when the turn response lists it again', async () => {
+      const { created, spy } = spyOnAudio()
+      let answer: (value: unknown) => void = () => {}
+      mockApi.submitTurn.mockImplementation(
+        () => new Promise((resolve) => { answer = resolve }) as never,
+      )
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'I have five years of experience.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      // Both sentences are announced while the turn is still being written.
+      act(() => {
+        wsCallback?.(streamedSentence(0, 0))
+        wsCallback?.(streamedSentence(1))
+      })
+      expect(created).toHaveLength(1)
+
+      // Then the turn commits and its response lists them both, plus a third.
+      await act(async () => {
+        answer({
+          ok: true,
+          data: {
+            ...turnResponse,
+            events: [
+              ...turnResponse.events,
+              pendingChunk(20, 1, 0, 3),
+              pendingChunk(21, 1, 1, 3),
+              pendingChunk(22, 1, 2, 3),
+            ],
+          },
+        })
+        await Promise.resolve()
+      })
+      act(() => created[0].el.onended?.())
+      act(() => created[1].el.onended?.())
+
+      expect(created.map((c) => c.url)).toEqual([
+        `/api/sessions/${SESSION_ID}/speech/1/0`,
+        `/api/sessions/${SESSION_ID}/speech/1/1`,
+        `/api/sessions/${SESSION_ID}/speech/1/2`,
+      ])
+      spy.mockRestore()
+    })
+
+    async function sendTurnAnsweredAfter(ms: number, pauseMs: number) {
+      mockApi.submitTurn.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, ms))
+        return {
+          ok: true as const,
+          data: { ...turnResponse, events: [...turnResponse.events, pendingChunk(20, 1, 0, 1, pauseMs)] },
+        }
+      })
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'I have five years of experience.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+      await waitFor(() =>
+        expect(screen.getByText('Hello there. I am a simulated NPC.')).toBeInTheDocument(),
+      )
+    }
+
+    it('holds the voice back for the thinking pause when the reply came quickly', async () => {
+      const { created, spy } = spyOnAudio()
+      await sendTurnAnsweredAfter(0, 400)
+
+      // The words are on screen; the character has not started speaking yet.
+      expect(created).toHaveLength(0)
+      await waitFor(() => expect(created).toHaveLength(1), { timeout: 2000 })
+      expect(created[0].url).toBe(`/api/sessions/${SESSION_ID}/speech/1/0`)
+      spy.mockRestore()
+    })
+
+    it('adds no pause when the player has already waited longer than it', async () => {
+      const { created, spy } = spyOnAudio()
+      // The reply took 120 ms; the pause asked for is 50 ms. Nothing is left of it.
+      await sendTurnAnsweredAfter(120, 50)
+
+      expect(created).toHaveLength(1)
+      spy.mockRestore()
+    })
+
+    // ── The closing line (issue #586) ─────────────────────────────────────
+    it('adds the closing line to a reply that was already shown from the socket', async () => {
+      const asks = 'Good. How would you approach a cross-region dependency like that?'
+      const closing = 'Thank you, that is all I needed today.'
+      let resolveTurn: (v: unknown) => void = () => {}
+      mockApi.submitTurn.mockImplementation(
+        () => new Promise((resolve) => { resolveTurn = resolve }) as never,
+      )
+      renderConversation({ tts_enabled: false })
+      await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'I would split the release by region.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      // The line streams in and is committed from the socket first.
+      act(() => {
+        wsCallback?.({
+          type: 'npc.final', seq: 5, session_id: SESSION_ID, ts: '2026-07-01T00:00:00Z',
+          payload: { content: asks },
+        } as never)
+      })
+      await waitFor(() => expect(screen.getByText(asks)).toBeInTheDocument())
+
+      // The response then carries the whole line plus the closing line apart.
+      await act(async () => {
+        resolveTurn({
+          ok: true,
+          data: {
+            ...turnResponse,
+            state: 'Ended',
+            ending_type: 'success',
+            events: turnResponse.events.map((e) =>
+              e.event_type === 'npc_turn'
+                ? { ...e, payload: { ...e.payload, content: `${asks} ${closing}`, closing_line: closing, ending_type: 'success' } }
+                : e,
+            ),
+          },
+        })
+      })
+
+      await waitFor(() => expect(screen.getByText(`${asks} ${closing}`)).toBeInTheDocument())
+      expect(screen.queryByText(asks, { exact: true })).not.toBeInTheDocument()
+    })
+
     it('constructs audio URL from the filename of the cache path', async () => {
       const urls: string[] = []
       const AudioSpy = vi.spyOn(window, 'Audio').mockImplementation(
@@ -2305,6 +2762,7 @@ describe('Conversation screen', () => {
       await waitFor(() =>
         expect(screen.getByRole('button', { name: /generate debrief/i })).toBeInTheDocument(),
       )
+      expect(screen.getByText('Session ended. Outcome: time ran out.')).toBeInTheDocument()
     })
 
     // A turn that lands after the player ended the session (from the
@@ -2648,6 +3106,55 @@ describe('Conversation screen', () => {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument()
         expect(screen.getByText('Delivered over the stream.')).toBeInTheDocument()
         expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('sends a message queued behind a reply that was adopted at the deadline', async () => {
+      // The reply came over the socket and its request never answered. The
+      // deadline adopts the reply without the request, and nothing but the
+      // request used to send what the player had queued: it stayed under
+      // "Queued" for good, with the hands-free microphone off beside it.
+      let wsCallback: ((event: WsEvent) => void) | null = null
+      mockApi.connectSession.mockImplementation((_id, cb) => {
+        wsCallback = cb
+        return { close: vi.fn() }
+      })
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        await submitAndWait(1_000)
+        act(() => {
+          wsCallback?.({
+            type: 'npc.final',
+            seq: 1,
+            session_id: SESSION_ID,
+            ts: '2026-07-01T00:01:01Z',
+            payload: {
+              content: 'Delivered over the stream.',
+              emotion: 'neutral',
+              state_delta: {},
+              event_flags: [],
+            },
+          })
+        })
+        await waitFor(() =>
+          expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled(),
+        )
+        fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+          target: { value: 'My follow-up.' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+        await waitFor(() => expect(screen.getByTestId('queued-message')).toHaveTextContent('My follow-up.'))
+        expect(mockApi.submitTurn).toHaveBeenCalledTimes(1)
+
+        await vi.advanceTimersByTimeAsync(DEADLINE_MS)
+
+        await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(2))
+        expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false)
+        expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument()
+        expect(screen.getByText('My follow-up.')).toBeInTheDocument()
       } finally {
         vi.useRealTimers()
       }

@@ -6,6 +6,7 @@ import {
   UI_LANGUAGE_KEYS,
   hasSeenFamiliarityReask,
   humanizeEndingType,
+  plainEnding,
   humanizeFlags,
   humanizeIdentifier,
   flowStateLabelKey,
@@ -96,6 +97,10 @@ describe('humanizers', () => {
   })
 
   it('joins several flags into one readable phrase', () => {
+    expect(humanizeFlags(['close_the_gap', 'constructor'], { close_the_gap: ' Ray can see a deal coming ' })).toBe(
+      'Ray can see a deal coming · Constructor',
+    )
+    expect(humanizeFlags(['close_the_gap'], { close_the_gap: '' })).toBe('Close the gap')
     expect(humanizeFlags(['honesty_demonstrated', 'player_demonstrates_knowledge'])).toBe(
       'Honesty demonstrated · Player demonstrates knowledge',
     )
@@ -116,6 +121,14 @@ describe('humanizers', () => {
   it('reads an ending type as words', () => {
     expect(humanizeEndingType('player_exit')).toBe('player exit')
     expect(humanizeEndingType('safety_stop')).toBe('safety stop')
+  })
+
+  it('says how a conversation ended in plain wording', () => {
+    expect(plainEnding('timeout')).toBe('time ran out')
+    expect(plainEnding('player_exit')).toBe('you ended it')
+    expect(plainEnding('safety_stop')).toBe('stopped for safety')
+    expect(plainEnding('success')).toBe('success')
+    expect(plainEnding('some_new_ending')).toBe('some new ending')
   })
 })
 

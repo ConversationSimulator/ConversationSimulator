@@ -6,8 +6,6 @@ import sqlite3
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
-import yaml
-
 from convsim_core.packs.models import (
     DifficultyConfigInfo,
     DurationInfo,
@@ -15,6 +13,8 @@ from convsim_core.packs.models import (
     ScenarioCard,
     ScenarioDetail,
 )
+from convsim_core.scenario_logic import LogicError, parse_logic, public_view
+from convsim_core.yaml_reader import safe_load
 
 _SCENARIO_COLS = """
     s.slug          AS scenario_id,
@@ -269,6 +269,7 @@ def _row_to_detail(row: sqlite3.Row, *, include_hidden: bool) -> ScenarioDetail:
     return ScenarioDetail(
         scenario_id=row["scenario_id"],
         npc_name=_npc_display_name(row["pack_source_path"], row["rel_path"], yaml_data),
+        npc_voice_id=_npc_voice_id(row["pack_source_path"], row["rel_path"], yaml_data),
         pack_id=row["pack_id"],
         pack_name=row["pack_name"],
         title=row["title"] or row["scenario_id"],
@@ -284,8 +285,28 @@ def _row_to_detail(row: sqlite3.Row, *, include_hidden: bool) -> ScenarioDetail:
         opening_npc_says=opening_npc_says,
         player_visible_goals=player_visible_goals,
         hidden_goals=hidden_goals,
+        logic=_public_logic(yaml_data),
         **_canonical_fields(row, yaml_data),
     )
+
+
+def _public_logic(yaml_data: dict) -> Optional[dict]:
+    """What a scenario's ``logic`` block lets the player know before it starts.
+
+    None for a scenario with no block, and for one whose block cannot be
+    enforced as written (a draft): its turns then play without it, so the
+    brief does not promise rules nothing will hold.
+    """
+    block = yaml_data.get("logic")
+    if not isinstance(block, dict):
+        return None
+    state = yaml_data.get("state")
+    variables = state.get("variables") if isinstance(state, dict) else None
+    try:
+        logic = parse_logic(block, variables=list(variables) if isinstance(variables, dict) else [])
+    except LogicError:
+        return None
+    return public_view(logic) if logic is not None else None
 
 
 # mtime-keyed cache so the list endpoint (which now loads YAML per scenario to
@@ -312,7 +333,7 @@ def _load_pack_yaml(pack_source_path: Optional[str], rel_path: Optional[str]) ->
         cached = _YAML_CACHE.get(key)
         if cached is not None and cached[0] == mtime:
             return cached[1]
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = safe_load(path.read_text(encoding="utf-8"))
         data = raw if isinstance(raw, dict) else {}
         _YAML_CACHE[key] = (mtime, data)
         return data
@@ -351,6 +372,34 @@ def _npc_display_name(
     return _display_name_of(
         _load_pack_yaml(pack_source_path, str(scenario_dir / ref))
     )
+
+
+def _npc_voice_id(
+    pack_source_path: Optional[str],
+    rel_path: Optional[str],
+    yaml_data: dict,
+) -> Optional[str]:
+    """The character's own voice, from the NPC file's ``voice.voice_id``.
+
+    Only an approved built-in voice is returned; anything else (a voice the
+    validator would refuse, ``engine: none``, no voice block) is None and the
+    brief falls back to the player's default voice.
+    """
+    from convsim_core.tts.voices import APPROVED_VOICES
+
+    npc = yaml_data.get("npc")
+    if not isinstance(npc, dict) or not rel_path:
+        return None
+    ref = npc.get("ref")
+    if not isinstance(ref, str) or not ref:
+        return None
+    scenario_dir = PurePosixPath(rel_path.replace("\\", "/")).parent
+    npc_data = _load_pack_yaml(pack_source_path, str(scenario_dir / ref))
+    voice = npc_data.get("voice")
+    if not isinstance(voice, dict) or voice.get("engine") == "none":
+        return None
+    voice_id = voice.get("voice_id")
+    return voice_id if isinstance(voice_id, str) and voice_id in APPROVED_VOICES else None
 
 
 def _display_name_of(npc_data: dict) -> Optional[str]:

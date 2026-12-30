@@ -52,7 +52,8 @@ export type TurnStage = (typeof TURN_STAGES)[number]
 export type TurnFinishReason = 'stop' | 'length' | 'cancelled'
 
 export interface TurnExtraCall {
-  kind: 'repair' | 'safety_retry'
+  /** Why the turn called the model again: the parser's structural repair, its content-safety retry, the repetition guard's retry of a reply that repeated one of the NPC's last two lines (issue #580), the closing line of a conversation that ended on a question (issue #586), or the one retry of a reply that broke the scenario's ruling. */
+  kind: 'repair' | 'safety_retry' | 'repetition_retry' | 'closing_line' | 'logic_retry'
   ms: number
   tokens: number | null
 }

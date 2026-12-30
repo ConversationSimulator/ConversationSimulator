@@ -7,6 +7,8 @@ pipeline-level metadata (max_turns, supported_languages).
 """
 from __future__ import annotations
 
+import logging
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,9 +20,78 @@ from convsim_prompt.types import (
     NpcPrivatePersona,
     NpcPublicPersona,
     ResponseStyleOverrides,
+    RubricDimension,
     ScenarioData,
+    ScenarioRubric,
+    StateVariable,
+    StateVariableCue,
 )
-from convsim_core.scenario_state import ScenarioEvent
+from convsim_core.scenario_logic import LogicError, ScenarioLogic, brief_lines, parse_logic
+from convsim_core.scenario_state import (
+    BASELINE_DESCRIPTIONS,
+    ScenarioEvent,
+    build_variable_defs,
+    played_variable_names,
+)
+from convsim_core.yaml_reader import safe_load
+
+logger = logging.getLogger(__name__)
+
+
+def prompt_state_variables(
+    overrides: Optional[Dict[str, Any]],
+    events: Optional[List[ScenarioEvent]],
+    ending_conditions: Optional[Dict[str, Any]],
+    exclude: Optional[List[str]] = None,
+) -> List[StateVariable]:
+    """The state variables a scenario's turn prompt and turn schema name (issue #580).
+
+    ``exclude`` names variables the scenario's logic drives (a negotiation's
+    "gap closed" meter). They are still played and still shown; the model is
+    not told about them and its turn schema has no place to move them, since
+    the engine sets them from the ledger.
+
+    The variables ``played_variable_names`` picks, in its order, each with its
+    range, per-turn clamp and meaning: the description the scenario authored,
+    or else the engine's own line for a baseline plus what each of the
+    scenario's events on the variable says its level means (the event's
+    instruction, of which the prompt quotes the first sentence). [] for a
+    scenario that configures no state of its own.
+    """
+    defs = build_variable_defs(overrides)
+    variables: List[StateVariable] = []
+    driven = set(exclude or ())
+    for name in played_variable_names(overrides, events, ending_conditions):
+        if name in driven:
+            continue
+        definition = defs[name]
+        description = definition.description
+        cues: List[StateVariableCue] = []
+        if not description:
+            description = BASELINE_DESCRIPTIONS.get(name, "")
+            for event in events or []:
+                when = event.when if isinstance(event.when, dict) else {}
+                threshold = when.get("threshold")
+                kind = when.get("type")
+                if (
+                    when.get("variable") == name
+                    and kind in ("variable_above", "variable_below")
+                    and isinstance(threshold, int) and not isinstance(threshold, bool)
+                ):
+                    cues.append(StateVariableCue(
+                        direction="above" if kind == "variable_above" else "below",
+                        threshold=threshold,
+                        text=event.npc_instruction,
+                    ))
+        variables.append(StateVariable(
+            name=name,
+            min=definition.min,
+            max=definition.max,
+            max_delta_per_turn=definition.max_delta_per_turn,
+            description=description,
+            cues=cues,
+        ))
+    return variables
 
 
 @dataclass
@@ -35,9 +106,12 @@ class ScenarioInfo:
     state_variable_overrides: Optional[Dict[str, Any]] = None
     events: Optional[List[ScenarioEvent]] = None
     ending_conditions: Optional[Dict[str, Any]] = None
+    # The scenario's discrete logic (its ``logic`` block), which the turn
+    # pipeline enforces; None for a scenario that declares none.
+    logic: Optional[ScenarioLogic] = None
 
     def get_scenario_data(self, difficulty: str) -> ScenarioData:
-        """Return a ScenarioData with difficulty settings applied."""
+        """Return a ScenarioData with difficulty settings and the played state applied."""
         diff_settings = self.difficulty_options.get(
             difficulty,
             self.difficulty_options.get("standard", DifficultySettings()),
@@ -53,7 +127,42 @@ class ScenarioInfo:
             response_style=self.scenario_data.response_style,
             opening_npc_says=self.opening_npc_says,
             player_visible_goals=self.scenario_data.player_visible_goals,
+            rubric=self.scenario_data.rubric,
+            state_variables=self._prompt_state_variables(model_only=True),
+            summary=self.scenario_data.summary,
+            logic_brief=brief_lines(self.logic) if self.logic is not None else [],
+            logic_moves=[move.id for move in self.logic.model_moves] if self.logic is not None else [],
+            logic_rules_each_turn=self.logic is not None and self.logic.rules_each_turn,
         )
+
+    def played_variables(self) -> List[str]:
+        """The variables this scenario plays (``played_variable_names``), in order.
+
+        The ones its meters may show (issue #580), the ones its logic drives
+        included; [] for a scenario with no state of its own, and for a state
+        block it cannot read, whose turns are then sent the open schema.
+        """
+        return [variable.name for variable in self._prompt_state_variables()]
+
+    def _prompt_state_variables(self, *, model_only: bool = False) -> List[StateVariable]:
+        """``prompt_state_variables`` of this scenario; [] for a state block it cannot read.
+
+        With ``model_only``, without the variables the scenario's logic
+        drives: the ones the model is told about and its turn schema takes.
+
+        A workbench draft need not validate. Its turns fail on a malformed
+        variable as they always have (``build_variable_defs`` in the turn
+        pipeline); resolving the scenario for its debrief must not.
+        """
+        exclude = self.logic.derived_variables if (model_only and self.logic is not None) else None
+        try:
+            return prompt_state_variables(
+                self.state_variable_overrides, self.events, self.ending_conditions,
+                exclude=exclude,
+            )
+        except (TypeError, ValueError, AttributeError) as exc:
+            logger.warning("State variables of %s could not be read: %s", self.scenario_data.scenario_id, exc)
+            return []
 
 
 SCENARIOS: Dict[str, ScenarioInfo] = {
@@ -286,6 +395,7 @@ SCENARIOS: Dict[str, ScenarioInfo] = {
         events=[
             ScenarioEvent(
                 id="npc_defensive",
+                label="Jordan is on the defensive",
                 when={"type": "variable_below", "variable": "patience", "threshold": 30},
                 npc_instruction=(
                     "Jordan is becoming defensive. Give shorter, clipped replies "
@@ -399,6 +509,7 @@ SCENARIOS: Dict[str, ScenarioInfo] = {
         events=[
             ScenarioEvent(
                 id="warm_moment",
+                label="Alex is enjoying this conversation",
                 when={"type": "variable_above", "variable": "engagement", "threshold": 60},
                 npc_instruction=(
                     "The player has shown genuine engagement and Engagement has "
@@ -491,6 +602,9 @@ def _difficulty_options_from_yaml(raw: Dict[str, Any]) -> Dict[str, DifficultySe
 
     Unknown/missing knobs fall back to the neutral 50 baseline. Always returns
     at least a ``standard`` preset so session creation can validate against it.
+    Each preset's authored ``description`` is carried too: the prompt's scenario
+    brief renders it, and at ``standard`` it is the only difficulty text the NPC
+    gets (issue #580).
     """
     difficulty_section = raw.get("difficulty") or {}
     options_raw = difficulty_section.get("options") if isinstance(difficulty_section, dict) else None
@@ -506,11 +620,13 @@ def _difficulty_options_from_yaml(raw: Dict[str, Any]) -> Dict[str, DifficultySe
                 except (TypeError, ValueError):
                     return 50
 
+            description = knobs.get("description")
             options[str(name)] = DifficultySettings(
                 patience=_knob("patience"),
                 volatility=_knob("volatility"),
                 disclosure=_knob("disclosure"),
                 time_pressure=_knob("time_pressure"),
+                description=(description.strip() or None) if isinstance(description, str) else None,
             )
     if not options:
         options["standard"] = DifficultySettings()
@@ -531,15 +647,138 @@ def _events_from_yaml(raw: Dict[str, Any]) -> Optional[List[ScenarioEvent]]:
         event_id = entry.get("id")
         if not (event_id and isinstance(when, dict) and instruction):
             continue
+        label = entry.get("label")
         events.append(
             ScenarioEvent(
                 id=str(event_id),
                 when=when,
                 npc_instruction=str(instruction),
                 repeat=bool(entry.get("repeat", False)),
+                label=" ".join(label.split()) if isinstance(label, str) else "",
             )
         )
     return events or None
+
+
+def _response_style_from_yaml(raw: Dict[str, Any]) -> Optional[ResponseStyleOverrides]:
+    """A scenario's authored ``response_style.max_words``, or None for none.
+
+    Before this the pack loader never read the block, so every pack scenario
+    played at the 90-word default whatever its author wrote: Kenji at the
+    convenience store, authored at 40 words for a beginner, spoke in 90. The
+    reply-speed setting scales "the scenario's authored cap"; it now has one.
+    ``scenario.schema.json`` allows 10 to 500; a value outside that, or not a
+    whole number, is ignored.
+    """
+    section = raw.get("response_style")
+    if not isinstance(section, dict):
+        return None
+    max_words = section.get("max_words")
+    if isinstance(max_words, bool) or not isinstance(max_words, int) or not 10 <= max_words <= 500:
+        return None
+    return ResponseStyleOverrides(max_words=max_words)
+
+
+def logic_from_yaml(raw: Dict[str, Any], source: str = "") -> Optional[ScenarioLogic]:
+    """A scenario's ``logic`` block as the engine plays it, or None.
+
+    None for a scenario with no block, and for a block that cannot be
+    enforced as written: the pack validator refuses such a pack on import,
+    and a workbench draft plays without logic and says why in the log, as it
+    does for a rubric it cannot read.
+    """
+    block = raw.get("logic")
+    if block is None:
+        return None
+    state_section = raw.get("state") if isinstance(raw.get("state"), dict) else {}
+    variables = state_section.get("variables") if isinstance(state_section, dict) else None
+    try:
+        return parse_logic(block, variables=list(variables) if isinstance(variables, dict) else [])
+    except LogicError as exc:
+        logger.warning("Logic of %s cannot be enforced and is ignored: %s", source or "scenario", exc)
+        return None
+
+
+# The id pattern rubric.schema.json gives a dimension. The ids become a JSON
+# schema enum and prompt text, so a dimension whose id breaks it is left out.
+_RUBRIC_DIMENSION_ID = re.compile(r"^[a-z0-9_]+$")
+
+
+def _optional_text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def rubric_from_yaml(raw: Any) -> Optional[ScenarioRubric]:
+    """Parse a rubric file (``schemas/rubric.schema.json``) into a ScenarioRubric.
+
+    Lenient, like the rest of this loader: a pack is validated on import, but
+    a workbench draft need not be. A dimension with a missing or malformed id,
+    or one repeating an earlier id, is left out; a missing name falls back to
+    the id, missing band text to "", and a weight that is not a number in
+    [0, 1] to None. Returns None when no dimension survives.
+    """
+    if not isinstance(raw, dict):
+        return None
+    dimensions: List[RubricDimension] = []
+    seen: set = set()
+    for entry in raw.get("dimensions") or []:
+        if not isinstance(entry, dict):
+            continue
+        dimension_id = _optional_text(entry.get("id"))
+        if not _RUBRIC_DIMENSION_ID.match(dimension_id) or dimension_id in seen:
+            continue
+        seen.add(dimension_id)
+        scoring = entry.get("scoring") if isinstance(entry.get("scoring"), dict) else {}
+        weight = entry.get("weight")
+        if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not 0 <= weight <= 1:
+            weight = None
+        dimensions.append(RubricDimension(
+            id=dimension_id,
+            name=_optional_text(entry.get("name")) or dimension_id,
+            description=_optional_text(entry.get("description")),
+            low=_optional_text(scoring.get("low")),
+            medium=_optional_text(scoring.get("medium")),
+            high=_optional_text(scoring.get("high")),
+            weight=float(weight) if weight is not None else None,
+        ))
+    if not dimensions:
+        return None
+    return ScenarioRubric(
+        rubric_id=_optional_text(raw.get("rubric_id")),
+        title=_optional_text(raw.get("title")),
+        dimensions=dimensions,
+    )
+
+
+def _load_rubric(pack_dir: Path, scenario_file: Path, raw: Dict[str, Any]) -> Optional[ScenarioRubric]:
+    """The rubric a scenario's ``rubric: ref:`` names, or None (issue #578).
+
+    Before this, no play-path code read the ref: the turn prompt never named
+    a dimension and the debrief scored whatever ids the model wrote. A rubric
+    that is missing, unreadable, outside the pack or empty leaves the scenario
+    without one, so it plays and debriefs as a rubric-less scenario does; it
+    never stops the scenario loading.
+    """
+    import yaml  # local import — only needed off the hot path
+
+    section = raw.get("rubric")
+    ref = section.get("ref") if isinstance(section, dict) else None
+    if not isinstance(ref, str) or not ref.strip():
+        return None
+    rubric_file = (scenario_file.parent / ref.strip()).resolve()
+    pack_root = pack_dir.resolve()
+    if rubric_file != pack_root and pack_root not in rubric_file.parents:
+        logger.warning("Rubric ref %r of %s points outside its pack; ignored", ref, scenario_file.name)
+        return None
+    try:
+        rubric_raw = safe_load(rubric_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        logger.warning("Rubric %r of %s could not be read: %s", ref, scenario_file.name, exc)
+        return None
+    rubric = rubric_from_yaml(rubric_raw)
+    if rubric is None:
+        logger.warning("Rubric %r of %s declares no usable dimension; ignored", ref, scenario_file.name)
+    return rubric
 
 
 def load_scenario_info_from_pack(
@@ -551,15 +790,14 @@ def load_scenario_info_from_pack(
     """Load a ScenarioInfo by reading scenario (and NPC) YAML files from a pack directory.
 
     Parses the full engine surface — difficulty presets, scenario events,
-    ending conditions, and state-variable overrides — so pack scenarios play
-    with the same mechanics as built-in ones (not just a neutral "standard"
-    preset). Raises ``ValueError`` or ``OSError`` if the files cannot be read
-    or parsed.
+    ending conditions, state-variable overrides, the rubric, the authored
+    reply length and the scenario's logic — so pack scenarios play with the
+    same mechanics as built-in ones (not just a neutral "standard" preset). Raises ``ValueError`` or ``OSError`` if the
+    scenario or NPC files cannot be read or parsed; a rubric that cannot be
+    read leaves the scenario without one instead (``_load_rubric``).
     """
-    import yaml  # local import — only needed off the hot path
-
     scenario_file = (pack_dir / scenario_rel_path).resolve()
-    raw: Dict[str, Any] = yaml.safe_load(scenario_file.read_text(encoding="utf-8")) or {}
+    raw: Dict[str, Any] = safe_load(scenario_file.read_text(encoding="utf-8")) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"Scenario YAML is not a mapping: {scenario_rel_path}")
 
@@ -568,7 +806,7 @@ def load_scenario_info_from_pack(
     npc_ref: Optional[str] = npc_section.get("ref") if isinstance(npc_section, dict) else None
     if npc_ref:
         npc_file = (scenario_file.parent / npc_ref).resolve()
-        npc_raw: Dict[str, Any] = yaml.safe_load(npc_file.read_text(encoding="utf-8")) or {}
+        npc_raw: Dict[str, Any] = safe_load(npc_file.read_text(encoding="utf-8")) or {}
         if not isinstance(npc_raw, dict):
             npc_raw = {}
     else:
@@ -608,7 +846,10 @@ def load_scenario_info_from_pack(
         player_role_label=player_role.get("label") or "Player",
         player_role_brief=player_role.get("brief") or "",
         npc=npc,
+        response_style=_response_style_from_yaml(raw),
         player_visible_goals=player_visible_goals,
+        rubric=_load_rubric(pack_dir, scenario_file, raw),
+        summary=str(raw.get("summary") or "").strip(),
     )
 
     return ScenarioInfo(
@@ -620,6 +861,7 @@ def load_scenario_info_from_pack(
         state_variable_overrides=state_variable_overrides,
         events=_events_from_yaml(raw),
         ending_conditions=ending_conditions,
+        logic=logic_from_yaml(raw, scenario_rel_path),
     )
 
 

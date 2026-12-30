@@ -98,7 +98,7 @@ for your platform. See [Desktop app](#desktop-app-optional) below.
 ## 2. Clone the repository
 
 ```bash
-git clone https://github.com/outrightmental/ConversationSimulator
+git clone https://github.com/ConversationSimulator/ConversationSimulator
 cd ConversationSimulator
 ```
 
@@ -125,25 +125,12 @@ The setup script:
   install pnpm first (step 1).
 - Creates the Python virtual environment for `convsim-core` under
   `services/convsim-core/.venv/` and installs `convsim-core` with its test
-  dependencies into it. On macOS and Linux it first installs
-  `packages/prompt-composer`, which `convsim-core` depends on.
+  dependencies into it. It first installs `packages/prompt-composer`, which
+  `convsim-core` depends on.
 - Creates `~/.convsim/logs/`, `~/.convsim/data/` and `~/.convsim/db/`
   (see [Where data lives](#where-data-lives)).
 
 It does **not** modify global state or download model files. No model weights are bundled.
-
-**Windows note.** `setup.ps1` does not install `packages/prompt-composer`, and
-pip cannot fetch it on its own because it is not on PyPI (`convsim-core`
-requires it under the name `convsim-prompt`). pip reports
-`No matching distribution found for convsim-prompt` and installs nothing, but
-the script carries on and still prints `Setup complete.`, and `dev.ps1` then
-stops with `uvicorn not found`. Install the package into the virtual
-environment the script created, then rerun setup:
-
-```powershell
-.\services\convsim-core\.venv\Scripts\pip install -e packages\prompt-composer
-.\scripts\setup.ps1
-```
 
 ## 4. Start local dev
 

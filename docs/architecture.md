@@ -30,12 +30,12 @@ user explicitly enables LAN access (`CONVSIM_LAN_ACCESS_ENABLED=true`).
 │  │  Python / FastAPI    │                   │                   │
 │  └──────────┬───────────┘          ~/.convsim/db/               │
 │             │                       convsim.sqlite              │
-│    ┌────────┼─────────────────┐                                 │
-│    ▼        ▼                 ▼                                 │
-│  :7356    :7357             :7358                               │
-│  LLM      STT               TTS                                 │
-│  llama-   whisper.cpp       Kokoro /                            │
-│  server   worker            sherpa-onnx                         │
+│    ┌────────┴─────────────────┐                                  │
+│    ▼                          ▼                                  │
+│  :7356                      no port                              │
+│  LLM                        STT and TTS                          │
+│  llama-server               sherpa-onnx, one short process       │
+│                             per request                          │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -46,14 +46,17 @@ user explicitly enables LAN access (`CONVSIM_LAN_ACCESS_ENABLED=true`).
 | convsim-ui    | 7354  | Browser UI (Vite dev server)            |
 | convsim-core  | 7355  | Main API, scenario engine, WebSocket    |
 | convsim-llm   | 7356  | Local LLM server (llama-server)         |
-| convsim-stt   | 7357  | Speech-to-text worker (whisper.cpp)     |
-| convsim-tts   | 7358  | Text-to-speech worker (Kokoro/sherpa)   |
+| Voice engine  | none  | Whisper hears the player and Kokoro speaks the character's lines, both run by sherpa-onnx as one short process per request ([voice setup](voice-setup.md)) |
+
+Port 7358 is used only by a Kokoro server a developer starts by hand, and
+nothing listens on 7357.
 
 ### Key directories
 
 | Path                         | Contents                              |
 |------------------------------|---------------------------------------|
 | `services/convsim-core/`     | Python FastAPI backend                |
+| `services/convsim-core/convsim_core/scenario_logic/` | The rules engine: reads what the player said, decides the figure, checks the reply |
 | `apps/web/`                  | React frontend                        |
 | `apps/api/`                  | TypeScript/Fastify API proxy layer    |
 | `packages/`                  | Shared TS packages (types, UI, CLI)   |
@@ -91,7 +94,7 @@ A single player turn passes through nine ordered steps inside
 Player text (HTTP POST /api/sessions/{id}/turn)
         │
         ▼ 1. Normalize & validate
-        │     strip whitespace, reject empty, reject > 2000 chars
+        │     strip whitespace, reject empty, reject > 3000 chars
         │
         ▼ 2. Input safety precheck  (turn_pipeline._safety_precheck)
         │     currently a placeholder no-op (accepts all input).
@@ -101,8 +104,11 @@ Player text (HTTP POST /api/sessions/{id}/turn)
         │     (NSFW, criminal, etc.) into ok | redirect | refuse | stop |
         │     stop_with_resource_message. It is not yet wired into this pipeline.
         │
-        ▼ 3. Build prompt  (convsim_prompt.compose_turn_prompt)
-        │     scenario context, NPC persona, state variables,
+        ▼ 3. Evaluate event triggers, then build the prompt
+        │     (scenario_state.evaluate_event_triggers, on the state the previous
+        │     turn left; convsim_prompt.compose_turn_prompt)
+        │     scenario context, NPC persona, the scenario's state variables
+        │     with their meanings, the instructions of the events that fired,
         │     last 12 transcript turns, safety policy, player utterance
         │
         ▼ 4. Call ChatRuntime  (runtime.chat_stream)
@@ -113,11 +119,11 @@ Player text (HTTP POST /api/sessions/{id}/turn)
         │     "I'm not sure what to say right now. Could you repeat that?"
         │
         ▼ 6. Apply bounded state deltas  (scenario_state.apply_state_delta)
-        │     reject unknown keys, clamp per-turn delta, clamp to [min,max]
+        │     reject unknown keys and any the session's schema does not name,
+        │     clamp per-turn delta, clamp to [min,max]
         │
-        ▼ 7. Evaluate event triggers & ending conditions
-        │     (scenario_state.evaluate_event_triggers / evaluate_ending_condition)
-        │     variable_above / variable_below / max_turns / flag conditions
+        ▼ 7. Evaluate ending conditions  (scenario_state.evaluate_ending_condition)
+        │     variable_above / variable_below / max_turns conditions
         │     ending priority: safety_stop → player_exit → success → failure → timeout
         │
         ▼ 8. Persist atomically  (SQLite transaction)
@@ -270,7 +276,9 @@ scenario that was only ever registered in memory.
 
 **Reading one session back.** `GET /api/sessions/{id}` returns the same shape
 plus `visible_state`: the session's current meter values, filtered through the
-scenario's own variable visibility so a hidden variable stays hidden. Meter
+scenario's own variable visibility so a hidden variable stays hidden, and,
+for a scenario with state of its own, leaving out the variables it does not
+play (see the state section below). Meter
 values otherwise only ever arrive with a turn, so this is what lets a resumed
 conversation draw its meters before the player sends another message.
 
@@ -283,7 +291,7 @@ conversation draw its meters before the player sends another message.
 | `/api/models`   | Model manager (list, install, status) |
 | `/api/packs`    | Pack import, validation, browsing     |
 | `/api/scenarios`| Scenario catalog and metadata         |
-| `/api/stt`      | STT worker control                    |
+| `/api/stt`      | STT worker control, and `POST /api/stt/upload`: one recording in, its words out. With the `session_id` it was said in, prices said short are written in full |
 | `/api/sidecar`  | llama-server sidecar control          |
 | `/api/diag`     | Diagnostics and system info           |
 
@@ -338,10 +346,11 @@ re-fetch state via `GET /api/sessions/{id}`.
 | `turn.progress`         | Each stage change of a running turn, and each prompt-reading progress report from the engine | `stage` (`waiting` · `reading` · `writing` · `finishing` · `checking` · `voice`), `prompt` (`{processed, total, cached}` or null), `output_tokens`, `elapsed_ms` |
 | `npc.token`             | Each sentence of the NPC's line, once the line so far has passed the output check | `text` — an exact slice of the line; concatenating every `npc.token` of a turn reproduces the committed line |
 | `npc.final`             | The spoken line is complete (the bookkeeping is still being written) | `content` only. `emotion`, `state_delta` and `event_flags` are not known yet; they arrive on `scenario.state_delta`. |
-| `scenario.state_delta`  | The turn committed                                  | `delta`, `state_vars`, `turn_number`, `emotion`, `event_flags`, `triggered_scenario_events`, `ending_type`, `salvaged`, `timing` |
+| `scenario.state_delta`  | The turn committed                                  | `delta`, `state_vars`, `turn_number`, `emotion`, `event_flags`, `triggered_scenario_events`, `scenario_event_labels` (what each of those changed, in the scenario's own words, by event id), `ending_type`, `salvaged`, `timing` |
 | `scenario.event`        | A scenario narrative event fired                    | `flags`                                          |
 | `safety.redirect`       | The model's output was redirected for safety        | `reason`                                         |
 | `error`                 | Processing error (may or may not be fatal)          | `code`, `message`, `details?`                    |
+| `tts.audio_chunk`       | With voice on: each sentence of the NPC's line as it is released, before the turn commits (issue #544) | `turn_number`, `chunk_index`, `text`, `voice_id`, `audio_path` (where the audio is served, relative to `/api`; a request there waits until it is synthesised), `thinking_pause_ms?` on the first |
 
 **Released text is committed text.** A sentence is sent as `npc.token` only
 after the whole line so far, that sentence included, has passed the output
@@ -353,13 +362,75 @@ that completed before the cut are kept. The REST response always equals what
 was streamed. A runtime that does not put the spoken line first releases
 nothing, and the turn behaves as it did before streaming.
 
+**Repeats are held back before release, not replaced after it** (issue #580).
+The engine retries once, with the repeated line quoted and the temperature
+0.1 higher, a reply that repeats one of the NPC's last two lines (a shared run
+of 6+ words, the same closing question of 4+ words as the previous line, or
+word-trigram similarity above 0.5 between lines of 6+ words; the opening
+counts), and keeps whichever reply repeats less. The retry is a
+`repetition_retry` extra call in the turn's `timing`. Streaming keeps the
+contract above, so only the first sentence is judged: it is released only if,
+taken as the whole line, it shares no 6-word run with those lines and does not
+end with the previous line's closing question (similarity counts only when it
+is the whole line). If it fails that, nothing has been shown, no `npc.final`
+is sent, and the line is retried as above (`checking` stage) even if the
+whole line ends otherwise and is no repeat; the retry is judged the same way,
+by its whole line and then its first sentence. The REST response carries the
+result. Once the first sentence is out, the rest of the
+line streams as usual, held back only by the output check: cutting it for a
+repeat would leave the player a stub, an answer without its question, that no
+retry could replace. A repeat there is kept and noted in the turn's debug
+events (`repetition_retry_skipped`). When the player asks for the line again
+("¿Puede repetir más despacio?", "Say that again?", もう一度), the NPC's answer
+is neither held nor retried: there the repeat is the answer, and in the
+language packs asking for it is a repair strategy the rubric rewards.
+
+**A negotiation knows when a reply is whole** (see
+[scenario logic](scenario-logic.md)). The ruling says which figure the reply
+owes the player, and the scenario wrote a line of its own for every ruling.
+So in a negotiation two things more are done about a repeat.
+A reply ends before a later sentence that repeats one of the character's last
+two lines once it has stated that figure (`repetition_trimmed`): "My best
+number is $14,600." without the "That's what I'll take for this car with its
+clean records and low miles." the player heard a turn ago. The words it
+repeats may begin in the sentence before. The model's
+bookkeeping after the line is still read. And an unseen reply that still
+repeats after its one retry gives way to the ruling's own line
+(`repetition_line_used`), unless that line would repeat as well.
+
+A conversation played in stages is cut in one case only, since elsewhere only
+the model knows what its reply is for: where a sentence after the first asks
+the question the character has just asked, give or take a few words, or says a
+sentence of its last two lines over. What takes its place is the question the
+scenario wrote for that stage or, on the turn that ends the conversation, its
+last line. A stage with no question of its own is left alone.
+
+**A reply nobody has seen may lose just the words it repeats.** Before the one
+retry, the engine looks whether the reply is whole without the sentence, or the
+clause at the end of one, that the character has just said: "Actually, I meant
+Thursday after class — I'll be there with my notebook ready for bird stories.
+See you then.", a turn after "I'll be there with my notebook ready for bird
+stories.", is said as "Actually, I meant Thursday after class. See you then."
+(`repetition_trimmed`), and no second model call is made. Whole means that a
+negotiation's reply still says what the ruling owes, and that ten words of any
+other are left, or the turn ends the conversation. A question is never left
+off, and neither is anything with a figure in it.
+
+**The character speaks as the line streams** (issue #544). With voice on,
+each sentence released as `npc.token` is also synthesised at once, and
+announced as `tts.audio_chunk`, so the character is heard while the model
+is still writing the turn's bookkeeping. On a reply streamed sentences are
+synthesised one at a time, in order, so the first is ready first on a machine
+whose processor also runs the model. The turn's REST response lists the same
+sentences at the same `audio_path`s (plus any added after the stream, such as
+a closing line); a client plays each address once, whichever delivers it first.
+
 Reserved for future speech support (clients should accept and ignore):
 
 | Type               | Planned purpose                              |
 |--------------------|----------------------------------------------|
 | `stt.partial`      | Interim speech-to-text transcript            |
 | `stt.final`        | Final speech-to-text transcript              |
-| `tts.audio_chunk`  | Base64-encoded audio chunk                   |
 
 ---
 
@@ -382,6 +453,25 @@ the `state.variables` block in the scenario YAML. Each variable also carries
 `max_delta_per_turn` (default 20) which caps how much the LLM can move it
 per turn. Unknown variable names proposed by the LLM are rejected silently
 and logged at WARNING.
+
+A scenario that declares variables of its own plays exactly those, plus any
+baseline its events or ending conditions read (`played_variable_names`).
+The turn prompt's `STATE_VARIABLES` layer gives each its range, per-turn
+limit and authored `description` (or, without one, what the scenario's
+events on it say), and the turn output schema the runtime is sent makes
+`state_delta` an object with each of them a required integer and no other
+key; the engine clamps each to its `max_delta_per_turn`. A baseline nothing
+in the scenario reads is left out of the prompt and cannot be moved, so it
+has no meter either: every path that reports meters (the turn result, the
+opening event, the session detail and export, the session socket's resync
+and the debrief's state arc) shows only the visible variables the scenario
+plays. A scenario that
+configures no state (most of the hardcoded catalog) plays every baseline
+with a free-form `state_delta`, and shows each visible one, as before.
+
+Scenario events are evaluated at the start of a turn, on the state the
+previous turn left; each one that fires puts its `npc_instruction` into that
+turn's prompt (the `SCENARIO_EVENTS` layer) and is recorded on that turn.
 
 ---
 
@@ -445,14 +535,43 @@ After a session ends, `POST /api/sessions/{id}/debrief` calls
 
 1. Load all turns and raw LLM output from the database.
 2. Aggregate rubric observations (score deltas per dimension from each turn).
-3. Compute weighted per-dimension and overall scores (baseline 50, range 0–100).
-4. Identify turning points: significant state changes, event flags, safety events.
-5. Build a debrief prompt (scenario context + full transcript + rubric scores).
-6. Call `ChatRuntime.chat_stream` with the debrief JSON schema.
-7. Persist and return the debrief document.
+   With a rubric, only observations under its dimensions count.
+3. Identify turning points: significant state changes, event flags, safety events.
+4. Build a debrief prompt: scenario context, the rubric's dimensions with
+   their names, weights and low / medium / high bands, and the transcript,
+   with every line labelled with whose it is and each NPC line that closes
+   on a question (its last sentence, or the one before) marked with it and
+   the turn of the player's next line. With a rubric the turns' rubric
+   observations stay out of the prompt (they still move the scores, step 6);
+   without one they are the evidence for the scores it shows, each labelled
+   as a note on the player's line. The rules keep a dimension out of high
+   when any player line matches its low or medium description, list each NPC
+   question the player left unanswered and each slip they made as a missed
+   opportunity, and have every strength and improvement quote the player's
+   own words from a turn.
+5. Call `ChatRuntime.chat_stream` with the debrief JSON schema. Its missed
+   opportunities come first, and with a rubric the schema then asks for each
+   dimension's band (`dimension_bands`), before the summary, strengths and
+   improvements: the grammar writes the properties in that order. The
+   schema caps each list, and the reply has a 1536-token budget, which a
+   reply filled to every cap fits; a reply cut off at the budget is invalid
+   JSON, and the debrief falls back to the template.
+6. Score each dimension (0–100). A band sets the score (low 25, medium 55,
+   high 85) and the turn deltas move it at most 12 points either way; a
+   dimension with no band scores 50 plus its deltas, and one with neither is
+   left off. The overall score weights the dimensions by the rubric's weights.
+   A scenario with no rubric scores every observed id from 50 plus its
+   deltas, and the overall score is their mean.
+7. Persist and return the debrief document, with each dimension's rubric
+   name (`dimension_names`) and band (`dimension_bands`).
+
+The turn prompt names the same dimensions (its `RUBRIC` layer), and the turn
+output schema the runtime is sent makes `rubric_observations[].rubric_id` an
+enum of their ids, so the engine's grammar cannot write any other.
 
 Language guardrails in the prompt prohibit clinical advice, performance
-guarantees, and invented quotes. Evidence is cited by turn number only.
+guarantees, and invented quotes. Evidence is cited by turn number and the
+player's own words; what the NPC said is never credited to the player.
 
 ---
 
@@ -484,9 +603,6 @@ Full-text search tables (FTS5): `session_transcript_fts`, `scenario_fts`,
 
 The following areas are planned but not implemented in the current milestone:
 
-- **Voice input/output (STT/TTS).** Ports 7357 and 7358 are reserved;
-  the WebSocket `stt.*` and `tts.*` event types are defined but not
-  yet emitted.
 - **Godot / VR client.** The WebSocket protocol is designed to support
   non-browser clients; a Godot adapter is a planned future target.
 - **Pack marketplace.** Import currently supports local folders and zip

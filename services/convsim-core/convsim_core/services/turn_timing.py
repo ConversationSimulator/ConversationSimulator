@@ -18,7 +18,7 @@ The six stages of a turn are defined here and cited everywhere else::
     reading    prompt evaluation
     writing    the model is producing tokens
     finishing  the bookkeeping after the spoken line, up to the commit
-    checking   a repair or safety retry is running
+    checking   a repair, safety retry or repetition retry is running
     voice      speech synthesis of the reply
 """
 from __future__ import annotations
@@ -49,7 +49,12 @@ ROLLING_WINDOW = 20
 #: recorded ``stopped`` and left out of the rolling medians.
 STOPPING_FINISH_REASONS: frozenset[str] = frozenset({"length", "cancelled"})
 
-ExtraCallKind = Literal["repair", "safety_retry"]
+#: Why the turn called the model again: the parser's structural ``repair``, its
+#: content-``safety_retry``, or the repetition guard's ``repetition_retry`` of a
+#: reply that repeated one of the NPC's last two lines (issue #580).
+# closing_line: the line added when an ending fired on a question (#586).
+# logic_retry: the one retry of a reply that broke the scenario's ruling.
+ExtraCallKind = Literal["repair", "safety_retry", "repetition_retry", "closing_line", "logic_retry"]
 
 
 class ExtraCall(BaseModel):
@@ -321,6 +326,36 @@ def persist_turn_timing(
             (session_id, turn_number, TURN_TIMING_EVENT_TYPE, timing.model_dump_json(), occurred_at),
         )
     return int(cursor.lastrowid)
+
+
+def update_turn_timing_voice(
+    conn: sqlite3.Connection, event_id: int, voice: VoiceTiming
+) -> None:
+    """Fill in the voice stage of a record already written.
+
+    A reply's audio is synthesised after the turn has answered (issue #533),
+    so the record goes out with the voice stage unknown and is completed here
+    when the last sentence is done. A record that is gone (its session was
+    deleted meanwhile) or unreadable is left alone.
+    """
+    row = conn.execute(
+        "SELECT payload_json FROM turn_session_events WHERE id = ? AND event_type = ?",
+        (event_id, TURN_TIMING_EVENT_TYPE),
+    ).fetchone()
+    if row is None:
+        return
+    try:
+        payload = json.loads(row["payload_json"])
+    except (ValueError, TypeError):
+        return
+    if not isinstance(payload, dict):
+        return
+    payload["voice"] = voice.model_dump()
+    with conn:
+        conn.execute(
+            "UPDATE turn_session_events SET payload_json = ? WHERE id = ?",
+            (json.dumps(payload), event_id),
+        )
 
 
 def load_turn_timings(conn: sqlite3.Connection, session_id: str) -> dict[int, dict[str, Any]]:

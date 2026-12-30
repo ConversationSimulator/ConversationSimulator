@@ -21,7 +21,7 @@ All values in the `LATENCY_BUDGETS` constant in `packages/shared/src/types/metri
 |------|-----------------|----------------------------------|-------|
 | **Fast** | Apple M-series (≥M2), NVIDIA RTX 3060+ | < 1 s | GPU offload enabled; small–medium models |
 | **Comfortable** | Older integrated GPU, 6-core CPU | 1–2.5 s | Reduced GPU layers or CPU-only; small model recommended |
-| **Slow** | Low-power CPU, 4 GB RAM | 2.5–10 s | Text-only recommended; disable VAD and TTS |
+| **Slow** | Low-power CPU, 4 GB RAM | 2.5–10 s | Text-only recommended; leave voice input and TTS off |
 | **Unsupported** | < 8 GB RAM total, no GPU | > 10 s or OOM | Cannot run local models reliably |
 
 > **Note:** the tiers and budgets above are targets, not measurements, and are being replaced by one shared, measured definition (#522). The app shows no tier label; the conversation screen states the pace it measures.
@@ -40,7 +40,7 @@ Measured with the **starter model** (Qwen3 4B Q4\_K\_M, 2.5 GB, context 8192) us
 
 Budget column for reference: TTFT < 2.5 s, TTS < 1.5 s, STT < 2 s, cold start < 10 s. Comfortable and Slow tiers operate within budget on the starter model; high-quality models (14 B+) push into Slow or Unsupported territory on those tiers.
 
-> These results are for the Steam system-requirements reference platform described in [#283](https://github.com/outrightmental/ConversationSimulator/issues/283)'s docs. For players whose hardware matches a tier, the table sets honest download and runtime expectations.
+> These results are for the Steam system-requirements reference platform described in [#283](https://github.com/ConversationSimulator/ConversationSimulator/issues/283)'s docs. For players whose hardware matches a tier, the table sets honest download and runtime expectations.
 
 ## What the app measures
 
@@ -115,14 +115,14 @@ turns are slow on your hardware, these are the levers:
 ### NPC response is slow
 
 - **Try a smaller model.** A 4 B-parameter model runs 2–4× faster than an 8 B model on the same hardware. See the Model Manager for size-categorised options.
-- **Increase GPU layers.** If you have a GPU, set GPU Layers to `-1` (all layers to GPU) in Runtime Settings.
+- **Check the graphics card.** **Settings → Graphics card** says whether your graphics card or your processor is writing the replies. The app uses a separate graphics card by itself when it can (Windows and Linux); if it fell back to the processor after the card failed, update the graphics driver or press **Try the graphics card again**. See [local-models.md](local-models.md#graphics-card).
 - **Reduce context length.** Shorter context = faster KV-cache fill. Try 2048 or 4096 instead of the model default.
 
 ### Full response is very slow (> 10 s)
 
 All of the above, plus:
 
-- **Switch to push-to-talk.** VAD (hands-free) adds latency before each turn. Push-to-talk removes that overhead.
+- **Send sooner.** In a hands-free conversation your words are sent once you have been quiet for the wait: 3 seconds unless you chose another. Press **Enter** or **Send now** to send at once, choose a shorter wait (down to 2 seconds) under **Listening settings** in the reply box, or switch to push-to-talk, which sends when you let go.
 - **Switch to text-only mode.** Skip STT/TTS entirely for the lowest-latency experience.
 
 ### TTS audio is slow (first audio > 1.5 s)
@@ -132,7 +132,7 @@ All of the above, plus:
 
 ### STT recognition is slow (round-trip > 2 s)
 
-- **Switch to push-to-talk.** VAD silence detection adds overhead. Push-to-talk avoids it.
+- **Hands-free is not the cause.** It listens by loudness in the app's own window and asks nothing of the speech engine until your words are sent. The quiet it waits for before sending (3 seconds by default) comes before this round trip, not inside it.
 - **Switch to text input.** Eliminates STT entirely; type your player turns instead.
 
 ### STT unavailable
@@ -163,7 +163,7 @@ All of the following can be changed without restarting a session:
 | Feature | How to disable | Performance impact |
 |---------|---------------|-------------------|
 | TTS | Uncheck "Enable TTS" in scenario setup | Removes Kokoro synthesis latency |
-| VAD | Switch to push-to-talk in scenario setup | Removes silence-detection overhead |
+| Hands-free wait | Choose a shorter wait under **Listening settings**, press Enter to send at once, or switch to push-to-talk | Removes up to the wait (3 s by default) before each turn is sent |
 | State meters | Uncheck "Show state meters" in setup | Minor |
 | Transcript saving | Uncheck "Save transcript" in setup | Minor |
 

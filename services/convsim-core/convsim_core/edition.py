@@ -52,8 +52,10 @@ class DemoScenario:
     scenario_id: str
 
 
-# Display order is the order players see on the demo Home screen: the most
-# universally relatable conversation first, the language-practice showcase last.
+# Display order is the order players see on Home: the most universally relatable
+# conversation first, the language-practice showcase last. The full app's Home
+# opens on the same five (``featured_scenario_ids`` in ``GET /api/health``), with
+# the rest of its library one click away.
 DEMO_SCENARIOS: tuple[DemoScenario, ...] = (
     DemoScenario("official.job_interview_basic", "behavioral_interview"),
     DemoScenario("official.everyday_negotiation", "used_car_negotiation"),
@@ -211,10 +213,14 @@ def edition_info(conn: sqlite3.Connection, config: Any) -> dict[str, Any]:
     """
     if not is_demo(config):
         return {"edition": FULL_EDITION, "demo": None}
+    from convsim_core.services.bundled_model_service import demo_model_bundled
+
     return {
         "edition": DEMO_EDITION,
         "demo": {
             "model_id": resolve_demo_model_id(conn, config),
+            # True when the model came with the install: the UI then offers no download.
+            "model_bundled": demo_model_bundled(conn, config),
             "scenario_ids": list(DEMO_SCENARIO_IDS),
             "pack_ids": list(DEMO_PACK_IDS),
         },

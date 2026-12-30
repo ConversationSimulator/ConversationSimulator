@@ -52,5 +52,6 @@ do not rename these slugs without updating the app:
 
 ## Deployment
 
-Pushed to S3 + CloudFront by `.github/workflows/deploy-website.yml` on every
-push to `main`. Infrastructure is defined in `/infra`.
+This repository holds the site's source and nothing that deploys it. The studio
+builds the site from each release tag and publishes it at
+docs.conversationsimulator.com from its own pipeline, outside this repository.

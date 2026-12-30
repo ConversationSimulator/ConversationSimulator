@@ -209,7 +209,7 @@ neither network nor credentials and runs in CI on every pull request.
 ## Development setup
 
 ```sh
-git clone https://github.com/outrightmental/ConversationSimulator
+git clone https://github.com/ConversationSimulator/ConversationSimulator
 cd ConversationSimulator
 ./scripts/setup.sh      # macOS / Linux
 # scripts\setup.ps1    # Windows PowerShell
@@ -248,6 +248,9 @@ cd packages/prompt-composer && python -m pytest
 pip install -e "services/convsim-core[dev]"
 cd services/convsim-core && python -m pytest
 ```
+
+CI runs the convsim-core suite in four parts side by side. To run just one, add
+for example `--part=2/4`. A new test file lands in a part by itself.
 
 ### Frontend typecheck and tests
 

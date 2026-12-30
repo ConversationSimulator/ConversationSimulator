@@ -7,7 +7,7 @@ verified_against: v0.4.0
 ---
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
-Common problems and solutions. If your issue is not listed here, open a [GitHub issue](https://github.com/outrightmental/ConversationSimulator/issues).
+Common problems and solutions. If your issue is not listed here, open a [GitHub issue](https://github.com/ConversationSimulator/ConversationSimulator/issues).
 
 Two things help with almost every problem below. The [logs](#logs) say what
 went wrong, and every error card in the app has a **Copy diagnostics** button
@@ -54,11 +54,19 @@ a **Logs folder** line with the path on your machine, and **Restart the app**,
 2. Restart Conversation Simulator from Steam or your installation.
 3. If the problem persists, click **Copy diagnostics** on the card and paste
    the report into a
-   [GitHub issue](https://github.com/outrightmental/ConversationSimulator/issues),
+   [GitHub issue](https://github.com/ConversationSimulator/ConversationSimulator/issues),
    or attach `app.log` from the logs folder.
 
 If the Home screen says **The conversation engine is not responding**, the app
 cannot reach the engine at all. Click **Restart the app**.
+
+If it says **The AI engine is not running**, the model is there, but the engine
+that runs it (`llama-server`) could not start or has stopped; the card says
+which. Click **Start it again**. A conversation's brief has the same button,
+**Start the AI engine**, and a message you send in a conversation starts the
+engine too. An engine that cannot start is most often short of memory, so close
+other programs first. If the card says that another app is using a required
+port, see [Port conflicts](#port-conflicts).
 
 ### The conversation engine stopped {#engine-stopped}
 
@@ -82,11 +90,10 @@ stopping**.
    packs, models and past sessions are intact.
 2. If the problem repeats, try a lighter model: open the model manager
    (**Settings → AI engine → Open model manager →**) and choose a smaller one.
-   The new model is used after you quit and reopen the app. The demo has one
-   model; close other applications instead.
-3. If a model switch never takes effect, even after you quit and reopen the
-   app, the engine that stopped may have left its AI model process
-   (`llama-server`, port 7356) running. Replies keep working, because the new
+   The demo has one model; close other applications instead.
+3. If a model switch never takes effect, the engine that stopped may have left
+   its AI model process (`llama-server`, port 7356) running. Replies keep
+   working, because the new
    engine reaches that process over the port, but the new engine does not own
    it and cannot replace it; `app.log` then records
    `llama-server autostart failed: Port 7356 on 127.0.0.1 is already in use`.
@@ -163,7 +170,7 @@ taskkill /IM convsim-core.exe /T /F
 Nothing is lost by doing this: conversations are saved as they happen, and an
 interrupted model download resumes from where it stopped.
 
-Then please [open an issue](https://github.com/outrightmental/ConversationSimulator/issues)
+Then please [open an issue](https://github.com/ConversationSimulator/ConversationSimulator/issues)
 and attach `app.log` and `runtime.log` from the [logs folder](#logs). The last
 lines of `app.log` say how far the shutdown got, which is the one thing we
 cannot work out from the outside.
@@ -174,14 +181,18 @@ cannot work out from the outside.
 
 **No model is installed yet**
 
-You need a local AI model before conversations can start. On first launch,
-click **Set me up** on the welcome screen. If you are already past the welcome
-screen, the **No model configured** section on the Home screen offers
-**Install a GGUF model →** and **Connect Ollama →**; both open the model
-manager, where **Install recommended model** downloads the default. You can
-also reach the model manager from **Settings → AI engine → Open model
-manager →**. In the demo, the Home screen says **One download and you're in**
-and offers **Install the demo model →**. See
+You need a local AI model before conversations can start. Until there is one, a
+conversation's brief says **Cannot start yet** and its **Start conversation**
+button is greyed out. On first launch, click **Set me up** on the welcome
+screen. If you are already past the welcome screen, the Home screen starts with
+the step that is missing. Where the model came with the app, it says **One step
+and you're in**: click **Get it ready →** (**Get the demo ready →** in the
+demo), and the app checks the file and starts it. In a build without a model,
+the **No model configured** section offers **Install a GGUF model →** and
+**Connect Ollama →**; both open the model manager, where **Install recommended
+model** downloads the default. The demo then says **One download and you're in**
+and offers **Install the demo model →**. You can also reach the model manager
+from **Settings → AI engine → Open model manager →**. See
 [Choosing how to run the AI](/play/ai-engine/) for model options and hardware
 recommendations.
 
@@ -249,7 +260,7 @@ manager, both run the **Getting the AI engine** stage.
 
 If the Steam build reports the engine missing, the installation is incomplete.
 Reinstall the app; if the error persists, open a
-[GitHub issue](https://github.com/outrightmental/ConversationSimulator/issues)
+[GitHub issue](https://github.com/ConversationSimulator/ConversationSimulator/issues)
 with your platform and OS version.
 
 ---
@@ -365,44 +376,33 @@ fails on its own step instead (see the next heading). Possible causes:
    **Getting the AI engine** stage before this one, so here the engine is
    present but stopped before it loaded the model. See
    [AI engine binary](#llama-cpp-binary).
-4. **Another program holds the AI model's port.** Setup starts the AI engine
-   unless the app's own engine is already running, so a stray `llama-server`,
-   or any other program on port 7356, makes that start fail with *Port 7356 on
-   127.0.0.1 is already in use*. See [Port conflicts](#port-conflicts).
+4. **Another program holds the AI model's port.** Setup starts the AI engine on
+   the model, in place of another one it may be running, so a stray
+   `llama-server`, or any other program on port 7356, makes that start fail
+   with *Port 7356 on 127.0.0.1 is already in use*. See [Port
+   conflicts](#port-conflicts).
 
 `runtime.log` in the [logs folder](#logs) holds the AI engine's own output from
 its last start, which usually names the reason; **Copy diagnostics** includes
 that part.
 
-**"SIDECAR_START_FAILED: llama-server exited early" after choosing a GGUF file**
+**"The AI engine couldn't start with this model"**
 
-A GGUF file you choose yourself (full version only) does not go through
-setup's install stages. When you click **Use this file**, the app registers the
-file and starts the AI engine on it; if the engine is already running, nothing
-is started at this point. If the engine cannot start the file, the error
-appears under the file path with a **Copy diagnostics** button, for example
-*SIDECAR_START_FAILED: llama-server exited early (code …). Check log: …*. In
-the model manager it appears on a **Request failed** card. The app does not
-check a file you choose against a checksum, so a damaged or truncated download
-fails here: download it again from its source and choose it again. Not enough
-memory for the model can end the same way. Other messages after
-**SIDECAR_START_FAILED** name their own cause: *llama-server executable not
-found in PATH* means the AI engine is not installed (see
-[AI engine binary](#llama-cpp-binary)), *Port 7356 on 127.0.0.1 is already in
-use* means another program holds the AI model's port (see
-[Port conflicts](#port-conflicts)), and *llama-server did not become ready
-within 120.0s* means the engine did not report itself ready in the 120
-seconds the app waits for it.
-
-**"The AI engine couldn't start"**
-
-When you choose a model in **Settings → AI engine** and the engine cannot start
-it, the error reads *The AI engine couldn't start. Restart the app and try
-again; if it keeps happening, open the logs folder from the Support screen.*
-The causes above apply, a damaged GGUF file you chose yourself included. The
-Support screen has no logs button at this release:
-open the logs folder from **Settings → Local folders** (**Open** beside
+This appears when you choose a model in **Settings → AI engine**, or a GGUF
+file of your own with **Use this file** (full version only), and the engine
+cannot run it. It may need more memory than is free, as the message says: close
+other programs and try again, or choose a smaller model. A damaged or truncated
+file fails here too, because the app does not check a file you choose against a
+checksum: download it again from its source and choose it again. The model you
+had before is loaded again and stays your choice, so your conversations go on
+with that one. `runtime.log` in the [logs folder](#logs) usually names the
+reason; open the folder from **Settings → Local folders** (**Open** beside
 **Logs**).
+
+*The AI engine isn't installed yet* means that there is no engine to run the
+file with (see [AI engine binary](#llama-cpp-binary)). If another program holds
+port 7356, the engine cannot start with any model (see [Port
+conflicts](#port-conflicts)).
 
 **The character keeps saying "I'm not sure what to say right now. Could you repeat that?"**
 
@@ -419,7 +419,9 @@ app asks for. Use the starter model or a larger one (see
 **A turn takes 30 seconds or more**
 
 The model is most likely running on the processor rather than a graphics card:
-the machine has no discrete GPU, or the model does not fit in its video memory.
+the machine has no separate graphics card, the app fell back to the processor
+after the card failed, or **Processor only** is chosen. **Settings → Graphics
+card** says which one is writing the replies.
 Most of the wait then goes to reading the conversation back in before the reply
 starts. That is expected on such machines, and the app waits for it: a slow
 turn is not a failed turn. While you wait, the panel under the transcript says
@@ -434,6 +436,14 @@ for the limits that can still end a turn.
 
 What helps, easiest first:
 
+- **Check the graphics card** (Windows and Linux). Open **Settings → Graphics
+  card**. If it says your processor is writing the replies because the
+  graphics card stopped working with the app, update the graphics driver — the
+  app tries the card again by itself after a driver update — or press **Try the
+  graphics card again**. If it says the app found no separate graphics card,
+  **Graphics card** makes it use built-in graphics, which can speed up reading
+  the conversation on some machines but not reliably writing the reply. See
+  [Graphics card](/play/ai-engine/#graphics-card).
 - **Choose Quick replies.** Open **Settings → Reply speed** and choose
   **Quick replies**. The model writes its reply one piece at a time, so a
   shorter reply arrives sooner. It takes effect on your next message with
@@ -445,16 +455,28 @@ What helps, easiest first:
   for processor-only or low-memory machines and the smallest the app installs.
   Anything smaller is a GGUF file you choose yourself
   (**Settings → AI engine → Open model manager →**, then **Use a local GGUF
-  file**). If the engine is running, the new model is used after you quit and
-  reopen the app. See [Custom GGUF file](/play/ai-engine/#custom-gguf-file).
+  file**). See [Custom GGUF file](/play/ai-engine/#custom-gguf-file).
 - **Close other applications**, so the engine has the processor and memory to
   itself. The demo's panel suggests this, because its model is fixed.
-- **GPU layers and context length do not help at this release.**
-  **Settings → AI engine** has **Context length** and **GPU layers** fields
-  under **Show advanced engine settings**, but the engine the app starts does
-  not use them: it leaves the split between processor and graphics card to the
-  engine's own default, and uses the context size the model registry lists. For
-  control over GPU offload, use [Ollama](/play/ai-engine/#ollama).
+- **Leave GPU layers blank.** With the field blank the app passes no layer
+  count, and the engine fits as many layers onto the graphics card as its free
+  memory holds; a number turns that fit off and applies from the engine's next
+  start. **Context length** is not used by the engine the app starts at this
+  release: it uses the context size the model registry lists. For finer
+  control over offload, use [Ollama](/play/ai-engine/#ollama).
+
+**The app says the graphics card stopped working**
+
+The strip at the top of the window means the Vulkan engine failed on this
+machine, and the app switched to the processor so the conversation could go
+on: the engine could not list the card, could not load the model on it, failed
+or answered wrongly a short check request, or stopped during a conversation (a
+turn in flight is sent again to the processor and recorded once). The app
+remembers the failure against the card, its driver version and the engine, so
+it does not retry at every start. Update the graphics driver from the card
+maker (NVIDIA, AMD or Intel) — the app tries the card again by itself after a
+driver update — or press **Try the graphics card again** in **Settings →
+Graphics card**.
 
 **The reply appears all at once instead of word by word**
 
@@ -512,13 +534,24 @@ so you can send it again; the session is not ended.
   the engine for 5 minutes, checked every 15 seconds whether the reply had been
   saved anyway, and gave up 10 minutes after you sent the message. Send it
   again; if this repeats, the engine is stuck, so restart the app.
-- **RUNTIME_UNAVAILABLE: The AI engine is not responding. Check the runtime in
-  Settings, then try the same turn again — it was not recorded.** The
-  conversation engine could not reach the AI model at all: the built-in
-  engine's `llama-server`, or Ollama if you chose it. With Ollama, check that
-  it is running (`ollama list`). With the built-in engine,
-  **Settings → AI engine** shows its status, and quitting and reopening the app
-  starts it again. Then send the message again.
+- **RUNTIME_UNAVAILABLE**. The conversation engine could not reach the AI
+  model, and the turn was not recorded. For the built-in engine
+  (`llama-server`) the message says what happened, and sending your message
+  again starts the engine again:
+  - *The AI engine stopped.* Send the message again; it can take a minute,
+    because the model is loaded first.
+  - *The AI engine could not start. It may be short of memory.* Close other
+    programs, then send it again.
+  - *The AI engine could not start: another program is using its port.* Close
+    that program, then send it again. See [Port conflicts](#port-conflicts).
+
+  With Ollama it reads *The AI engine is not responding. Check the runtime in
+  Settings*: check that Ollama is running (`ollama list`), then send the
+  message again.
+
+  A message sent while the engine is still loading the model, just after the
+  app has opened or because the engine had stopped, is not refused: it waits,
+  and is answered once the model is loaded.
 - **TURN_IN_PROGRESS: A reply is already being written for this conversation.
   Wait for it to arrive before sending another message.** The engine writes one
   reply at a time per conversation and is still writing the last one, for
@@ -537,31 +570,93 @@ paste the report into a GitHub issue.
 
 ## Voice unavailable {#voice-ready}
 
-Voice is optional, and text works without it. Voice input uses whisper.cpp and
-voice output a local Kokoro speech server; the app does not download either of
-them at this release. **Set up voice** on the debrief screen opens Settings,
-which shows where voice stands but installs nothing. The repository's
-[whisper.cpp](https://github.com/outrightmental/ConversationSimulator/blob/main/runtimes/whisper_cpp/README.md)
-and
-[Kokoro](https://github.com/outrightmental/ConversationSimulator/blob/main/runtimes/kokoro/README.md)
-runtime notes describe the setup.
+Voice is optional, and text works without it. The app installs voice itself.
+On a conversation brief, **Add voice → Install voice** downloads the speech
+engine and its Whisper and Kokoro models (about 559 MB on Windows), shows
+progress, and switches voice on when it finishes, without a restart. In the
+full app the same card is in **Settings → Voice output**, which **Set up
+voice** on the debrief screen opens. The repository's
+[voice setup reference](https://github.com/ConversationSimulator/ConversationSimulator/blob/main/docs/voice-setup.md)
+lists what is downloaded and from where.
 
-Where the app shows that voice is not ready:
+Where the app shows that voice is not installed:
 
 - The Home screen's **Voice input** and **Voice output** rows read **Not
-  installed**.
-- On the Conversation Brief, **Push-to-talk voice** and **Hands-free voice
-  (VAD)** are marked **STT not loaded** and cannot be chosen, and **NPC voice
-  (TTS)** reads **— not loaded**, with *Text-only is always available. Install
-  a TTS model to enable voice output.*
+  installed** (full app; the demo's Home has no voice rows).
+- On the Conversation Brief, the **Session setup** card opens with **Add
+  voice**. **Hands-free voice** and **Push-to-talk voice** are marked **Not
+  installed**, each with an **Install voice** button, and **NPC voice (TTS)**
+  reads **— not installed**. Those buttons bring the card's **Install voice**
+  button into view; only that button starts the download.
 - **Settings → Voice output** lists **Voice readiness** for the microphone,
-  STT, VAD and TTS, each with what is missing.
+  STT, VAD and TTS, each with what is missing. A hands-free conversation
+  needs the microphone and STT only: it listens by loudness, and **VAD: not
+  available** does not stop it. The microphone's noise calibration works
+  without VAD too.
+
+If the install does not finish, the card says why and offers **Try again**:
+
+- **Could not connect / timed out.** The network dropped. What already
+  downloaded is kept, and trying again continues from there.
+- **A downloaded file did not match its expected checksum.** The file was
+  discarded and nothing was installed from it. Try again; if it repeats, the
+  file changed at its source and the app needs an update.
+- **Not enough disk space for voice.** Free the space the message names.
+- **The speech engine was installed but did not start.** The engine does not
+  run on this machine. Copy diagnostics from **Support** and open an issue;
+  text still works.
+- **Voice is not available for this kind of computer yet.** There is no
+  engine build for this processor and system.
+
+If voice is installed but a reply is not spoken: the built-in voices speak
+English, Spanish, French, Italian, Portuguese and Hindi, and in any other
+language the reply stays text (the brief says so). If your speech is not
+transcribed, the conversation shows *Speech could not be transcribed* and the
+typed box still works.
+
+In a **hands-free** conversation you press nothing: the status area in the
+reply box says whose turn it is, and a timer counts the quiet after you stop
+talking (3 seconds unless you chose another wait) before your words are sent.
+If it does not behave as you expect:
+
+- **It stays on *Your turn* while you talk.** Your voice is under the speech
+  level. Open **Listening settings** in the reply box and run the noise
+  calibration, or move the **Silence threshold** slider toward *quieter*.
+- **It sends before you have finished.** Choose a longer wait, up to 5
+  seconds, in **Listening settings** or in Settings (**Voice output →
+  Talking**; **Talking** in the demo). Speaking again while the timer counts
+  always starts it over.
+- **The microphone is locked.** It is the other person's turn. The microphone
+  stays off until they have finished thinking and speaking, and opens by
+  itself. Only push-to-talk can cut in.
+- **It says *Listening is paused*.** Press Space or **Resume listening**.
+  Listening pauses itself while there is text in the reply box, after two
+  recordings in a row could not be transcribed, and when a turn failed while
+  your next words were waiting: those words are put in the reply box, not
+  sent, for you to send or clear.
+- **It says the voice stopped before the reply was finished.** The character's
+  voice stalled, so the app stopped it and gave you the turn. The whole reply
+  is in the transcript, and the next reply is spoken as usual.
+- **It says the microphone was disconnected.** It was unplugged, or the system
+  took it back. Plug one in and listening picks up by itself, or press
+  **Enable mic**. What you were saying at that moment was not sent, so say it
+  again.
+- **It says a turn has a few seconds left.** One turn can be two minutes long.
+  When the time is up it is sent at your next pause, not in the middle of a
+  sentence.
+- **It says it uses push-to-talk.** The app could not measure the microphone's
+  loudness. Hold the microphone button or Space to speak.
+
+The repository's
+[voice setup reference](https://github.com/ConversationSimulator/ConversationSimulator/blob/main/docs/voice-setup.md#talking-in-a-conversation)
+describes each step of a hands-free turn.
 
 If the microphone is the problem, **Voice readiness** shows *permission
 denied* with *Allow microphone access in your browser or OS settings to use
-voice input.* See [Platform notes](/play/platform-notes/) for each system's
-microphone permission. Errors from voice input and output are in `app.log`.
-The demo has no voice.
+voice input*, and in a conversation the reply box says *Microphone access
+denied* with a **Try again** button for when you have allowed it. See
+[Platform notes](/play/platform-notes/) for each system's microphone
+permission. Errors from voice input and output are in `app.log`.
 
 ---
 
@@ -660,7 +755,7 @@ session.
 
 ## Where to get help
 
-- Open a [GitHub issue](https://github.com/outrightmental/ConversationSimulator/issues) for bugs or missing documentation.
+- Open a [GitHub issue](https://github.com/ConversationSimulator/ConversationSimulator/issues) for bugs or missing documentation.
 - See [Installation](/start/install/) for installation steps.
 - See [Quickstart](/start/quickstart/) for first-run instructions.
 - See [Choosing how to run the AI](/play/ai-engine/) for model selection and hardware guidance.

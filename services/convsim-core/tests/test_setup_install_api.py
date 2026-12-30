@@ -619,11 +619,11 @@ async def test_unhandled_pipeline_error_with_no_text_still_records_a_message(tmp
         with patch.object(setup_install, "_run_pipeline", new=AsyncMock(side_effect=KeyError())):
             # Await only the task this call starts: the module-level set can
             # hold tasks other tests started on their own event loops.
-            before = set(setup_install._pipeline_tasks)
+            before = set(setup_install._pipeline_tasks.values())
             setup_install._launch_pipeline_task(
                 app=app, job_id=job_id, registry_id="cm", model_label="Downloading Checksum Model"
             )
-            await asyncio.gather(*(setup_install._pipeline_tasks - before))
+            await asyncio.gather(*(set(setup_install._pipeline_tasks.values()) - before))
 
         job = get_job(conn, job_id)
         assert job["status"] == "failed"

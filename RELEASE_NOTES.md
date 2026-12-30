@@ -73,6 +73,17 @@ and goals, so they do not answer with your lines.
 - Choosing another model takes effect at once.
 - The conversation screen fits the default window without scrolling.
 
+### Fixes
+
+- **A debrief no longer makes things up when you said nothing (#632).** Ending a
+  conversation before your first line used to give a score and quotes from turns
+  that never happened. The debrief now says there is nothing to review, and the
+  conversation does not count towards your skills in the Logbook. Debriefs you
+  already have are not changed.
+- **The developer scripts run in the PowerShell that comes with Windows
+  (#633).** `setup.ps1` also installs a package it used to miss, and stops when
+  an install fails. This matters only if you run the app from source.
+
 ## For scenario pack authors
 
 - **Characters no longer see what is written to the player.** The summary, the

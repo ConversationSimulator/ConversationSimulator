@@ -1,12 +1,12 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # Installation guide
 
-Conversation Simulator runs entirely on your computer — no cloud inference, no telemetry. You need a local model before any conversation can start; the app downloads it on first run and shows its size and license before you begin.
+Conversation Simulator runs entirely on your computer — no cloud inference, no telemetry. Conversations need a local AI model. Store builds come with one; a build from source downloads it on first run. Either way the app shows its size and license before you begin.
 
 Two install paths are available:
 
 - **Path A — build from source (free):** clone the repository at a release tag and build it yourself. This is the free path, and the only one served from GitHub.
-- **Path B — Steam ($9.99):** the same software, packaged and ready to run — code-signed, notarized, auto-updating, with the AI engine bundled.
+- **Path B — Steam ($9.99):** the same software, packaged and ready to run — code-signed, notarized, auto-updating, with the AI engine, the AI model and voice included.
 
 On Windows the same packaged app is also sold on the **Microsoft Store** ($9.99),
 installed and updated by the Store, without Steam's achievements, Workshop and DLC.
@@ -33,6 +33,11 @@ installed and updated by the Store, without Steam's achievements, Workshop and D
 ---
 
 ## Path A — developer install
+
+**Windows:** the `.ps1` scripts on this page run in the PowerShell that comes
+with Windows (5.1) and in PowerShell 7. If Windows says that running scripts is
+disabled on this system, run
+`Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` once.
 
 ### 0. Run the first-run check (optional)
 
@@ -239,7 +244,8 @@ Linux, or Steam Deck. Steam handles installation and updates; there is nothing t
 download by hand and no checksum to verify.
 
 The Steam build is Authenticode-signed on Windows, signed and notarised on macOS,
-and bundles the llama.cpp AI engine, so there is nothing to install separately.
+and includes the llama.cpp AI engine, the recommended AI model (2.5 GB) and voice, so
+there is nothing to install separately.
 
 ### Why there is no GitHub installer
 

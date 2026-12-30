@@ -3,7 +3,7 @@ title: "Developer install (run from source)"
 description: "Clone the repository and run the full Conversation Simulator platform locally — for contributors and anyone who wants full control."
 sidebar:
   order: 9
-verified_against: v0.4.0
+verified_against: v0.5.0
 ---
 
 This is the contributor path: clone the source and run the dev services
@@ -22,6 +22,11 @@ In addition to the [system requirements](/start/install/#system-requirements):
 | Node.js | 20 LTS or newer | the web UI, packages and scripts |
 | pnpm | 9 or newer | installing the workspace |
 | Rust | 1.90 or newer | the desktop app only |
+
+**Windows:** the `.ps1` scripts on this page run in the PowerShell that comes
+with Windows (5.1) and in PowerShell 7. If Windows says that running scripts is
+disabled on this system, run
+`Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` once.
 
 ---
 
@@ -170,7 +175,8 @@ On first run the app shows the **welcome screen**. Click **Set me up** to
 download and load the recommended model. The card states the model's size and
 license. The app first checks that the data folder is writable and the disk has
 room; if either check fails it shows a **Getting things ready** screen, otherwise
-the download starts. To use something else,
+the download starts. The ticked **Include voice** option under the card adds the
+voice download; clear it to leave voice out. To use something else,
 expand **Advanced: use Ollama or a local GGUF file** and choose **Browse Ollama
 models** or **Use a GGUF file**.
 

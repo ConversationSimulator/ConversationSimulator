@@ -3,7 +3,7 @@ title: "Quickstart"
 description: "Walk through your first conversation: complete first-run setup, choose a scenario, read the brief, play, and review the debrief."
 sidebar:
   order: 2
-verified_against: v0.4.0
+verified_against: v0.5.0
 ---
 
 This guide walks through your first conversation. Complete the
@@ -30,7 +30,9 @@ it at any time under **Settings → Wording**, and in the full app the debrief o
 the **First Words** tutorial asks the question once more.
 
 Click **Set me up**. The card shows the model's size and license before you
-click, and says whether the model is included or downloads. The app first checks
+click, and says whether the model is included or downloads. Where voice does not
+come with the app, a ticked **Include voice** option under the card adds it to
+the setup. The app first checks
 that it can write to its data folder and that the disk has room for the model;
 if either needs your attention it shows **Getting things ready**, otherwise
 setup starts: it downloads the model, or, where the model came with the app,

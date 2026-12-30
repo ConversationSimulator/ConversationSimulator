@@ -145,9 +145,12 @@ Files are named after the model ID:
 
 ### Voice models
 
-Voice is an optional install, started by **Install voice** on the conversation
-brief or in **Settings → Voice output**. It follows this policy's rules: the
-card states the total size, and its **What gets downloaded** list names each
+Where voice does not come with the app, it is an optional install. **Install
+voice** on the conversation brief or in **Settings → Voice output** starts it,
+and so does **Set me up** while the Welcome screen's **Include voice** box is
+ticked. The box is ticked to begin with and states the download size; clearing
+it leaves voice out. An install from the brief or Settings follows this
+policy's rules: the card states the total size, and its **What gets downloaded** list names each
 asset's source, licence and size, before the button is pressed; every file is
 verified against a pinned SHA-256 before it is used; a cancel leaves no
 partial download behind.
@@ -549,7 +552,8 @@ engine on first run. See [`docs/sidecar-bundling.md`](sidecar-bundling.md).
 
 A build from source asks GitHub once per visit to the Home screen whether a
 newer beta exists, by fetching
-`https://github.com/ConversationSimulator/ConversationSimulator/releases/download/beta-channel/latest.json`.
+`https://github.com/outrightmental/ConversationSimulator/releases/download/beta-channel/latest.json`
+(this repository's former address, which GitHub redirects).
 The request downloads no files: when a newer version is listed, the Home
 screen shows a banner whose **Install** button opens the release page in the
 player's browser. Failures are silent, so an offline machine sees nothing.

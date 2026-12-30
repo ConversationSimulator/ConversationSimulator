@@ -3,7 +3,7 @@ title: "Troubleshooting"
 description: "Solutions for common Conversation Simulator problems: engine startup failures, setup and download errors, slow turns, error messages during a conversation, port conflicts, logs and diagnostics."
 sidebar:
   order: 3
-verified_against: v0.4.0
+verified_against: v0.5.0
 ---
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
@@ -572,8 +572,13 @@ paste the report into a GitHub issue.
 
 ## Voice unavailable {#voice-ready}
 
-Voice is optional, and text works without it. The app installs voice itself.
-On a conversation brief, **Add voice → Install voice** downloads the speech
+Voice is optional, and text works without it. On Steam and the Microsoft Store
+it comes with the app and is ready at the first launch. If those files are
+damaged or out of date, or the app is installed under a folder whose name has
+accented or non-Latin letters, the app offers voice as a download instead, as it
+does in a build from source. The Mac App Store edition has no voice.
+
+To install it, on a conversation brief, **Add voice → Install voice** downloads the speech
 engine and its Whisper and Kokoro models (about 559 MB on Windows), shows
 progress, and switches voice on when it finishes, without a restart. In the
 full app the same card is in **Settings → Voice output**, which **Set up
@@ -668,9 +673,10 @@ permission. Errors from voice input and output are in `app.log`.
 
 ## Offline mode {#offline-mode}
 
-Conversation Simulator works fully offline after setup. Only the one-time
-downloads need the internet: the model, and in a build from source the AI
-engine. The Home screen's **Network required to play** row reads **No**.
+Conversation Simulator works fully offline after setup. Store builds include the
+model and the AI engine. In a build from source both are one-time downloads, and
+so is voice, and only those need the internet. The Home screen's **Network
+required to play** row reads **No**.
 
 A **Connection failed** card or **The conversation engine is not responding**
 is about the engine on your own computer, not the internet; see

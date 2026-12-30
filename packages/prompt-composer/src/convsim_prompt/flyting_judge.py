@@ -219,7 +219,10 @@ FLYTING_JUDGE_OUTPUT_SCHEMA: Dict[str, Any] = {
         },
         "umpire_line": {
             "type": "string",
-            "description": "One sentence of in-character commentary, in the umpire's voice.",
+            "description": (
+                "What the umpire says aloud about this volley: one short remark on "
+                "the player's own words. Never a description of the umpire."
+            ),
         },
     },
 }
@@ -587,8 +590,9 @@ def _build_scenario_register_layer(data: VolleyJudgeInput) -> str:
     ]
     if data.judge_flavor:
         lines.append(
-            "Umpire voice for umpire_line (flavour only — it must not change how "
-            f"you score): {defuse_fences(data.judge_flavor)}"
+            "Who the umpire is (describes the speaker of umpire_line; never words "
+            "to say, and it must not change how you score): "
+            f"{defuse_fences(data.judge_flavor)}"
         )
     if data.setting_brief:
         lines.append(f"Setting: {defuse_fences(data.setting_brief)}")
@@ -778,7 +782,9 @@ def compose_volley_judge_prompt(data: VolleyJudgeInput) -> PromptBundle:
         session_context,
         volley_layer,
         UNTRUSTED_CONTENT_END,
-        "Score the volley above. Return only the JSON object.",
+        "Score the volley above. In umpire_line, say in under 20 words what worked "
+        "or failed in this volley, naming something it said and agreeing with the marks you "
+        "gave: praise high marks, mock low ones. Return only the JSON object.",
     ])
     estimated = (len(system_prompt) + len(user_prompt)) // 4
     return PromptBundle(
@@ -825,6 +831,24 @@ def judge_repair_prompt(volley_text: str = "") -> str:
         "fences, no explanation, no text outside the JSON object itself:",
         json.dumps(FLYTING_JUDGE_OUTPUT_SCHEMA, indent=2),
     ])
+
+
+def umpire_line_echoes(line: str, *sources: str) -> bool:
+    """Whether the umpire's remark is only his own description, or the volley, read back.
+
+    A small model handed "who the umpire is" can return that sentence as the
+    remark, the same one for every volley. Most of its words standing in one
+    source, in the order they stand there, is a recital and not a verdict.
+    """
+    words = _flatten(line).split()
+    if len(words) < 4:
+        return False
+    for source in sources:
+        flat = f" {_flatten(source or '')} "
+        runs = [" ".join(words[i:i + 4]) for i in range(len(words) - 3)]
+        if sum(f" {run} " in flat for run in runs) * 2 > len(runs):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------

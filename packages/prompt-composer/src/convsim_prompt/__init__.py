@@ -56,6 +56,7 @@ from .flyting_judge import (
     defuse_fences,
     judge_repair_prompt,
     parse_volley_judgment,
+    umpire_line_echoes,
 )
 from .inspection import PromptInspector
 from .layers import (
@@ -200,6 +201,7 @@ __all__ = [
     "JUDGE_FOULS",
     "JUDGE_LAYER_ORDER",
     "JUDGE_REPAIR_PROMPT",
+    "umpire_line_echoes",
     "judge_repair_prompt",
     "MAX_VERIFIED_HOOKS",
     "MAX_HOOK_BONUS",

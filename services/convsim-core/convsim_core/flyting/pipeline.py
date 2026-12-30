@@ -37,6 +37,7 @@ from convsim_prompt import (
     VolleyJudgment,
     compose_volley_judge_prompt,
     parse_volley_judgment,
+    umpire_line_echoes,
 )
 
 from convsim_core.flyting.config import PlayFormat
@@ -229,6 +230,11 @@ async def judge_volley(
             if unfit is not None:
                 # The remark is flavour, so it is dropped and the marks stand.
                 logger.warning("Umpire line withheld (%s)", unfit)
+                judgment.umpire_line = ""
+            elif umpire_line_echoes(
+                judgment.umpire_line, service.context.flyting.judge_flavor, prepared.volley.text
+            ):
+                logger.info("Umpire line dropped: it only read its brief or the volley back")
                 judgment.umpire_line = ""
             return judgment
         logger.warning("Judge output unusable on attempt %d", attempt + 1)

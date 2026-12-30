@@ -742,3 +742,38 @@ class TestVolleyJudgmentParsing:
         assert payload["hooks"][0] == {
             "trait": "hypocrisy", "evidence": "polish your virtue", "discovered": False,
         }
+
+
+# ---------------------------------------------------------------------------
+# The umpire's remark is a remark, not his description
+# ---------------------------------------------------------------------------
+
+_SKALD = (
+    "The hall's oldest skald, long past singing, who keeps the metre on the "
+    "table edge with two fingers and has never once been generous."
+)
+
+
+def test_umpire_line_that_recites_the_brief_is_an_echo():
+    # What the shipped 4B model returned for every volley of a real bout.
+    from convsim_prompt import umpire_line_echoes
+
+    assert umpire_line_echoes(_SKALD, _SKALD)
+    assert umpire_line_echoes("The hall's oldest skald, long past singing, is not amused.", _SKALD)
+
+
+def test_umpire_line_that_recites_the_volley_is_an_echo():
+    from convsim_prompt import umpire_line_echoes
+
+    volley = "Your sword arm is so slow, the moss on it has grandchildren."
+    assert umpire_line_echoes(volley.upper(), _SKALD, volley)
+
+
+def test_a_remark_that_quotes_the_volley_is_kept():
+    from convsim_prompt import umpire_line_echoes
+
+    volley = "Your ship leaks so badly the rats have asked for a refund."
+    remark = "'The rats have asked for a refund' is neat, but every ship in this harbour leaks."
+    assert not umpire_line_echoes(remark, _SKALD, volley)
+    assert not umpire_line_echoes("", _SKALD, volley)
+    assert not umpire_line_echoes("Too slow.", _SKALD, volley)

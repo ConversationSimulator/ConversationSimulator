@@ -2,8 +2,9 @@
 # Conversation Simulator v0.5.0 — Release Notes
 
 > **Minor release (2026-12-29).** Talk through a whole conversation without
-> touching anything, and see the rules that decide it. Everything here is in
-> both the free demo and the full version.
+> touching anything, and see the rules that decide it. The full version also
+> gets a new game, Flyting School, and a microphone test. Everything else here
+> is in the free demo too.
 
 ## What's new in v0.5.0
 
@@ -60,6 +61,29 @@ limit.
 Characters also stay on their own side: they no longer see your private brief
 and goals, so they do not answer with your lines.
 
+### Flyting School: trade insults for score (#510, full version)
+
+Flyting is the old art of the insult contest. The new pack has five opponents,
+from a mead hall to a drawing room, and every line you type is marked:
+
+- **The Bout.** You and your opponent take turns, and the same rules score you
+  both. Win over the crowd, or lead when the rounds run out.
+- **Batting Practice.** They never answer back. Play for 90 seconds, for ten
+  lines, or until three misses.
+- **Every mark is explained.** The card shows the arithmetic, what your line
+  hit and what the umpire thought of it. Repeating yourself is worth less each
+  time, and a plain insult is worth nothing.
+
+It is typed, not spoken, and meant to be clever rather than cruel: slurs and
+attacks on who someone is score nothing, and a second one ends the run.
+
+### Test your microphone (#514, full version)
+
+**Test your microphone** under Voice output in Settings records a few words and
+shows what the app heard, or what went wrong. The invitation to set up voice
+after a conversation now appears only when there is something to install, and
+shows the real download size.
+
 ### One press to set up, and the same Home in both editions (#629)
 
 - When the AI model comes with the app, as it does in every store build, **Set
@@ -83,6 +107,8 @@ and goals, so they do not answer with your lines.
 - **The developer scripts run in the PowerShell that comes with Windows
   (#633).** `setup.ps1` also installs a package it used to miss, and stops when
   an install fails. This matters only if you run the app from source.
+- **Voice set up by hand (#514).** The download script for the Whisper model
+  pointed at an address that no longer answers.
 
 ## For scenario pack authors
 
@@ -97,11 +123,16 @@ and goals, so they do not answer with your lines.
   is the reference. The pack validator refuses a block it cannot enforce, and a
   scenario whose own lines break its rules.
 - `response_style.max_words` in a pack scenario now takes effect.
+- **`mode: flyting` makes a scored insult contest (#510).** The Workbench has a
+  box to try lines in.
+- The model registry has a smaller entry, Qwen3 1.7B (1.8 GB, for 3 GB of
+  graphics memory). No setup screen offers it, and it has not been tried in the
+  official conversations (#516).
 
 ## Upgrade notes
 
-- One database migration, `0020_scenario_logic_state`, runs by itself at the
-  first start. Your conversations, model and settings are kept.
+- Two database migrations, `0020_scenario_logic_state` and `0021_flyting`, run
+  by themselves at the first start. Your conversations, model and settings are kept.
 - A conversation you began on an older version continues, but without the new
   rules.
 - If voice was already installed, the brief now selects **Hands-free voice**.
@@ -120,6 +151,9 @@ and goals, so they do not answer with your lines.
 - Vague comparisons ("right in line with the others") are not checked. The café
   and the shop know common food and drink that is not on the menu, but not
   everything.
+- In Flyting School the marks for sting, wit, craft and fidelity come from the AI
+  model, so the same line can score a little differently on another try. The
+  rest of the arithmetic is the app's.
 - In the job interview, asking a question back is recognised in English only.
 - Speaking Japanese to the app is untested, because the included voices do not
   speak it.

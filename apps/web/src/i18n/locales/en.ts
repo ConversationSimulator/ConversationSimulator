@@ -660,6 +660,22 @@ export const en = {
       // Under "Voice readiness", when the voice-activity model is missing.
       vadNotNeeded:
         'Not needed. A hands-free conversation listens by loudness, and the noise calibration of the microphone works without it.',
+      // Record a few words and show what speech-to-text made of them.
+      micTest: {
+        heading: 'Test your microphone',
+        description:
+          'Say a few words and see what the app heard. The recording is turned into words on this computer.',
+        start: 'Record a test phrase',
+        stop: 'Stop and check · {{seconds}} s',
+        asking: 'Waiting for the microphone…',
+        checking: 'Checking…',
+        heard: 'Heard: “{{transcript}}” Speaking your turns works.',
+        nothing: 'No words were heard. Check that the right microphone is selected in your system settings, move closer, and try again.',
+        denied: 'The microphone is blocked. Allow it in your browser or system settings, then try again.',
+        noMicrophone: 'No microphone could be opened. Check that one is connected, then try again.',
+        lost: 'The microphone was disconnected. Plug one in, then try again.',
+        failed: 'The recording could not be turned into words. Try again; if it repeats, copy diagnostics from Support.',
+      },
     },
     // How the player talks (components/TalkingSettings.tsx): the hands-free
     // wait, and checking a spoken line before it is sent. Inside "Voice
@@ -981,7 +997,7 @@ export const en = {
     voiceInvite: {
       heading: 'Next time, say it out loud',
       description:
-        'Practicing aloud is where the real gains are. Add voice — speech-to-text, replies read aloud, all processed on this machine (~350 MB download).',
+        'Practicing aloud is where the real gains are. Add voice — speech-to-text, replies read aloud, all processed on this machine ({{size}} download).',
       setupButton: 'Set up voice',
       laterButton: 'Maybe later',
     },

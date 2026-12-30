@@ -11,6 +11,7 @@ import { voiceInstallCardVisible } from '../lib/voiceInstall'
 import { useVoiceInstall } from '../hooks/useVoiceInstall'
 import { useTranslation } from '../i18n'
 import TalkingSettings from './TalkingSettings'
+import MicrophoneTest from './MicrophoneTest'
 
 export const VOICE_PREF_THINKING_PAUSE = 'convsim.voice.thinkingPauseEnabled'
 export const VOICE_PREF_BACKCHANNEL = 'convsim.voice.backchannelEnabled'
@@ -328,6 +329,9 @@ export default function VoiceSettingsPanel() {
           />
         </div>
       </div>
+
+      {/* Says whether speaking works before a conversation depends on it. */}
+      {sttReady && <MicrophoneTest />}
 
       {/* The in-app install, and the way to remove it. */}
       <VoiceRemoveRow voice={voice} />

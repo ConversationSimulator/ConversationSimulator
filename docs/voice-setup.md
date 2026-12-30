@@ -22,7 +22,13 @@ the licence, and no file is used that does not match its pinned SHA-256.
   panel each carry a link that brings that button into view. Pressing one of
   those links starts nothing; only **Install voice** starts the download.
 - **Settings → Voice output** (full app). The same card sits above **Voice
-  readiness**.
+  readiness**. The Home screen's **Voice input** and **Voice output** rows,
+  the **Set up voice** action of the **Voice features** health check, and the
+  invitation below all open Settings at this section (`/settings#voice`).
+- **First debrief** (full app). *Next time, say it out loud* is shown once,
+  with the size of the download, and only where there is something to
+  download: not when voice came with the app or already works, not while it is
+  installing, and not on a computer with no engine build.
 
 The install runs in the background. The player can keep setting up the
 conversation, or start it in text, while it runs. When it finishes, voice
@@ -137,6 +143,15 @@ space it freed. Voice switches off at once and text keeps working; voice can
 be installed again from the brief at any time. It is refused while an install
 runs, and while a sentence is being spoken or transcribed (Windows keeps the
 engine's files open), with a message that says so.
+
+## Testing the microphone
+
+Once speech-to-text is ready, **Settings → Voice output → Test your
+microphone** (full app) records a few words and shows what the app heard. It
+goes through the same steps as a spoken turn: microphone, conversion to WAV,
+speech-to-text. The recording ends after ten seconds or when the player stops
+it, and the microphone is then released. If nothing was heard, or the
+microphone is blocked, missing or unplugged, it says which.
 
 ## Talking in a conversation
 
@@ -426,7 +441,8 @@ in-app install takes over from them once it is complete.
 - **Silero VAD.** Hands-free turn-taking runs in the web view, by loudness
   ([Talking in a conversation](#talking-in-a-conversation)), and needs only
   speech-to-text. The Silero model is used for noise calibration alone and is
-  not part of this install.
+  not part of this install, and the **Voice features** health check does not
+  count it as missing.
 
 ## Changing a pin
 

@@ -38,6 +38,7 @@ vi.mock('../api/client', () => ({
     endSession: vi.fn(),
     submitTurn: vi.fn(),
     generateDebrief: vi.fn().mockReturnValue(new Promise(() => {})),
+    getVoiceSetup: vi.fn().mockReturnValue(new Promise(() => {})),
     exportSession: vi.fn(),
     getLogbookProfile: vi.fn().mockReturnValue(new Promise(() => {})),
     exportLogbook: vi.fn().mockReturnValue(new Promise(() => {})),

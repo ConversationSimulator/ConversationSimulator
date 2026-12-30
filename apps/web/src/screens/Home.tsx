@@ -476,7 +476,7 @@ export default function Home() {
           {!isDemo && (
           <li>
             {t('home.status.stt')}:{' '}
-            <Link to="/settings" style={{ textDecoration: 'none' }}>
+            <Link to="/settings#voice" style={{ textDecoration: 'none' }}>
               <StatusBadge status={sttBadgeProps.status}>{sttBadgeProps.label}</StatusBadge>
             </Link>
           </li>
@@ -484,7 +484,7 @@ export default function Home() {
           {!isDemo && (
           <li>
             {t('home.status.tts')}:{' '}
-            <Link to="/settings" style={{ textDecoration: 'none' }}>
+            <Link to="/settings#voice" style={{ textDecoration: 'none' }}>
               <StatusBadge status={ttsBadgeProps.status}>{ttsBadgeProps.label}</StatusBadge>
             </Link>
           </li>

@@ -586,7 +586,7 @@ export default function Settings() {
 
       {/* Voice output */}
       {!isDemo && (
-      <section style={{ marginBottom: '2rem' }}>
+      <section id="voice" style={{ marginBottom: '2rem' }}>
         <SectionHeading>{t('settings.voice.heading')}</SectionHeading>
         <PrivacyToggle
           id="save-tts-cache"

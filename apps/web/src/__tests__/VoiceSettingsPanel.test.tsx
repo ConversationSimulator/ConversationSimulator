@@ -475,3 +475,26 @@ describe('talking settings', () => {
     expect(bargeIn).toHaveAccessibleName(/hands-free conversation your mic stays off/i)
   })
 })
+
+describe('microphone test', () => {
+  beforeEach(() => {
+    vi.stubGlobal('MediaRecorder', class {})
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn() }, configurable: true })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true })
+  })
+
+  it('is offered once speech-to-text is ready', async () => {
+    render(<VoiceSettingsPanel />)
+    expect(await screen.findByTestId('microphone-test')).toBeInTheDocument()
+  })
+
+  it('is not offered while there is nothing to turn speech into words', async () => {
+    mockApi.health.mockResolvedValue({ ok: true, data: STUB_HEALTH_NO_VOICE })
+    render(<VoiceSettingsPanel />)
+    await waitFor(() => expect(screen.getByTestId('readiness-stt')).toHaveTextContent('no model loaded'))
+    expect(screen.queryByTestId('microphone-test')).not.toBeInTheDocument()
+  })
+})

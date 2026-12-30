@@ -86,7 +86,7 @@ are the same as for a download:
 - The file is used where it is. The app never copies, moves or deletes it; it
   goes when the store uninstalls the app.
 
-The standard and high-quality tiers are always downloads. On Steam the demo
+The other tiers are always downloads. On Steam the demo
 and the full app share one data folder, so the one set up second uses the copy
 already registered. When that copy goes with an uninstall, the app switches to
 its own at the next start, with nothing to download.
@@ -446,6 +446,7 @@ Current registry entries:
 
 | Model ID | Tier | Size | Licence |
 |----------|------|------|---------|
+| `qwen3-1.7b-instruct-q8_0` | Lightweight | 1.8 GB | Apache-2.0 |
 | `qwen3-4b-instruct-2507-q4_k_m` | Starter | 2.5 GB | Apache-2.0 |
 | `qwen3-8b-instruct-q4_k_m` | Standard | 5.0 GB | Apache-2.0 |
 | `qwen3-14b-instruct-q4_k_m` | High-quality | 9.0 GB | Apache-2.0 |

@@ -29,7 +29,7 @@ so the full app is unaffected apart from a new `edition` field in
 |-------|--------|--------------|
 | `convsim-core` | `CONVSIM_EDITION=demo` (`ServiceConfig.edition`) | Serves exactly the five curated scenarios (and only the packs they come from), exposes exactly one registry model, refuses session creation for any other scenario, refuses model install for any other model, and refuses pack import and the Creator Workbench API with `EDITION_RESTRICTED` (HTTP 403). Reports `edition: "demo"` plus the curated `scenario_ids` and `model_id` on `/api/health`. |
 | Web UI | `VITE_CONVSIM_EDITION=demo` at build time, or the engine's `/api/health` answer at run time | Home becomes the five-conversation picker plus one upsell card. Library, Logbook and Workbench are not in the navigation and their routes collapse to Home. The first-run wizard offers only "Set me up" (no Ollama, no GGUF). Settings keeps only the privacy controls. The debrief ends with the upsell instead of the voice invite. |
-| Tauri shell | `CONVSIM_EDITION=demo` at compile time (`build.rs` validates it; `lib.rs` passes it to the sidecar) and the `tauri.demo.conf.json` overlay | Product name "Conversation Simulator Demo", its own bundle identifier, its own icon set (see [Store assets](#store-assets)), and the same per-user data directory as the full app (see [Save data](#does-demo-save-data-carry-over)). |
+| Tauri shell | `CONVSIM_EDITION=demo` at compile time (`build.rs` validates it; `lib.rs` passes it to the sidecar), an optional `CONVSIM_DEMO_MODEL_ID` handled the same way, and the `tauri.demo.conf.json` overlay | Product name "Conversation Simulator Demo", its own bundle identifier, its own icon set (see [Store assets](#store-assets)), and the same per-user data directory as the full app (see [Save data](#does-demo-save-data-carry-over)). |
 | Release build | The studio's publishing pipeline, run for the demo edition | Builds all three platforms as the demo edition from the same release tag as the full build, publishes **no** GitHub release, and stages the result on the demo app's depots. |
 
 The curated list lives in **one place**: `services/convsim-core/convsim_core/edition.py`.
@@ -52,7 +52,10 @@ CONVSIM_EDITION=demo ./scripts/dev.sh
 **The demo ships the registry's starter tier, Qwen3 4B Instruct 2507
 Q4_K_M (2.5 GB, Apache-2.0).** The demo edition installs whatever the registry's
 `role: starter` entry is, or the model named by `CONVSIM_DEMO_MODEL_ID`, so
-this is a configuration decision, not a code one.
+this is a configuration decision, not a code one. A packaged build takes that
+variable at compile time (`build.rs` checks it against the registry, `lib.rs`
+hands it to the engine at launch), because a store starts the app with none of
+our environment.
 
 Until v0.4 the starter was the hybrid Qwen3 4B (`qwen3-4b-instruct-q4_k_m`),
 run with reasoning off. Issue #580 replayed the five demo conversations
@@ -82,18 +85,27 @@ for the first Next Fest build:
 - On the reference tier the hybrid 4B already hit the documented latency
   budget, so "faster" buys little that a player would notice at Next Fest.
 
-**How to revisit it, cheaply.** `scripts/pin-model.py` prints a policy-compliant
+**How to revisit it, cheaply.** The candidate is already in the registry as
+`role: lightweight`: Qwen3 1.7B Instruct Q8_0 (`qwen3-1.7b-instruct-q8_0`,
+1.8 GB, 3 GB VRAM). Q8_0 is the only file Qwen publishes in that GGUF repo; the
+Q4_K_M this document used to name does not exist there. Being in the registry
+does not make it the demo's model: `test_edition.py` checks that the starter
+still is. For any other candidate, `scripts/pin-model.py` prints a policy-compliant
 registry entry (commit-pinned URL, SHA-256 from the Hub's LFS metadata) for
 any Hugging Face GGUF. The gate for a smaller tier is:
 
-1. Add the entry with `pin-model.py` (candidate: `Qwen/Qwen3-1.7B-GGUF`,
-   `Qwen3-1.7B-Q4_K_M.gguf`, ~1.1 GB; or the Q8_0 quant at ~1.8 GB if quality
-   needs the headroom) and validate with `scripts/validate-registry.py --url-check`.
-2. Run the nightly smoke against it (`--model-id`) on the reference hardware.
-3. Play all five demo conversations to the debrief at `standard` difficulty,
-   twice each; zero incoherent turns, zero template-fallback debriefs.
-4. Set `CONVSIM_DEMO_MODEL_ID` in the demo build and re-run the
-   [demo gate](#demo-gate). No code changes.
+1. Run the nightly smoke against it (`--model-id`) on the reference hardware.
+   It measures latency, not coherence.
+2. Play all five demo conversations to the debrief at `standard` difficulty,
+   twice each; zero incoherent turns, zero template-fallback debriefs. To play
+   the demo on it from source:
+   `CONVSIM_EDITION=demo CONVSIM_DEMO_MODEL_ID=qwen3-1.7b-instruct-q8_0 ./scripts/dev.sh`.
+3. Set `CONVSIM_DEMO_MODEL_ID` in the demo build and re-run the
+   [demo gate](#demo-gate). The publishing pipeline puts the `role: starter`
+   model in every store build, so it has to ship the pinned model in the demo
+   instead; otherwise the install carries 2.5 GB the demo does not use and the
+   player downloads the pinned model on top. The store copy's download size
+   changes too.
 
 ### The model in the install
 

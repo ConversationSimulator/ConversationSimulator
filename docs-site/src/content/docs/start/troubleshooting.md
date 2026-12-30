@@ -453,7 +453,9 @@ What helps, easiest first:
 - **Use a smaller model** (full version). The starter model, Qwen3 4B Instruct
   Q4_K_M (2.5 GB, 4 GB of video memory minimum), is the most practical choice
   for processor-only or low-memory machines and the smallest the app installs.
-  Anything smaller is a GGUF file you choose yourself
+  Anything smaller, such as the registry's lightweight Qwen3 1.7B Instruct Q8_0
+  (1.8 GB, 3 GB of video memory minimum), is a GGUF file you download and choose
+  yourself
   (**Settings → AI engine → Open model manager →**, then **Use a local GGUF
   file**). See [Custom GGUF file](/play/ai-engine/#custom-gguf-file).
 - **Close other applications**, so the engine has the processor and memory to
@@ -500,13 +502,13 @@ memory:
 
 | Available VRAM / RAM | Recommendation |
 |---|---|
-| < 4 GB VRAM, ≥ 8 GB RAM | Qwen3 4B (starter); expect slow turns |
+| < 4 GB VRAM, ≥ 8 GB RAM | Qwen3 4B (starter); expect slow turns. Qwen3 1.7B (lightweight) fits in 3 GB, with less consistent characters |
 | 4–6 GB VRAM | Qwen3 4B (starter) |
 | 6–8 GB VRAM | Qwen3 8B (standard) |
 | 10–12 GB VRAM | Qwen3 14B (high-quality) |
 | 16+ GB VRAM | Mistral Small 3.1 24B or Qwen3 14B |
 
-The app's screens install only the starter model. The larger ones are files you
+The app's screens install only the starter model. The others are files you
 download yourself and choose as a GGUF file; see
 [Hardware recommendations](/play/ai-engine/#hardware-recommendations).
 

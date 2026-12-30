@@ -8,6 +8,9 @@ interface SpeedClass { label: string; color: string; detail: string }
 
 function modelSpeedClass(role: string | null): SpeedClass {
   switch (role) {
+    // Reached only in a demo built on this tier (CONVSIM_DEMO_MODEL_ID): the full
+    // app recommends the starter. No TTFT range, because none has been measured.
+    case 'lightweight': return { label: 'Fastest', color: '#6ee7b7', detail: 'Smallest download; runs on modest hardware' }
     case 'starter': return { label: 'Fast', color: '#6ee7b7', detail: '~0.8–2.4 s TTFT on recommended tier' }
     case 'standard': return { label: 'Standard', color: '#93c5fd', detail: '~1.5–5 s TTFT on recommended tier' }
     case 'high-quality': return { label: 'Slower', color: '#fbbf24', detail: '~3–10 s TTFT; high-end GPU recommended' }

@@ -1,4 +1,61 @@
 // SPDX-License-Identifier: Apache-2.0
+
+/// The model registry, relative to this crate: `apps/desktop/src-tauri` → repo root.
+const MODEL_REGISTRY_REL: &str = "../../../model-registry/registry.yaml";
+
+/// Refuse a `CONVSIM_DEMO_MODEL_ID` that names nothing the demo could install.
+///
+/// At run time a bad id costs nothing visible: `edition.resolve_demo_model_id`
+/// logs an error and falls back to `role: starter`, so the demo would ship on a
+/// model nobody chose. Scanned line by line because build.rs has no YAML
+/// dependency: every entry is a `  - id: <id>` line followed by its `    role:`.
+fn check_demo_model_is_installable(id: &str) {
+    println!("cargo:rerun-if-changed={MODEL_REGISTRY_REL}");
+    let registry = std::fs::read_to_string(MODEL_REGISTRY_REL).unwrap_or_else(|err| {
+        panic!("CONVSIM_DEMO_MODEL_ID={id:?} cannot be checked: {MODEL_REGISTRY_REL}: {err}")
+    });
+
+    let mut ids: Vec<&str> = Vec::new();
+    let mut pinned_role: Option<&str> = None;
+    let mut in_pinned_entry = false;
+    for line in registry.lines() {
+        if let Some(entry) = line.strip_prefix("  - id: ") {
+            let entry = entry.trim();
+            ids.push(entry);
+            // Every entry ends where the next one begins, so this both enters
+            // the pinned entry and leaves it.
+            in_pinned_entry = entry == id;
+        } else if in_pinned_entry {
+            if let Some(role) = line.strip_prefix("    role: ") {
+                pinned_role = Some(role.trim());
+                in_pinned_entry = false;
+            }
+        }
+    }
+
+    if !ids.contains(&id) {
+        panic!(
+            "CONVSIM_DEMO_MODEL_ID={id:?} is not in model-registry/registry.yaml, so the \
+             demo would fall back to the starter model at run time. Known ids: {}.",
+            ids.join(", ")
+        );
+    }
+
+    // `user-supplied-gguf` is a registry entry but stands for a file the player
+    // brings, so it carries no download URL and no checksum. Pinning the demo
+    // to it passes the membership check and then fails every install with "No
+    // download URL configured for this model" — a first-run dead end, because
+    // the demo offers no other model.
+    if pinned_role == Some("user-supplied") {
+        panic!(
+            "CONVSIM_DEMO_MODEL_ID={id:?} is the user-supplied placeholder \
+             (role: user-supplied), which has no download URL or checksum: every demo \
+             install would fail with no other model to fall back to. Pick a downloadable \
+             tier — see model-registry/README.md."
+        );
+    }
+}
+
 fn main() {
     // Rerun when the DLC App ID registry changes so the build picks up updated
     // pack-id ↔ DLC App ID mappings without requiring a manual `cargo clean`.
@@ -46,6 +103,33 @@ fn main() {
                  See docs/steam-next-fest-demo.md.",
                 raw
             );
+        }
+    }
+
+    // Which model the demo installs (issue #495). The demo edition exposes
+    // exactly one registry model; by default that is the registry's
+    // `role: starter` entry, and CONVSIM_DEMO_MODEL_ID names another registry
+    // id instead — the hook for shipping the demo on the smaller `lightweight`
+    // tier once it clears the demo quality gate. A packaged app is launched by
+    // Steam with no environment of ours, so the value has to be baked in here
+    // for `lib.rs` to hand it to convsim-core.
+    println!("cargo:rerun-if-env-changed=CONVSIM_DEMO_MODEL_ID");
+    if let Ok(raw) = std::env::var("CONVSIM_DEMO_MODEL_ID") {
+        let id = raw.trim();
+        if !id.is_empty() {
+            // Only the demo reads it. Setting it on a full build would silently
+            // do nothing, which is exactly the kind of quiet no-op that ships a
+            // demo on the wrong model.
+            let edition = std::env::var("CONVSIM_EDITION").unwrap_or_default();
+            if edition != "demo" {
+                panic!(
+                    "CONVSIM_DEMO_MODEL_ID={id:?} is set but CONVSIM_EDITION is not \"demo\" \
+                     (got {edition:?}). Only a demo build installs a pinned model. \
+                     See docs/steam-next-fest-demo.md."
+                );
+            }
+            check_demo_model_is_installable(id);
+            println!("cargo:rustc-env=CONVSIM_DEMO_MODEL_ID={id}");
         }
     }
 

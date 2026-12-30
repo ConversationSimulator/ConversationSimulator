@@ -11,10 +11,10 @@ tortilla?", "¿con tu café?") is none of these, and a yes to it changes nothing
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from . import patterns as re
 from .bill_families import Family, SoFar, asks_which, families, put_back, with_families
 from .bill_kana import CJK, ITEM_MARK, KANA_COUNT, KANA_SOME, compact, is_japanese, value
 from .bill_names import ANY, HOW_MANY, IN_PLACE, NOT_SOLD, NUMBER, WHICH, WHICH_OFF, Named, is_plural

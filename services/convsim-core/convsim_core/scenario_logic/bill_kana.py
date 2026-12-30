@@ -12,10 +12,10 @@ put back in kana first, and are then read the same way.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from . import patterns as re
 from .bill_names import (
     BACK, CLEAR, DECLINE, DROP, HOW_MANY, INSTEAD_OF_IT, KEEP, LESS, MORE, MOST_OF_ONE, NAME, NO, NOT_SOLD, SET, TAKE,
     WAIT, WANT, WHAT, WHICH, YES, Heard, Loose, Named, Said, items_named,

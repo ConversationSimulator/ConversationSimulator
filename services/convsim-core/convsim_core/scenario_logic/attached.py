@@ -25,10 +25,10 @@ Pure text in, yes or no out. ``reading.py`` asks.
 """
 from __future__ import annotations
 
-import re
 from functools import lru_cache
 from typing import Callable, Optional, Tuple
 
+from . import patterns as re
 from .spelling import in_either_spelling
 from .text import fold, is_question, straighten
 

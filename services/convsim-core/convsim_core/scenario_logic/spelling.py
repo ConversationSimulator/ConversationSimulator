@@ -12,8 +12,9 @@ two words, and a scenario names the ones it means.
 """
 from __future__ import annotations
 
-import re
 from typing import Dict, List, Tuple
+
+from . import patterns as re
 
 #: What the word begins with, how America and how Britain goes on, and what may follow. Beginnings are listed: "advise",
 #: "promise" and "raise" have one spelling, and so has "hour".

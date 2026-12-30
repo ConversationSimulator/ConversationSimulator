@@ -18,9 +18,9 @@ Pure text in, the first false claim out. ``engine.py`` asks.
 """
 from __future__ import annotations
 
-import re
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from . import patterns as re
 from .amounts import Amount
 from .text import split_sentences
 

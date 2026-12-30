@@ -15,10 +15,10 @@ from __future__ import annotations
 
 import functools
 import math
-import re
 from dataclasses import dataclass, replace
 from typing import Collection, Iterator, List, Mapping, Optional, Sequence, Tuple
 
+from . import patterns as re
 from .amounts import BARE, MONEY, OTHER, PERCENT, Amount, find_amounts, format_amount, same
 from .attached import (
     adds_nothing,
@@ -7329,7 +7329,7 @@ def false_range_claim(
             mine = [float(own)] if own is not None else []
             if before is not None and not any(own is not None and same(a.value, own) for a in stated):
                 mine.append(float(before))
-            if match.re is _RANGE_BACKS:
+            if re.found_by(match, _RANGE_BACKS):
                 # Held to the character's own figure, which is the one it
                 # would have the market say.
                 about = mine if match.group("mine") else [
@@ -7348,7 +7348,7 @@ def false_range_claim(
                     ("off_low", OFF_BOTTOM), ("off_high", OFF_TOP), ("low", AT_BOTTOM), ("high", AT_TOP),
                 ) if found.get(key)
             )
-            past = _PAST_END.search(lead) if match.re is _RANGE_END_CLAIM and said in (AT_BOTTOM, AT_TOP) else None
+            past = _PAST_END.search(lead) if said in (AT_BOTTOM, AT_TOP) and re.found_by(match, _RANGE_END_CLAIM) else None
             if past is not None:
                 # "Above the market floor", "below the market ceiling"
                 said = (
@@ -8447,7 +8447,7 @@ def _of_the_moment(said: str, claim: "re.Match[str]") -> Optional[Tuple[int, int
     """Where a claimed limit is put right, and how: the words from one place to another, those that replace them, and
     whether it points back to a figure. "right now" goes after them. None for a claim nothing makes true."""
     words = claim.group(0)
-    if _GONE_FOR_GOOD.search(words) or claim.re is _LIMIT_CLAIM_SHUT:
+    if _GONE_FOR_GOOD.search(words) or re.found_by(claim, _LIMIT_CLAIM_SHUT):
         return None
     back = _POINTS_BACK.search(said[: claim.end()]) is not None
     for named in _LAST_OFFER.finditer(said):
@@ -8463,7 +8463,7 @@ def _of_the_moment(said: str, claim: "re.Match[str]") -> Optional[Tuple[int, int
             if not owned:
                 best = f"{'our' if named.group('our') else 'my'} {best}"
             return named.start(), named.end(), said_like(best, named.group(0)), back
-    if claim.re is _LIMIT_CLAIM_OPEN:
+    if re.found_by(claim, _LIMIT_CLAIM_OPEN):
         if not _LIMIT_BARE.match(said, claim.end()):
             return None
         return claim.end(), claim.end(), "", back or re.search(r"\b(?:that|this|it|there)$", words, re.IGNORECASE) is not None

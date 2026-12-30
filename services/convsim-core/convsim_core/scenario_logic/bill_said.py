@@ -13,10 +13,10 @@ nothing: "¿Tienes zumo?" "¡Claro! Ahora mismo te lo pongo."
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, replace
 from typing import Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from . import patterns as re
 from .bill_asked import NOD, asks_if_wanted, joined_on, names_side_thing
 from .bill_families import families, with_families
 from .bill_kana import ITEM_MARK, KANA_COUNT, KANA_SOME, compact, is_japanese, led_by, value

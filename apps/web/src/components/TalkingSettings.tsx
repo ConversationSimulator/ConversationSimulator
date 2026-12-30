@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState } from 'react'
 import { useTranslation } from '../i18n'
+import { useSteamAchievements, SteamAchievement } from '../hooks/useSteamAchievements'
 import {
   DEFAULT_HANDS_FREE_WAIT_MS,
   HANDS_FREE_WAIT_CHOICES_MS,
@@ -21,18 +22,21 @@ import {
  */
 export default function TalkingSettings() {
   const { t } = useTranslation()
+  const { unlock } = useSteamAchievements()
   const [waitMs, setWaitMsState] = useState(getHandsFreeWaitMs)
   const [reviewBeforeSend, setReviewBeforeSendState] = useState(getReviewBeforeSend)
 
   function handleWaitChange(ms: number) {
     setHandsFreeWaitMs(ms)
     setWaitMsState(getHandsFreeWaitMs())
+    void unlock(SteamAchievement.VOICE_TUNED)
   }
 
   function handleReviewToggle() {
     const next = !reviewBeforeSend
     setReviewBeforeSendState(next)
     setReviewBeforeSend(next)
+    void unlock(SteamAchievement.VOICE_TUNED)
   }
 
   return (

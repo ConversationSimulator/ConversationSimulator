@@ -6,6 +6,7 @@ import type { ApiError } from '../api/errors'
 import { ApiErrorView } from './ApiErrorView'
 import { CopyDiagnosticsButton } from './CopyDiagnosticsButton'
 import { AI_ENGINE_DOCS_URL as DOCS_URL, UPDATE_DOCS_URL } from '../setup/docsUrls'
+import { useSteamAchievements, SteamAchievement } from '../hooks/useSteamAchievements'
 
 /**
  * Fired on `window` after this panel changes the runtime settings on the
@@ -213,6 +214,7 @@ function FieldRow({
 }
 
 export default function RuntimeSettingsPanel() {
+  const { unlock } = useSteamAchievements()
   const [modelsData, setModelsData] = useState<ModelsResponse | null>(null)
   const [loadError, setLoadError] = useState<ApiError | null>(null)
   const [settingsUnavailable, setSettingsUnavailable] = useState(false)
@@ -287,6 +289,7 @@ export default function RuntimeSettingsPanel() {
     if (!r.ok) { setBasicApplyError(r.error); setBasicApplying(false); return }
     setBasicApplySuccess(true)
     setBasicApplying(false)
+    void unlock(SteamAchievement.RUNTIME_TUNED)
     loadData()
   }
 
@@ -317,6 +320,7 @@ export default function RuntimeSettingsPanel() {
     setForm(settingsToForm(r.data.settings))
     setAdvApplying(false)
     window.dispatchEvent(new CustomEvent(RUNTIME_SETTINGS_CHANGED_EVENT))
+    void unlock(SteamAchievement.RUNTIME_TUNED)
   }
 
   async function handleReset() {

@@ -18,6 +18,12 @@ import VoiceInput, { type HandsFreeListening, type SttReviewMeta } from '../comp
 import DebugDrawer, { type DebugTurnEntry } from '../components/DebugDrawer'
 import NpcTurnProgress from '../components/NpcTurnProgress'
 import { useLatencyMetrics } from '../hooks/useLatencyMetrics'
+import {
+  useSteamAchievements,
+  SteamAchievement,
+  SteamStat,
+  DEEP_CONVERSATION_TURNS,
+} from '../hooks/useSteamAchievements'
 import { useApiHealth } from '../api/useApiHealth'
 import {
   estimateReplyStartMs,
@@ -246,6 +252,32 @@ export default function Conversation() {
 
   // Voice timing preferences (issue #308) — read once at mount from localStorage.
   const voiceTimingPrefs = getVoiceTimingPrefs()
+
+  const { unlock, incrementStat } = useSteamAchievements()
+  const deepConversationGrantedRef = useRef(false)
+  // Read `unlock` through a ref so the check below touches nothing reactive: it
+  // is called from inside the start-session effect, which must not re-run for a
+  // live session.
+  const unlockRef = useRef(unlock)
+  unlockRef.current = unlock
+  // ACH_DEEP_CONVERSATION: `gameTurnRef` counts whole turns, so it is the number
+  // of turns the player has taken. Call this only once a turn has settled, never
+  // at submit time: a failed turn gives its number back, so an optimistic check
+  // could grant the achievement for a message that was never answered.
+  function _checkDeepConversation() {
+    if (deepConversationGrantedRef.current) return
+    if (gameTurnRef.current < DEEP_CONVERSATION_TURNS) return
+    deepConversationGrantedRef.current = true
+    void unlockRef.current(SteamAchievement.DEEP_CONVERSATION)
+  }
+  const bargeInGrantedRef = useRef(false)
+  const modeStatCountedRef = useRef(false)
+  // Read the input mode through a ref inside the start-session effect. Listing
+  // it as a dependency would let a change to the route state re-run that
+  // effect for a live session, which re-POSTs /start and rehydrates the
+  // transcript from the server — far too much to risk for a stat increment.
+  const inputModeRef = useRef(inputMode)
+  inputModeRef.current = inputMode
 
   const [phase, setPhase] = useState<Phase>('starting')
   // Whether the reply box is in a hands-free conversation (components/VoiceInput.tsx).
@@ -824,6 +856,12 @@ export default function Conversation() {
     // interruption_count in the debrief.
     bargedInRef.current = isTtsActive
     if (!isTtsActive) return
+    // Talking over the NPC is the real barge-in — reaching this line means TTS
+    // was actually playing, not merely that voice mode is on.
+    if (!bargeInGrantedRef.current) {
+      bargeInGrantedRef.current = true
+      void unlock(SteamAchievement.BARGE_IN)
+    }
     _fadeTtsOut(180, () => {
       ttsQueueRef.current = []
     })
@@ -878,6 +916,7 @@ export default function Conversation() {
           const hydrated = tr.ok && tr.data.turns.length > 0
           if (hydrated) {
             _hydrateTurnsFromServer(tr.data.turns)
+            _checkDeepConversation()
           }
           const lastState = tr.ok
             ? tr.data.turns[tr.data.turns.length - 1]?.flow_state_after
@@ -909,6 +948,7 @@ export default function Conversation() {
             // already in flight.
             if (!hydrated && gameTurnRef.current === 0 && rowCountRef.current === 0) {
               gameTurnRef.current = sr.data.turn_count ?? 0
+              _checkDeepConversation()
             }
           }
         } else {
@@ -946,6 +986,17 @@ export default function Conversation() {
           ])
         }
       }
+      // Count the session against its input mode exactly once, at the start
+      // boundary the Steam framework documents. A count only — which scenario,
+      // language, or NPC is involved never leaves the device.
+      if (!modeStatCountedRef.current) {
+        modeStatCountedRef.current = true
+        void incrementStat(
+          inputModeRef.current === 'text-only'
+            ? SteamStat.TEXT_MODE_SESSIONS
+            : SteamStat.VOICE_MODE_SESSIONS,
+        )
+      }
       // The opening line, spoken.
       _enqueueTtsFromResponse(startData.events)
       setSessionState(startData.state)
@@ -966,7 +1017,7 @@ export default function Conversation() {
     // the socket effect below; starting the session must not re-run because a
     // render made a new copy of it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, devMode, mark, recordInterval])
+  }, [sessionId, devMode, mark, recordInterval, incrementStat])
 
   // WebSocket connection — best effort; REST fallback continues to work
   useEffect(() => {
@@ -1212,6 +1263,7 @@ export default function Conversation() {
     if (!last || last.role !== 'npc' || serverTurns.length <= rowCountRef.current) return 'pending'
 
     _hydrateTurnsFromServer(serverTurns)
+    _checkDeepConversation()
     setNpcEmotion(last.emotion ?? null)
     npcTurnCommittedRef.current = true
     streamingRef.current = ''
@@ -1263,6 +1315,9 @@ export default function Conversation() {
       // reply the player is looking at.
       if (npcTurnCommittedRef.current) {
         setPhase(isFinishedFlowState(sessionStateRef.current) ? 'ended' : 'active')
+        // The stream put the turn on screen and the caller returns on
+        // `adopted`, so this exit has to count it itself.
+        _checkDeepConversation()
         return true
       }
       if (askTheTranscript) {
@@ -1448,6 +1503,10 @@ export default function Conversation() {
         setTurns((prev) => prev.filter((t) => t.id !== playerTurnId))
         rowCountRef.current -= 1
         gameTurnRef.current -= 1
+      } else {
+        // The NPC already answered over the WebSocket, so the player turn
+        // stays in the transcript even though the REST call reported an error.
+        _checkDeepConversation()
       }
       setTurnProgress(null)
       lineCompleteRef.current = false
@@ -1471,6 +1530,7 @@ export default function Conversation() {
       phaseRef.current = 'active'
       return
     }
+    _checkDeepConversation()
     const turnData = result.data
     _learnTurnDuration(waitedMs)
     setTurnsLanded((n) => n + 1)

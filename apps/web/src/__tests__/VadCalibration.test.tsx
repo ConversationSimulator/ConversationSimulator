@@ -63,6 +63,9 @@ function makeVad(overrides: Partial<UseVadReturn> = {}): UseVadReturn {
     startSilenceDetection: vi.fn(),
     stopSilenceDetection: vi.fn(),
     calibrate: vi.fn().mockResolvedValue(undefined),
+    startLevelMonitor: vi.fn().mockReturnValue(true),
+    readLevel: vi.fn().mockReturnValue(null),
+    stopLevelMonitor: vi.fn(),
     ...overrides,
   }
 }

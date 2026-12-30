@@ -26,7 +26,7 @@ pub const SPACEWAR_APP_ID: u32 = 480;
 // Nothing in the Rust half unlocks an achievement — the front end owns every
 // call site — so these constants are a canonical mirror the tests assert
 // against, not live code. Hence the blanket allow: without it every one of the
-// 43 names is a `never used` warning that drowns out the real ones.
+// names is a `never used` warning that drowns out the real ones.
 #[allow(dead_code)]
 pub mod achievements {
     // Onboarding, models, runtime, and support.
@@ -81,7 +81,6 @@ pub mod achievements {
 
     // Steam platform surfaces (optional content / optional hardware).
     pub const WORKSHOP_SUBSCRIBER: &str = "ACH_WORKSHOP_SUBSCRIBER";
-    pub const WORKSHOP_PUBLISHER: &str = "ACH_WORKSHOP_PUBLISHER";
     pub const DLC_LIBRARY: &str = "ACH_DLC_LIBRARY";
     pub const BIG_PICTURE: &str = "ACH_BIG_PICTURE";
 
@@ -133,7 +132,6 @@ pub mod achievements {
         CREATOR_TEST,
         CREATOR_EXPORT,
         WORKSHOP_SUBSCRIBER,
-        WORKSHOP_PUBLISHER,
         DLC_LIBRARY,
         BIG_PICTURE,
         CERTIFIED_EXPERT,
@@ -304,11 +302,17 @@ pub struct SteamRuntime {
 
 impl SteamRuntime {
     /// Unlock a Steam achievement by its Steamworks API name and persist the
-    /// change. Returns `false` when Steam is unavailable.
+    /// change. Returns `false` when Steam is unavailable or does not know the
+    /// name (one that is not configured and published in App Admin).
     pub fn unlock_achievement(&self, api_name: &str) -> bool {
         #[cfg(feature = "steam")]
         if let Some(ref client) = self.client {
             let us = client.user_stats();
+            // The front end re-checks conditions on every visit to a screen, so
+            // most calls are for one the player already has: nothing to store.
+            if us.achievement(api_name).get().unwrap_or(false) {
+                return true;
+            }
             // `set()` and `store_stats()` return `Result<(), ()>`; treat a
             // successful `set` as the unlock result and best-effort persist.
             let ok = us.achievement(api_name).set().is_ok();

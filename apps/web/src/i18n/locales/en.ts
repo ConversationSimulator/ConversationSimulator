@@ -8,7 +8,7 @@ export const en = {
     scenarioNotFound: 'The requested scenario was not found.',
     sessionNotFound: 'Session not found.',
     modelNotLoaded: 'No AI model is loaded. Open Settings to install a model.',
-    runtimeUnavailable: 'The local runtime is unavailable. Check the logs for details.',
+    runtimeUnavailable: 'The AI engine is unavailable. Check the logs for details.',
     safetyViolation: 'The content was blocked by the safety policy.',
     turnLimitExceeded: 'The turn limit for this scenario has been reached.',
     turnTimeout: 'The turn timed out. Please try again.',
@@ -50,19 +50,21 @@ export const en = {
           'The demo needs its AI model on your computer. It downloads once, then everything runs offline.',
         action: 'Install the demo model →',
       },
+      // The demo's model came with the install: one press, no download.
+      bundledModel: {
+        heading: 'One step and you\'re in',
+        description:
+          'The demo\'s AI model is already on your computer. It needs a quick check before first use.',
+        action: 'Get the demo ready →',
+      },
     },
     conversations: {
       heading: 'Your five conversations',
       subheading:
         'Each one is a real character with their own agenda. Play them in any order, as often as you like.',
-      loading: 'Loading conversations…',
       error: 'Could not load the conversations. Restart the app and try again.',
       empty: 'No conversations are available yet. Finish setup to unlock them.',
       ordinal: 'Conversation {{n}}',
-      role: 'You play: {{role}}',
-      language: 'in {{language}}',
-      start: 'Start',
-      startLabel: 'Start {{title}}',
     },
     upsell: {
       eyebrow: 'This is the demo',
@@ -73,11 +75,12 @@ export const en = {
         library: 'The complete scenario library — 20 conversations across five packs, plus premium scenario packs',
         workbench: 'The Creator Workbench: write and share your own scenarios, characters, and rubrics',
         models: 'Model tiers, Ollama, and your own GGUF files for higher-quality characters',
-        voice: 'Voice: speak your side and hear the reply, all processed on your machine',
       },
-      cta: 'View the full game on Steam',
+      cta: 'View the full game on {{store}}',
       carryOver:
         'Your downloaded model, sessions, and logbook stay on this computer and are picked up by the full version.',
+      carryOverBundled:
+        'Your sessions and logbook stay on this computer and are picked up by the full version.',
     },
     debrief: {
       backHome: '← Back to conversations',
@@ -85,6 +88,10 @@ export const en = {
     setup: {
       setMeUpDescription:
         'Downloads the demo\'s AI model ({{size}} GB, {{license}}). Works offline afterwards.',
+      setMeUpBundledDescription:
+        'The demo\'s AI model ({{size}} GB, {{license}}) is included. Checks it and starts it. Works offline.',
+      choose: 'The demo uses one AI model. It downloads once and then runs entirely on your computer.',
+      chooseBundled: 'The demo uses one AI model. It came with the demo and runs entirely on your computer.',
       badge: 'Demo',
     },
     settings: {
@@ -96,10 +103,328 @@ export const en = {
       },
     },
   },
+  // "You have a conversation in progress" (issue #501 §1).
+  // The one notice after the app falls back from the graphics card to the
+  // processor (issue #531). Shown once per failure.
+  engineNotice: {
+    message:
+      'Your graphics card stopped working with the app, so replies now come from your processor. They will take longer. You can try the graphics card again in Settings.',
+    openSettings: 'Open Settings',
+    dismiss: 'OK',
+  },
+  resume: {
+    label: 'Conversation in progress.',
+    withTurns_one: '{{title}} — 1 turn so far.',
+    withTurns_other: '{{title}} — {{count}} turns so far.',
+    withoutTurns: '{{title}} — not started yet.',
+    action: 'Resume',
+    dismiss: 'End it',
+  },
+  // The initial LLM-familiarity question and its post-tutorial re-ask
+  // (issue #501 §2). Three answers, two wording levels.
+  familiarity: {
+    question: 'How familiar are you with AI language models?',
+    reaskQuestion: 'Now that you have played a conversation — how should we word things?',
+    reaskHint: 'You can change this any time in Settings.',
+    skip: 'Skip',
+    keep: 'Keep it as it is',
+    new: {
+      label: 'New to this',
+      detail: 'Plain wording',
+    },
+    some: {
+      label: 'I have used AI chat apps',
+      detail: 'Plain wording',
+    },
+    expert: {
+      label: 'I work with them',
+      detail: 'Show technical detail',
+    },
+    appliedPlain: 'Plain wording it is.',
+    appliedTechnical: 'Technical detail is on.',
+  },
+  // The live turn panel (issue #539): what the turn is doing while the player
+  // waits, in the fiction, with the character's name where the pack gives one.
+  // Whole sentences with parameters, so German can reorder them.
+  turnProgress: {
+    named: {
+      waiting: '{{name}} is getting ready…',
+      reading: '{{name}} is thinking…',
+      writing: '{{name}} is replying…',
+      finishing: 'Updating the scene…',
+      checking: '{{name}} is trying that again…',
+      voice: 'Getting the voice ready…',
+    },
+    unnamed: {
+      waiting: 'Getting ready…',
+      reading: 'Thinking…',
+      writing: 'Replying…',
+      finishing: 'Updating the scene…',
+      checking: 'Trying that again…',
+      voice: 'Getting the voice ready…',
+    },
+    progressLabel: 'Reply progress',
+    replyStartsInSeconds: 'Reply starts in about {{low}}–{{high}} s.',
+    replyStartsInMinutes: 'Reply starts in about {{low}}–{{high}} min.',
+    replyStartsInSecondsToMinutes: 'Reply starts in about {{low}} s–{{high}} min.',
+    readingProgress: '{{percent}}% of the conversation read',
+    timingThisTurn: 'Timing this turn so the next one can be estimated.',
+    toGo: 'About {{remaining}} to go, based on recent turns (usually {{estimate}}).',
+    longerThanUsual: 'Longer than the usual {{estimate}} on this machine — the reply is not lost.',
+    elapsedOf: '{{elapsed}} elapsed of about {{estimate}}',
+    elapsedLonger: '{{elapsed}} elapsed, longer than the usual {{estimate}}',
+    statusWithEstimate: '{{phrase}} Usually about {{estimate}} on this machine.',
+    statusNoEstimate: '{{phrase}} No turn has been timed on this machine yet.',
+    stillWaitingNamed: 'Still waiting on {{name}} — {{elapsed}} so far. The reply is not lost.',
+    stillWaitingUnnamed: 'Still waiting — {{elapsed}} so far. The reply is not lost.',
+    stillWaitingOfNamed: 'Still waiting on {{name}} — {{elapsed}} of about {{estimate}}. The reply is not lost.',
+    stillWaitingOfUnnamed: 'Still waiting — {{elapsed}} of about {{estimate}}. The reply is not lost.',
+    stillWaitingLongerNamed: 'Still waiting on {{name}} — {{elapsed}}, longer than the usual {{estimate}}. The reply is not lost.',
+    stillWaitingLongerUnnamed: 'Still waiting — {{elapsed}}, longer than the usual {{estimate}}. The reply is not lost.',
+    yourTurn: 'Your turn.',
+    // The footnote the panel adds once a wait passes five seconds (issue #501
+    // §1). It names the setting as text, never a link: leaving mid-turn loses
+    // the pending message on resume. Honest about the timing, too: changing it
+    // now does not shorten this reply.
+    speedHint: 'Once this reply arrives, you can shorten the next ones under Reply speed, in Settings.',
+    // Demo only: its model is fixed and its Settings has no engine panel, so
+    // this is the one thing its hardware can do.
+    closeOtherApps: 'Closing other apps usually helps.',
+  },
+  // The hands-free composer (components/HandsFreeStatus.tsx): the one status
+  // area that says whose turn it is, shows the wait after the player stops
+  // talking, and says why the microphone is off while the other person
+  // replies. `…Named` strings carry the character's name; `…Unnamed` ones are
+  // for a pack that gives none. Whole sentences, so German can reorder them.
+  handsFree: {
+    regionLabel: 'Hands-free conversation',
+    title: {
+      lockedNamed: '{{name}}’s turn',
+      lockedUnnamed: 'Their turn',
+      listening: 'Your turn',
+      hearing: 'Hearing you',
+      pausing: 'Still talking? Carry on.',
+      sending: 'Sending what you said',
+      reviewing: 'Check your words',
+      paused: 'Listening is paused',
+    },
+    detail: {
+      locked: 'Your mic is off so you can’t cut in. It opens by itself when they finish.',
+      listeningNamed: 'Your mic is on. Just talk: {{name}} answers after {{seconds}} s of quiet.',
+      listeningUnnamed: 'Your mic is on. Just talk: the answer comes after {{seconds}} s of quiet.',
+      hearing: 'Take your time. Pauses are fine.',
+      pausingNamed: '{{name}} answers after {{seconds}} s of quiet.',
+      pausingUnnamed: 'The answer comes after {{seconds}} s of quiet.',
+      sending: 'Your mic is off while your words are sent.',
+      reviewing: 'Nothing is sent until you choose to send it.',
+      paused: 'Your mic is off. Resume to carry on by voice, or type your reply.',
+      // The last seconds of a turn that is nearly as long as a turn can be.
+      limitLeft: 'This turn has {{seconds}} s left. After that it is sent at your next pause.',
+      limitReached: 'This turn is at its limit. It is sent at your next pause.',
+    },
+    // The visible count of quiet, e.g. "1.4 s / 3 s".
+    timer: {
+      label: 'Quiet time before your words are sent',
+      value: '{{elapsed}} s / {{total}} s',
+    },
+    notice: {
+      notHeard: 'Didn’t catch that. Say it again.',
+      micLost: 'The microphone was disconnected, so what you were saying was not sent. Say it again.',
+      sttUnavailable: 'Speech-to-text is not installed, so listening is paused. Type your reply instead.',
+      // The turn the player was answering failed (the error is shown above the
+      // transcript), so what they said was put in the reply box, not sent.
+      kept: 'The last turn was not saved, so your words were not sent. They are in the reply box: send them when you are ready.',
+      // The character's voice stalled and was given up on.
+      voiceStopped: 'The voice stopped before the reply was finished, so it is your turn. The whole reply is in the transcript.',
+    },
+    mic: {
+      pause: 'Pause listening',
+      resume: 'Resume listening',
+      locked: 'Mic locked',
+      lockedLabelNamed: 'Microphone locked while {{name}} replies',
+      lockedLabelUnnamed: 'Microphone locked during the reply',
+    },
+    sendNow: 'Send now',
+    startOver: 'Start over',
+    // Read out by a screen reader when the turn passes to the other person,
+    // and for the states in which the microphone is off. Nothing is read out
+    // while the microphone is open: the screen reader's voice would be
+    // recorded as the player's words. So the line for the other person's turn
+    // says ahead of time that the microphone opens by itself.
+    announce: {
+      lockedNamed: '{{name}}’s turn. Your microphone is off, and opens by itself when they finish.',
+      lockedUnnamed: 'Their turn. Your microphone is off, and opens by itself when they finish.',
+      sending: 'Sending what you said.',
+      reviewing: 'Check your words before they are sent.',
+      paused: 'Listening is paused. Your microphone is off.',
+    },
+    enable: {
+      title: 'Turn on your mic to talk hands-free',
+      detail: 'After that it opens by itself whenever it is your turn.',
+    },
+    unavailable: 'Hands-free listening does not work in this window, so this conversation uses push-to-talk.',
+    // The controls around the text box.
+    controls: {
+      typeInstead: 'Or type your response…',
+      enableLabel: 'Enable microphone access to talk hands-free',
+      toPushToTalk: 'Hands-free is on. Activate to switch to push-to-talk.',
+      toHandsFree: 'Push-to-talk is on. Activate to switch to hands-free.',
+      settings: 'Listening settings',
+      settingsLabel: 'Listening settings: quiet time and microphone level',
+      waitHint: 'Longer gives you more room to think. Speaking again always starts the count over.',
+    },
+  },
+  // The reply box's microphone, whichever way the player talks
+  // (components/VoiceInput.tsx).
+  voiceInput: {
+    denied: 'Microphone access denied. Allow it in your system’s privacy settings and try again, or type your response below.',
+    tryAgain: 'Try again',
+    // It was unplugged, or the system took it back. The app asks for one again
+    // by itself, at once and whenever a device is plugged in.
+    lost: {
+      title: 'The microphone was disconnected.',
+      notSent: 'What you were saying was not sent.',
+      detail: 'It is switched on again by itself when there is one to use. You can also type your reply.',
+    },
+  },
+  // A scenario's rules, as the brief, the conversation and the debrief show
+  // them (components/ScenarioRules.tsx, components/RulesReport.tsx). The
+  // labels of facts, moves and steps are the scenario's own and arrive from
+  // the engine, as does every figure; these are the words around them.
+  rules: {
+    heading: 'How this is decided',
+    liveHeading: 'What decides this',
+    liveNote: 'Kept by the simulator, turn by turn.',
+    regionLabel: 'How this conversation is decided',
+    showRules: 'Show the rules',
+    facts: 'What you know going in',
+    counts: 'What counts',
+    needed: 'needed',
+    // On the brief: how often something has to be done.
+    times: '{{needed}} times',
+    // During the conversation: how often it has been done so far.
+    progress: '{{count}} of {{needed}}',
+    // Read out by a screen reader before each thing that counts.
+    doneWord: 'Done:',
+    notDoneWord: 'Not yet:',
+    table: {
+      heading: 'On the table',
+      opening: 'Where it starts',
+      // `label` is what is being negotiated, in the scenario's word: price, rent, fee.
+      theirsNamed: '{{name}}’s {{label}}',
+      theirsUnnamed: 'Their {{label}}',
+      yours: 'Your offer',
+      noOffer: 'None yet',
+      target: 'Your target',
+      final: 'Final offer',
+      agreed: 'Agreed',
+    },
+    bill: {
+      heading: 'The bill',
+      menu: 'On the menu',
+      empty: 'Nothing ordered yet.',
+      total: 'Total',
+    },
+    stage: {
+      heading: 'Where you are',
+      position: 'Step {{index}} of {{total}}: {{label}}',
+      steps: 'How it runs',
+      done: 'Every step has been played.',
+    },
+    outcome: {
+      success: 'Decided in your favour',
+      failure: 'Decided against you',
+      missing: 'Still missing:',
+      failedOn: 'What ended it:',
+    },
+    // The debrief's "How this was decided".
+    report: {
+      heading: 'How this was decided',
+      intro:
+        'The simulator kept this record while you talked, turn by turn. The model played the character; it did not keep the score.',
+      noVerdict: 'The conversation ended before the rules reached a verdict.',
+      notDone: 'Not done:',
+      rules: 'The rules',
+      turns: 'Turn by turn',
+      turn: 'Turn {{number}}',
+      youDid: 'You: {{moves}}.',
+      nothingCounted: 'Nothing the rules count.',
+      moves: 'What the rules were looking for',
+      onTurn: 'Turn {{turns}}',
+      onTurns: 'Turns {{turns}}',
+      never: 'Never',
+      neededTimes: 'needed {{needed}} times',
+      hidden: 'not shown while you talked',
+      foundBy: {
+        code: 'Recognised by fixed rules.',
+        model: 'Judged by the model, against a written definition.',
+        either: 'Recognised by fixed rules, or judged by the model.',
+      },
+      figures: 'The figures',
+      opening: 'Opening',
+      steps: 'Steps there were to give',
+      finalOffer: 'Last offer there was',
+      limit: 'Would never go past',
+      endedAt: 'Where it stopped',
+      yourLast: 'Your last offer',
+      leftOnTable: 'Left on the table',
+      keptBack: 'kept back until now',
+      facts: 'The facts',
+      stages: 'The steps',
+      stageSkipped: 'Passed over: what completes it had already been done.',
+      stageNotReached: 'Not reached.',
+      stageDone: 'Completed.',
+      stageOpen: 'Reached, not completed.',
+      stageFromOpening: 'Played from the opening line.',
+      stageFromTurn: 'Played from turn {{turn}}.',
+      stageUnfinished: 'Not completed.',
+    },
+  },
+  // What a session is doing, in plain language rather than the flow-state
+  // identifier (issue #501 §2). Keyed by the identifier itself; `unknown`
+  // covers a state this build does not know about. Mirrors FLOW_STATE_LABELS
+  // in lib/plainLanguage.ts, which is the English copy the screens that are
+  // not on t() yet use.
+  sessionStates: {
+    NotStarted: 'Not started yet',
+    LoadingModel: 'Getting ready',
+    LoadingScenario: 'Getting ready',
+    Briefing: 'Briefing',
+    NpcOpening: 'Opening the conversation',
+    PlayerTurnListening: 'Your turn',
+    PlayerTurnReview: 'Check your message',
+    NpcThinking: 'Writing a reply',
+    NpcSpeaking: 'Speaking',
+    ScenarioEvent: 'Something is changing',
+    DebriefGenerating: 'Preparing your debrief',
+    DebriefReady: 'Debrief ready',
+    Ended: 'Finished',
+    Error: 'Something went wrong',
+    unknown: 'In progress',
+  },
   home: {
     title: 'Conversation Simulator',
     tagline: 'Practice interviews, negotiations, language, and difficult conversations.',
     primaryActions: 'Primary actions',
+    resumeScenario: 'Resume your conversation',
+    // The cards Home opens on. Both editions use them; the demo has its own
+    // heading (demo.conversations).
+    featured: {
+      heading: 'Start a conversation',
+      subheading: 'Good ones to begin with. Each is a real character with their own agenda.',
+      loading: 'Loading conversations…',
+      role: 'You play: {{role}}',
+      language: 'in {{language}}',
+      start: 'Start',
+      startLabel: 'Start {{title}}',
+      seeAll: 'See all {{count}} conversations →',
+    },
+    // The model came with the install: one press, no download, nothing to choose.
+    includedModel: {
+      heading: 'One step and you\'re in',
+      description: 'The AI model is already on your computer. It needs a quick check before first use.',
+      action: 'Get it ready →',
+    },
     yourTraining: 'Your training',
     training: {
       loading: 'Loading…',
@@ -131,16 +456,23 @@ export const en = {
     readDocs: 'Read docs',
     status: {
       heading: 'Status',
-      localRuntime: 'Local runtime',
-      llm: 'LLM',
-      stt: 'STT',
-      tts: 'TTS',
+      // Named in the player's words, not the engine's (issue #501 §2):
+      // 'runtime' is one of the four words the playtest called out, and
+      // 'LLM' / 'STT' / 'TTS' are three acronyms a first-time player has no
+      // way to read. These are the first labels anyone sees — they are on
+      // Home — so the plain names are the only names, at both wording levels.
+      localRuntime: 'AI engine',
+      llm: 'AI model',
+      stt: 'Voice input',
+      tts: 'Voice output',
       networkRequired: 'Network required to play',
       packs: 'Packs',
       checking: 'Checking…',
       ready: 'Ready',
       unavailable: 'Unavailable',
       notInstalled: 'Not installed',
+      // The model is there; the engine that runs it is not.
+      notRunning: 'Not running',
       yes: 'Yes',
       no: 'No',
       noneInstalled: 'None installed',
@@ -158,7 +490,7 @@ export const en = {
     portConflict: {
       title: 'Another app is using a required port',
       message:
-        'Close the conflicting app and restart Conversation Simulator. Port 7355 must be free.',
+        'Close the conflicting app and restart Conversation Simulator. Ports 7355 and 7356 must be free.',
       details: 'Details: {{error}}',
       portTroubleshooting: 'Port conflict guide',
       reportIssue: 'Report an issue',
@@ -166,6 +498,13 @@ export const en = {
     lastError: {
       message: 'Last error: {{error}}',
       reportIssue: 'Report an issue',
+    },
+    // The engine that runs the model could not start, or has died. Shown
+    // above the conversations, with what the engine says about it.
+    engineFailed: {
+      title: 'The AI engine is not running',
+      start: 'Start it again',
+      starting: 'Starting…',
     },
     recovery: {
       restartEngine: 'Restart conversation engine',
@@ -227,10 +566,89 @@ export const en = {
         "Transcripts will not be saved. This session's conversation cannot be exported or searched after it ends.",
       notSavedWarning: 'Not saved — transcript will be lost when this session ends.',
     },
-    runtime: {
-      heading: 'Runtime',
+    // Plain-language reply pacing (issue #501 §1): "make the model respond
+    // faster" was not an exposed concept anywhere in Settings.
+    replySpeed: {
+      heading: 'Reply speed',
       description:
-        'Select the active AI provider and model. Advanced knobs are hidden by default.',
+        'How much the other person writes each turn. Shorter replies arrive sooner, because your computer writes them one word at a time.',
+      label: 'Reply speed',
+      saving: 'Saving…',
+      saved: 'Saved. Your next message uses the new speed.',
+      noRestart: 'Takes effect on your next message — nothing to restart.',
+      biggerWin:
+        'Still slow? A smaller model is the biggest change you can make.',
+      biggerWinLink: 'Choose a model →',
+      fast: {
+        label: 'Quick replies',
+        detail: 'Shortest answers, least waiting',
+      },
+      balanced: {
+        label: 'Balanced',
+        detail: 'The scenario’s own pacing',
+      },
+      detailed: {
+        label: 'Fuller replies',
+        detail: 'Longer answers, more waiting',
+      },
+    },
+    // Graphics card or processor (issue #531). In every edition: the demo's
+    // first reply is where the card matters most.
+    graphicsCard: {
+      heading: 'Graphics card',
+      description:
+        'Replies arrive much sooner when your graphics card does the work. The app uses it by itself when it can.',
+      choiceLabel: 'What writes the replies',
+      statusGpu: 'Your graphics card is writing the replies ({{device}}).',
+      statusGpuUnnamed: 'Your graphics card is writing the replies.',
+      statusMetal: 'Your Mac’s graphics chip is writing the replies.',
+      statusCpu: 'Your processor is writing the replies.',
+      statusCpuNoCard:
+        'Your processor is writing the replies. The app found no separate graphics card it can use on this computer.',
+      statusCpuAfterFailure:
+        'Your processor is writing the replies. Your graphics card stopped working with the app, so the app switched to the processor.',
+      statusNotRunning: 'The AI model is not running yet. It uses this choice when it starts.',
+      processorOnlyBuild: 'This version of the app runs the AI model on your processor.',
+      auto: {
+        label: 'Automatic',
+        detail: 'The graphics card when it works, otherwise the processor',
+      },
+      vulkan: {
+        label: 'Graphics card',
+        detail: 'Use the graphics card, even a built-in one',
+      },
+      cpu: {
+        label: 'Processor only',
+        detail: 'Slower, but never touches the graphics driver',
+      },
+      applying: 'Restarting the AI model…',
+      applied: 'Done. The AI model has restarted with your choice.',
+      saved: 'Saved. The AI model uses this the next time it starts.',
+      retry: 'Try the graphics card again',
+      retrying: 'Trying the graphics card…',
+      retryWorked: 'It worked: your graphics card is writing the replies again.',
+      retryFailed:
+        'The graphics card still did not work, so the processor is writing the replies. Updating your graphics driver may help.',
+      retryLater: 'The app will try the graphics card the next time the AI model starts.',
+    },
+    // The buffer between player-facing and technical language (issue #501 §2).
+    wording: {
+      heading: 'Wording',
+      description:
+        'How much of the machinery the app shows you. Plain wording hides session ids, internal state names and event flags; technical wording puts them back.',
+      plain: {
+        label: 'Plain wording',
+        detail: 'Everyday language only',
+      },
+      technical: {
+        label: 'Technical wording',
+        detail: 'Show ids, states and flags',
+      },
+    },
+    runtime: {
+      heading: 'AI engine',
+      description:
+        'Which AI model answers as the other person. Technical knobs are hidden by default.',
       openModelManagerLink: 'Open model manager →',
       openModelManagerLabel: 'Open model manager',
     },
@@ -239,6 +657,24 @@ export const en = {
       cacheLabel: 'Cache TTS audio locally',
       cacheDescription:
         'Caching generated speech speeds up repeated phrases. Cached audio stays on your device and is never shared.',
+      // Under "Voice readiness", when the voice-activity model is missing.
+      vadNotNeeded:
+        'Not needed. A hands-free conversation listens by loudness, and the noise calibration of the microphone works without it.',
+    },
+    // How the player talks (components/TalkingSettings.tsx): the hands-free
+    // wait, and checking a spoken line before it is sent. Inside "Voice
+    // output" in the full app; a section of its own in the demo, whose
+    // Settings has no voice panel.
+    talking: {
+      heading: 'Talking',
+      waitLabel: 'Quiet time before your words are sent',
+      waitOption: '{{seconds}} seconds',
+      waitOptionRecommended: '{{seconds}} seconds (recommended)',
+      waitHelp:
+        'In a hands-free conversation your words are sent once you have been quiet for this long. A timer on screen counts it, and speaking again starts the count over, so a pause to think does not end your turn.',
+      reviewLabel: 'Check my words before sending',
+      reviewHelp:
+        'Shows what was heard so you can correct it before it is sent. Off by default: what you say is sent as it was heard, in hands-free and push-to-talk alike.',
     },
     steamCloud: {
       heading: 'Steam Cloud sync',
@@ -308,12 +744,15 @@ export const en = {
     },
     sessions: {
       heading: 'Your sessions',
-      description: 'Export a session as JSON or delete it permanently.',
+      description:
+        'Pick up an unfinished conversation, export a session as JSON, or delete one permanently.',
       loadError: 'Could not load sessions.',
       deleteError: 'Failed to delete session.',
       exportError: 'Failed to export session.',
       loading: 'Loading…',
       noSessions: 'No sessions yet.',
+      resume: 'Resume',
+      resumeLabel: 'Resume session {{id}}',
       export: 'Export',
       exportLabel: 'Export session {{id}}',
       delete: 'Delete',
@@ -368,10 +807,20 @@ export const en = {
           "Everyone you'll talk to here arrives mid-life: stakes, moods, and goals that have nothing to do with you. Nothing you say is reflected back. You get somewhere by figuring out what they care about — and working within it.",
       },
       setMeUp: {
+        bundledDescription: 'The AI model ({{size}} GB, {{license}}) is included. Checks it and starts it. Works offline.',
         title: 'Set me up',
         description: 'Downloads the AI model ({{size}} GB, {{license}}). Works offline afterwards.',
-        descriptionLoading: 'Downloads the recommended AI model. Works offline afterwards.',
+        // Until the app knows whether the model came with the install.
+        descriptionLoading: 'Gets the AI model ready. Works offline afterwards.',
         badge: 'Recommended',
+      },
+      // Voice offered with the first download, so the first conversation can
+      // be spoken: talking out loud is the point of the thing.
+      voiceOffer: {
+        label: 'Include voice: talk out loud and hear the replies',
+        size: '+{{size}}',
+        bundledNote: 'An optional download, so your first conversation can be spoken. Works offline afterwards.',
+        note: 'Downloads alongside, so your first conversation can be spoken. Works offline afterwards.',
       },
       privacy: {
         summary: '🔒 Everything stays on this machine.',
@@ -395,6 +844,24 @@ export const en = {
       oneIssue: 'One thing needs your attention before setup can continue.',
       manyIssues: '{{count}} things need your attention before setup can continue.',
     },
+    choose: {
+      // The recommended model in a store build: on the computer since the install.
+      included: {
+        heading: 'Use the model that came with the app',
+        description: 'It is already on your computer. Nothing is downloaded: the app checks the file and starts it.',
+        action: 'Get it ready',
+      },
+      inUse: {
+        heading: 'Recommended model',
+        status: 'Installed and ready',
+      },
+    },
+    confirmInstall: {
+      bundled: 'This model came with the app. Nothing is downloaded: the app checks the file and starts it.',
+      savesTo: 'Saves to',
+      storagePath: 'Storage path',
+      fileName: 'File name',
+    },
     installing: {
       whileHeading: 'While that downloads…',
       promiseHeading: "You're about to meet someone with their own agenda.",
@@ -417,6 +884,15 @@ export const en = {
       },
       missionsHeading: 'Your first missions',
       missionRole: 'You play: {{role}}',
+      voice: {
+        label: 'Voice',
+        downloading: 'Downloading: {{done}} of {{total}}',
+        checking: 'Checking it runs on this computer…',
+        ready: 'Ready. In a conversation you can just talk: your mic opens when it is your turn.',
+        failed: 'Voice could not be installed: {{reason}} You can add it later from any conversation’s brief.',
+        offer: 'Want to talk out loud? Add voice ({{size}}) while you wait.',
+        add: 'Add voice',
+      },
     },
     remediation: {
       details: 'Details',
@@ -463,6 +939,8 @@ export const en = {
       ariaLabel: 'Conversation transcript',
       transcriptOnlyNotice: 'Debrief generation failed. Showing transcript only.',
       turn: 'Turn {{number}}',
+      opening: 'Opening',
+      moodLabel: 'Mood:',
       you: 'You',
       npc: 'NPC',
       goToTurn: 'Go to turn {{number}}',

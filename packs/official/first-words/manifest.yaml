@@ -5,7 +5,7 @@
 schema_version: "0.1"
 pack_id: tutorial.first_words
 name: First Words (Tutorial)
-version: 1.0.0
+version: 1.0.1
 description: >-
   A 3-5 minute scripted tutorial that teaches the app's grammar before any
   model is downloaded. Alex Chen walks you through state meters, scenario

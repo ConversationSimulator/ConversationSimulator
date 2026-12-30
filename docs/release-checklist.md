@@ -2,7 +2,7 @@
 # Release checklist
 
 This checklist covers every step a maintainer must complete before tagging a
-release.  It is split into three parts:
+release, and what tagging sets off.  The gates are split into three parts:
 
 - **Part A — CI gates** (automated, no model downloads): must be green before
   any manual step begins.
@@ -16,6 +16,31 @@ Read Part A results in GitHub Actions before you touch Part B or Part C.
 > **MVP release gate:** The release **cannot** be tagged as MVP unless every
 > acceptance checklist under `docs/acceptance/` shows PASS (or a documented,
 > maintainer-approved exception) in addition to Parts A and B below.
+
+---
+
+## Releasing
+
+What happens in this repository is short:
+
+1. **Notes and versions.** Add the new version's section to `RELEASE_NOTES.md`
+   under the heading `# Conversation Simulator vX.Y.Z — Release Notes`. On a
+   minor bump, re-verify the docs pages and re-stamp their `verified_against`
+   version (`bash scripts/check-docs-freshness.sh vX.Y.Z` says which).
+2. **Gates.** Get Parts A to C below green on the commit to be released.
+3. **Tag.** Push the tag `vX.Y.Z` on that commit.
+4. **The Release workflow publishes the release.** On the pushed tag,
+   `.github/workflows/release.yml` runs the smoke check, the Tauri version
+   check and the docs freshness check, then publishes the GitHub release with
+   that version's notes. A tag with a pre-release suffix (`vX.Y.Z-rc.1`) is
+   published as a pre-release. No binaries are attached.
+
+Everything after that happens in the studio's publishing pipeline, which
+starts from the published release: it builds the installers from the tag,
+signs and notarises them, stages them in the stores and promotes a build to
+players. None of that pipeline, and no store or signing credential, is held in
+this repository. Parts E to J below are run against the build that pipeline
+stages.
 
 ---
 
@@ -35,28 +60,8 @@ intend to tag.
 
 | Job | Depends on | What it does |
 |---|---|---|
-| `validate` | — | Smoke check |
-| `build-desktop` | `validate` | Cross-platform Tauri builds (macOS, Linux, Windows) |
-| `release` | `build-desktop` | Publishes GitHub release; updates beta-channel updater manifest |
-| `steam` | `release` | Stages the build to Steam and sets `beta` live — **pauses for `steam-release` environment approval** |
-| `defender-scan` | `build-desktop`, `release` | Uploads signed Windows build to Azure; Defender for Storage scans on upload; appends scan note to release — **runs in parallel with `steam`** |
-
-> **Defender scan and Steam approval sequence:** `defender-scan` runs in
-> parallel with the `steam` job. The `steam-release` environment approval gate
-> is the human moment to glance at the Defender verdict in the release notes
-> before clicking **Approve** for Steam go-live. If the `defender-scan` job
-> has not yet finished when the Steam approval dialog appears, wait for it —
-> a clean Defender verdict should precede Steam beta publication.
->
-> If the six `AZURE_*` org secrets are not configured, `defender-scan` emits a
-> `::warning` and exits cleanly; release and Steam are unaffected.
-> See `publishing/WINDOWS_MALWARE_SCANNING.md` for secret setup.
-
-> **Steam step:** After pushing a tag, the `steam` job appears in Actions →
-> Release and waits for a required reviewer to click **Approve** before any
-> Steam credential is used. Approving uploads all three depots and sets the
-> `beta` branch live. If Steam secrets are not yet configured, the job emits an
-> INFO and completes without uploading — the release remains green.
+| `validate` | — | Smoke check; Tauri crate and npm package on the same major.minor (`scripts/check-tauri-versions.sh`, which `tauri build` would otherwise fail on); docs freshness for the tag's minor |
+| `release` | `validate` | Publishes the GitHub release notes, no binaries: the tag's own section of `RELEASE_NOTES.md`, or keeps a release already made in the GitHub UI as it is |
 
 **CI-subset subsystems (no model downloads, fake runtime):**
 
@@ -74,8 +79,8 @@ intend to tag.
 - [ ] `[web]` — Web frontend typecheck passes
 
 > **Note:** `[artifact-inspect]` skips in CI (no build artifact available).  It
-> runs automatically as part of the Steam deploy workflow, and can be triggered
-> manually via `--full` mode — see Part F below.
+> runs in the studio's publishing pipeline against the built depots, and can be
+> triggered manually via `--full` mode — see Part F below.
 
 If any CI gate is red, **do not proceed to Part B** — fix the failure first.
 
@@ -179,7 +184,7 @@ In the browser, navigate to **Settings**, find the **Runtime** section, and clic
 
 **Real-model smoke** (optional, requires adequate hardware):
 
-- [ ] Download the **Qwen3 4B Instruct Q4_K_M** starter model (≈2.6 GB)
+- [ ] Download the **Qwen3 4B Instruct 2507 Q4_K_M** starter model (≈2.6 GB)
 - [ ] SHA-256 checksum verified by the app after download
 - [ ] Model status changes to `"loaded"` after checksum passes
 - [ ] Record model filename and size in the smoke log
@@ -258,6 +263,10 @@ python -m pytest tests/test_voice_smoke.py -v
 - [ ] STT returns a non-empty transcript for a real audio recording
 - [ ] TTS returns audio chunks with a non-null `cache_path`
 - [ ] Push-to-talk voice input works via the web UI (manual, requires microphone)
+- [ ] Hands-free voice holds a whole conversation with a real microphone, once on
+      speakers and once on a headset ([test script](voice-smoke-tests.md#hands-free-test-script)):
+      nothing is pressed, the first word of each answer is heard, and the other
+      person's voice is never taken for the player's
 
 ### B.11 Steam Cloud sync verification
 
@@ -275,10 +284,10 @@ Manager.  Wait 5 seconds for the debounce to flush, then close the app.
 cat "$HOME/Library/Application Support/com.outrightmental.convsim/steam_cloud_settings.json"
 
 # Linux / Steam Deck
-cat "$HOME/.local/share/convsim/steam_cloud_settings.json"
+cat "$HOME/.local/share/com.outrightmental.convsim/steam_cloud_settings.json"
 
 # Windows (PowerShell)
-type "$env:LOCALAPPDATA\outrightmental\convsim\steam_cloud_settings.json"
+type "$env:LOCALAPPDATA\com.outrightmental.convsim\steam_cloud_settings.json"
 ```
 
 - [ ] File exists at the data root (not inside `db/`, `logs/`, or any other subdirectory)
@@ -364,7 +373,6 @@ Mark which platforms were manually tested for this release.
 | Platform | Source / dev | Desktop build | Tester | Date |
 |---|---|---|---|---|
 | macOS (Apple Silicon) | ☐ | ☐ | | |
-| macOS (Intel) | ☐ | ☐ | | |
 | Linux x86_64 | ☐ | ☐ | | |
 | Windows x86_64 | ☐ | ☐ | | |
 
@@ -408,7 +416,7 @@ On first launch, the Model Manager wizard should appear automatically.
   model name, source URL, license, download size, SHA-256 checksum,
   destination path on disk
 - [ ] Download button is inactive until the player confirms disclosure
-- [ ] Destination path shown is under `%LOCALAPPDATA%\outrightmental\convsim\models\`
+- [ ] Destination path shown is under `%LOCALAPPDATA%\com.outrightmental.convsim\models\`
   (not under `%USERPROFILE%\.convsim\` — that would indicate a stale migration)
 - [ ] Download completes, SHA-256 is verified, model status changes to `loaded`
 
@@ -416,14 +424,15 @@ On first launch, the Model Manager wizard should appear automatically.
 
 Select **Job Interview Basics → Behavioral Interview** and run a session.
 
-- [ ] Scenario library loads and all five official packs are listed
-  (Job Interview Basics, Everyday Negotiation, Language Café,
-  Difficult Conversations, Dating — Confidence & Boundaries)
+- [ ] Scenario library loads and every pack under `packs/official/` is listed
+  (the official scenario packs and the First Words tutorial)
 - [ ] Session starts without errors; NPC opening line is delivered
 - [ ] Player can submit a text turn; NPC responds with no timeout error (a CPU-only turn can take several minutes — the app waits for it)
 - [ ] Session ends cleanly via the Stop / End Session button
 - [ ] Debrief screen loads with rubric scores and an export option
-- [ ] Exporting the transcript saves a file to `%LOCALAPPDATA%\outrightmental\convsim\exports\`
+- [ ] On the debrief, *Export session JSON* downloads `session-<id>.json` and *Export transcript (Markdown)* downloads
+  `session-<id>-transcript.md`
+  (convsim-core writes nothing to the data folder's `exports\`)
 
 ### E.4 Log verification
 
@@ -431,10 +440,10 @@ After running a session, confirm logs are written to the expected location.
 
 ```powershell
 # Expected location (platform-native, not the old ~/.convsim path)
-Get-ChildItem "$env:LOCALAPPDATA\outrightmental\convsim\logs\"
+Get-ChildItem "$env:LOCALAPPDATA\com.outrightmental.convsim\logs\"
 ```
 
-- [ ] Log files are present in `%LOCALAPPDATA%\outrightmental\convsim\logs\`
+- [ ] Log files are present in `%LOCALAPPDATA%\com.outrightmental.convsim\logs\`
 - [ ] Logs contain no API keys, tokens, or PII
 - [ ] No log files exist under `%USERPROFILE%\.convsim\` on a fresh install
   (if they do, it indicates the migration from a prior alpha install occurred —
@@ -447,11 +456,11 @@ Uninstall via **Steam → right-click → Manage → Uninstall**.
 
 - [ ] Uninstall completes without errors
 - [ ] The Steam library directory for the app is removed
-- [ ] User data under `%LOCALAPPDATA%\outrightmental\convsim\` is **preserved**
-  (session history, downloaded models, exported transcripts must survive an
+- [ ] User data under `%LOCALAPPDATA%\com.outrightmental.convsim\` is **preserved**
+  (session history and downloaded models must survive an
   uninstall — Steam uninstallers must not touch `%LOCALAPPDATA%`)
 - [ ] Downloaded model weights are still present at
-  `%LOCALAPPDATA%\outrightmental\convsim\models\` after uninstall
+  `%LOCALAPPDATA%\com.outrightmental.convsim\models\` after uninstall
 
 ### E.6 Reinstall behavior
 
@@ -466,13 +475,10 @@ Reinstall the app from Steam after the E.5 uninstall.
 
 ### E.7 Depot content audit (pre-submission)
 
-Before submitting the depot to Valve, run the audit locally:
+The studio's publishing pipeline audits each depot before it is uploaded.
+Confirm its result for this build:
 
-```powershell
-.\scripts\depot-audit.ps1 steam-content\windows
-```
-
-- [ ] Exits 0 (no violations)
+- [ ] The audit reported no violations
 - [ ] No `.gguf`, `.bin`, `.safetensors`, `.pt`, `.pth`, or `.ckpt` files in the depot
 - [ ] No `.env`, `__pycache__\`, or `.venv\` directories in the depot
 - [ ] Installer is Authenticode-signed (verify with `signtool.exe verify /pa /v <file>`)
@@ -484,7 +490,7 @@ adapter) after the model has been downloaded and verified, then start a session.
 
 - [ ] Session starts and runs normally with no network connection
 - [ ] No error or network-related warning appears in the UI
-- [ ] Push-to-talk (if voice is enabled) still functions locally
+- [ ] Hands-free voice and push-to-talk (if voice is enabled) still function locally
 - [ ] Reconnecting the network does not trigger any sync or phone-home behavior
 
 ### E.9 Privacy controls
@@ -493,7 +499,7 @@ Navigate to **Settings → Privacy** (or the Privacy section of Settings).
 
 - [ ] Transcript history view is accessible and lists the sessions played above
 - [ ] "Clear all local data" button is present and functional
-- [ ] Local data path (`%LOCALAPPDATA%\outrightmental\convsim\`) is displayed in the UI
+- [ ] Local data path (`%LOCALAPPDATA%\com.outrightmental.convsim\`) is displayed in the UI
 - [ ] Clearing data removes all sessions from the session library without requiring
   file-manager navigation
 - [ ] After clearing, `GET /api/health` shows `privacy.telemetry_enabled: false`
@@ -516,7 +522,7 @@ Navigate to **Settings → Support** (or the Help / Support screen).
 
 - [ ] Log directory path is shown or linked in the UI
 - [ ] User can copy the log path without file-manager navigation
-- [ ] Opening the log directory via the UI shows `%LOCALAPPDATA%\outrightmental\convsim\logs\`
+- [ ] Opening the log directory via the UI shows `%LOCALAPPDATA%\com.outrightmental.convsim\logs\`
 - [ ] Log files contain startup events and session lifecycle info with no raw
   conversation text or NPC responses
 
@@ -629,23 +635,27 @@ Invoke-RestMethod http://127.0.0.1:7355/api/health | ConvertTo-Json
 - [ ] `GET /api/health` returns `{"status": "ok", ...}`
 - [ ] No terminal window visible (sidecar runs as hidden child process)
 
-### F.4 Scripted text playthrough (fake runtime)
+### F.4 Before a model is set up
 
-With no real model installed, the app should fall back to the fake runtime.
+With no model set up, the app offers the step that is missing and starts no
+conversation. The scripted playthrough on the fake runtime is automated
+(`tests/e2e/test_scripted_playthrough.py`).
 
-In the desktop app:
+In the desktop app, on a fresh profile, click **Set me up** and then **Cancel
+and go home**:
 
 - [ ] Home screen loads without console errors
+- [ ] Home starts with the missing step: **One step and you're in** in a build
+      that includes the model, **No model configured** in one that does not
 - [ ] At least one official pack is listed in the Scenarios library
 - [ ] `behavioral_interview` scenario is present
-- [ ] Starting a session delivers an NPC opening line (fake runtime response)
-- [ ] Three scripted player turns complete without error
-- [ ] Session ends cleanly via the Stop / End Session button
-- [ ] Debrief screen loads with rubric scores and export option
+- [ ] Its brief says **Cannot start yet** and **Start conversation** is greyed out
+- [ ] In a build that includes the model, **Get it ready →** finishes setup and
+      returns to Home, and the brief then says **Ready to start**
 
 ### F.5 Scripted text playthrough (real model — optional)
 
-Requires the **Qwen3 4B Instruct Q4_K_M** starter model (≈2.6 GB) to be
+Requires the **Qwen3 4B Instruct 2507 Q4_K_M** starter model (≈2.6 GB) to be
 downloaded and verified via the in-app Model Manager.
 
 - [ ] First-run Model Manager wizard appeared before the scenario library
@@ -678,8 +688,8 @@ Run this checklist on a **clean macOS machine** (fresh Steam library, no prior
 Conversation Simulator data) before declaring the macOS Stage 3 gate open.
 It is the macOS equivalent of Part E.
 
-Minimum hardware: macOS 14 Sonoma or newer, Apple Silicon (arm64) or Intel
-(x86-64).  See `docs/platform-notes.md` for system requirements.
+Minimum hardware: macOS 14 Sonoma or newer, Apple Silicon (arm64); the Steam
+build has no Intel slice (#563).  See `docs/platform-notes.md` for system requirements.
 
 ### G.1 Gatekeeper and notarization
 
@@ -694,47 +704,6 @@ profile where the app has never been opened before.
 - [ ] `codesign --verify --deep --strict "ConversationSimulator.app"` exits 0
 - [ ] No persistent security exception in System Settings → Privacy & Security
   is required after first launch
-
-#### G.1a `.app.tar.gz` round-trip signature preservation (one-time per release)
-
-Verifies that the signature and stapled ticket survive the `.app.tar.gz`
-packaging step in `release.yml` and the extraction step in `steam-deploy.yml`.
-Run this once per release on a macOS machine **before** declaring G3-01 closed.
-
-```bash
-# Download the .app.tar.gz from the GitHub release page (or from release-artifacts/).
-# Replace <tag> with the release tag, e.g. v0.1.0.
-gh release download <tag> --pattern "*.app.tar.gz" --dir /tmp/convsim-roundtrip/
-
-# Extract the .app bundle.
-mkdir -p /tmp/convsim-roundtrip/app
-tar -xzf /tmp/convsim-roundtrip/*.app.tar.gz -C /tmp/convsim-roundtrip/app/
-
-APP="$(find /tmp/convsim-roundtrip/app -maxdepth 1 -name '*.app' | head -n1)"
-
-# Verify Gatekeeper still accepts the bundle after the tar round-trip.
-spctl --assess --type execute --verbose "$APP"
-# Expected: ConversationSimulator.app: accepted
-#           source=Notarized Developer ID
-
-# Confirm the stapled ticket survives (offline check — no Apple CDN required).
-xcrun stapler validate "$APP"
-# Expected: The validate action worked!
-
-# Confirm the deep signature is intact.
-codesign --verify --deep --strict --verbose=2 "$APP"
-```
-
-- [ ] `spctl --assess` prints `accepted` with `source=Notarized Developer ID`
-- [ ] `xcrun stapler validate` prints `The validate action worked!`
-- [ ] `codesign --verify --deep --strict` exits 0
-- [ ] Record the tester name, macOS version, and date in the smoke log below
-
-> **Why this matters:** `tar` with `bsdtar` on macOS preserves extended
-> attributes (where the stapled ticket lives) and resource forks.  A Linux
-> `tar` used in the release or deploy workflow could strip them, causing
-> Gatekeeper to reject the installed build even though the CI verify step passed
-> on the runner before packaging.
 
 ### G.2 Fresh install from Steam
 
@@ -758,13 +727,14 @@ codesign --verify --deep --strict --verbose=2 "$APP"
 
 Select **Job Interview Basics → Behavioral Interview** and run a session.
 
-- [ ] Scenario library loads and all five official packs are listed
+- [ ] Scenario library loads and every pack under `packs/official/` is listed
 - [ ] Session starts without errors; NPC opening line is delivered
 - [ ] Player can submit a text turn; NPC responds with no timeout error (a CPU-only turn can take several minutes — the app waits for it)
 - [ ] Session ends cleanly via the Stop / End Session button
 - [ ] Debrief screen loads with rubric scores and an export option
-- [ ] Exporting the transcript saves a file under
-  `~/Library/Application Support/com.outrightmental.convsim/exports/`
+- [ ] On the debrief, *Export session JSON* downloads `session-<id>.json` and *Export transcript (Markdown)* downloads
+  `session-<id>-transcript.md`
+  (convsim-core writes nothing to the data folder's `exports/`)
 
 ### G.5 Offline play after model download
 
@@ -871,9 +841,9 @@ ldd --version | head -1
 
 - [ ] Tauri window opens and displays the home screen
 - [ ] No terminal window visible (convsim-core runs as hidden child process)
-- [ ] `~/.local/share/convsim/` (or `$XDG_DATA_HOME/convsim` when `XDG_DATA_HOME`
-  is set) is created on first launch (platform-native data directory; confirm in
-  startup log)
+- [ ] `~/.local/share/com.outrightmental.convsim/` (or
+  `$XDG_DATA_HOME/com.outrightmental.convsim/` when `XDG_DATA_HOME` is set) is
+  created on first launch (platform-native data directory; confirm in startup log)
 
 ### H.3 First-run model wizard
 
@@ -881,18 +851,20 @@ ldd --version | head -1
 - [ ] All six mandatory disclosure fields visible (name, source, license, size,
   SHA-256, destination path)
 - [ ] Download button inactive until disclosure confirmed
-- [ ] Destination path shown is under `~/.local/share/convsim/models/`
+- [ ] Destination path shown is under `~/.local/share/com.outrightmental.convsim/models/`
 - [ ] Download completes; SHA-256 verified; model status changes to `loaded`
 
 ### H.4 Text scenario and debrief
 
 Select **Job Interview Basics → Behavioral Interview** and run a session.
 
-- [ ] All five official packs listed in the scenario library
+- [ ] Every pack under `packs/official/` listed in the scenario library
 - [ ] Session starts; NPC opening line delivered
 - [ ] Player text turn submitted; NPC responds with no timeout error (a CPU-only turn can take several minutes)
 - [ ] Session ends cleanly; debrief screen loads with rubric scores and export option
-- [ ] Exported transcript saved under `~/.local/share/convsim/exports/`
+- [ ] On the debrief, *Export session JSON* downloads `session-<id>.json` and *Export transcript (Markdown)* downloads
+  `session-<id>-transcript.md`
+  (convsim-core writes nothing to the data folder's `exports/`)
 
 ### H.5 Offline play after model download
 
@@ -926,7 +898,7 @@ See **Part B.11** for the full Steam Cloud sync verification procedure.
 Navigate to **Settings → Support**.
 
 - [ ] Log directory path shown or linked in the UI
-- [ ] Opening via the UI confirms logs in `~/.local/share/convsim/logs/`
+- [ ] Opening via the UI confirms logs in `~/.local/share/com.outrightmental.convsim/logs/`
 - [ ] Log files contain diagnostic context with no raw conversation text
 
 ### H.9 Achievements, stats, and rich presence (if included in build)
@@ -943,7 +915,7 @@ Navigate to **Settings → Support**.
 ### H.10 Log verification
 
 ```bash
-ls -la ~/.local/share/convsim/logs/
+ls -la ~/.local/share/com.outrightmental.convsim/logs/
 ```
 
 - [ ] Log files present
@@ -1032,9 +1004,9 @@ Navigate to **Settings → Privacy** and **Settings → Support** via controller
 
 ```bash
 # In Desktop Mode — Konsole:
-cat "$HOME/.local/share/convsim/steam_cloud_settings.json"
+cat "$HOME/.local/share/com.outrightmental.convsim/steam_cloud_settings.json"
 for d in data db logs models/llm packs exports cache crashes; do
-    echo "$d: $(ls "$HOME/.local/share/convsim/$d/.nosteamcloudpath" 2>/dev/null \
+    echo "$d: $(ls "$HOME/.local/share/com.outrightmental.convsim/$d/.nosteamcloudpath" 2>/dev/null \
       && echo PRESENT || echo MISSING)"
 done
 ```
@@ -1070,7 +1042,7 @@ These items are required for Valve to grant the Verified tier (G4-02).
 - [ ] No required action hidden behind a mouse-only hover state
 - [ ] All text readable at 1280×800 from couch distance without zooming
 - [ ] Every interactive element had a visible focus ring during controller navigation
-- [ ] Default controller config (`steam/controller_config.vdf`) loaded automatically
+- [ ] Default controller config loaded automatically
   (confirm via Steam Input overlay)
 - [ ] Push-to-talk (R1) does not conflict with Steam overlay (Shift+Tab)
 - [ ] App exits cleanly and returns to the Steam library home
@@ -1094,19 +1066,21 @@ be on each required platform.
 |----------|-----------------|--------|
 | Windows 10 / 11 (x86-64) | ≥ 2 | TBD |
 | macOS — Apple Silicon | ≥ 1 | TBD |
-| macOS — Intel | ≥ 1 | TBD |
 | Linux (x86-64) | ≥ 1 | TBD |
 | Steam Deck (SteamOS 3.x, Gaming Mode) | ≥ 1 | TBD for G4-02 |
 
 ### J.2 Platform-specific blocker tracking
 
 Any session-ending bug, data-loss bug, or privacy regression found during Parts
-E, G, H, or I must be filed as a GitHub issue with the label `beta-testing`
-before the gate can be declared.
+E, G, H, or I must be filed as a GitHub issue before the gate can be declared:
+Type **Bug**, label `area:steam`, Priority **P0 — blocker**.
 
-Use the label `platform:windows`, `platform:macos`, `platform:linux`, or
-`platform:steam-deck` to identify the affected platform.  Child issues should
-reference this issue as a blocker.
+Name the affected platform — Windows, macOS, Linux, or Steam Deck — in the
+issue title and in the template's build-and-environment field.  There are no
+`platform:*` labels; the declared label set is in
+[`.github/project-structure.yml`](../.github/project-structure.yml) and adding
+to it is a change to that file, not a launch-day improvisation.  Child issues
+should reference this issue as a blocker.
 
 - [ ] All session-ending, data-loss, and privacy-regression bugs are filed
 - [ ] All filed blockers are either closed or have a documented maintainer waiver
@@ -1125,126 +1099,14 @@ attached to the release issue before the Stage 3 gate is declared open.
 
 ---
 
-## Part K — Steam release dress rehearsal
+## After the tag — the studio's publishing pipeline
 
-Run this section for the **first `vX.Y.Z-rc.1`** (or next release candidate)
-tag that exercises the entire pipeline end-to-end: build → sign (Win
-Authenticode + Defender scan, macOS Developer ID + notarize + staple) → GitHub
-release → gated Steam upload → `beta` live on App 4963030.  This is the Stage 3
-gate rehearsal required by `docs/steam-mvp-scope.md`.
-
-Complete this section **once per rehearsal run**.  Any failure must be filed as
-a new GitHub issue (no blocking-by — it is by definition the new critical path)
-before the Stage 3 gate can be declared PASS.
-
-### K.1 Pipeline observation (GitHub Actions)
-
-Open the Actions run for the rehearsal tag and confirm each item.
-
-**Build chain:**
-- [ ] Tag push → `validate` → `build-desktop` (macOS-aarch64, Linux-x86_64, Windows-x86_64) — all three matrix jobs green
-- [ ] Signing enforcement step: no `ERROR:` lines on any platform (secrets present for `v*` tag)
-
-**Windows signing and scanning:**
-- [ ] Authenticode signing step log shows all `.exe` / `.msi` installers signed successfully
-- [ ] Authenticode verification step shows `signtool verify /pa` exits 0 for all installers
-- [ ] VirusTotal scan record artifact uploaded; analysis URLs recorded (non-blocking, informational)
-- [ ] Local Defender scan record artifact uploaded; **local Defender verdict: clean** for all installers
-- [ ] `defender-scan` job green — `<tag>-signed-build.zip` uploaded to Azure scan container
-- [ ] `🛡️ Microsoft Defender Malware Scan` note present in the GitHub release body (with portal link)
-- [ ] Azure portal / Defender for Cloud shows **no security alert** for the uploaded blob (clean verdict) — check before approving Steam go-live (see `publishing/WINDOWS_MALWARE_SCANNING.md`)
-
-**macOS signing and notarization:**
-- [ ] `codesign --verify --deep --strict` exits 0 — no `ERROR:` lines
-- [ ] Hardened Runtime entitlement verification shows all five entitlements present — no `ERROR: expected entitlement … missing` lines
-- [ ] `spctl --assess` exits 0 and prints `accepted` — **no `SKIP` or `INFO` line** (notarisation secrets present)
-- [ ] `xcrun stapler validate` exits 0 — **no `SKIP` line** (stapled ticket present)
-- [ ] `Gate G3-01 macOS criterion met` confirmation line present in the step log
-
-**Updater manifest:**
-- [ ] Updater artifacts signed: `.sig` files present for macOS `.app.tar.gz`, Linux `.AppImage`, and Windows `.exe`
-- [ ] `latest.json` generated and uploaded to the versioned GitHub release
-- [ ] Beta-channel release updated with new `latest.json`
-
-**Steam deploy:**
-- [ ] Steam Deploy workflow triggered manually with `set_live_branch = beta`
-- [ ] Job pauses at `steam-release` environment approval gate — no credentials exposed before approval
-- [ ] **Refusal test** (decline once): workflow exits cleanly; no secret is printed; re-trigger works
-- [ ] Approval granted → `steamcmd +run_app_build` completes without error
-- [ ] `steam-build/output/` log files confirm successful upload
-
-### K.2 Steamworks verification
-
-After the Steam deploy workflow completes with `set_live_branch = beta`:
-
-- [ ] Steamworks → App Admin → Builds: new build visible on the `beta` branch
-- [ ] Build description matches the release tag (e.g. "Conversation Simulator v0.1.0-rc.1")
-- [ ] Depot file counts are **non-zero for all three platforms** (Windows, macOS, Linux) — **App 4963030**, three depots
-- [ ] Steamworks → Builds → [build row] → View Manifest: version field equals the tag (without `v` prefix)
-
-### K.3 Product key install matrix
-
-Request Steam product keys via Steamworks → Packages → [paid package] →
-Request Steam Product Keys.  Distribute only to named testers — never publicly.
-
-At minimum, one tester per platform must complete a full text session and reach
-the debrief screen (satisfies G3-06 beta session verification).
-
-| Platform | Tester | Session + debrief | Steam overlay Shift+Tab (G3-03) | No SmartScreen / Gatekeeper (G3-01) | No outbound TCP (PR-01–03) | Date | Sign-off |
-|----------|--------|-------------------|---------------------------------|--------------------------------------|---------------------------|------|---------|
-| Windows 10/11 clean VM | | ☐ | ☐ | ☐ no SmartScreen | ☐ | | |
-| macOS (Apple Silicon) | | ☐ | ☐ | ☐ Gatekeeper silent | ☐ | | |
-| Linux (Ubuntu 22.04 or Steam Deck Desktop) | | ☐ | ☐ | ☐ AppImage executable | ☐ | | |
-
-> **G3-03 caveat — the overlay must be *visibly drawn*, not just "not broken".**
-> On a Tauri app the UI renders in out-of-process WebView2, so Steam's overlay
-> compositing hook has nothing to draw into and the Shift+Tab chord never reaches
-> Steam's input hook. The result is a **silent no-op that reports success**:
-> the friends list shows "In-Game", `is_overlay_enabled()` returns true, and
-> `GameOverlayActivated` fires even though nothing appears. Tick the G3-03 box
-> **only** when the overlay is visibly composited over the app. If a Windows
-> tester sees "nothing happened", that is a **FAIL**. The fix is the Shift+Tab
-> forwarder (`useSteamOverlay`, shipped) plus a Windows decoy compositing surface
-> (see risk SP-06 and
-> [STEAM_INTEGRATION.md § Steam overlay (Windows WebView2 caveat)](STEAM_INTEGRATION.md#steam-overlay-windows-webview2-caveat)).
-> Record GPU and Windows build in the Notes below.
-
-### K.4 Dress rehearsal sign-off
-
-Fill this in after K.1, K.2, and K.3 are all complete.
-
-```
-Rehearsal tag        : vX.Y.Z-rc.N
-Rehearsal date       : YYYY-MM-DD
-Release operator     :
-
-CI run URL           :
-Steam deploy run URL :
-
-Pipeline result      : PASS / FAIL
-Steamworks build ID  :
-Local Defender verdict  : clean / THREAT FOUND (artifact: defender-scan-Windows-x86_64)
-Azure Defender verdict  : clean / THREAT FOUND / PENDING (portal URL in release notes)
-EICAR dry-run verified  : YES / NO (one-time; see publishing/WINDOWS_MALWARE_SCANNING.md)
-Depot audit          : PASS / FAIL
-
-Windows tester       :
-macOS tester         :
-Linux tester         :
-
-G3-01 Signing + notarization    : PASS / FAIL  evidence: <CI run URL>
-G3-02 Depot content audit       : PASS / FAIL  evidence: <CI run URL> (Audit depot content step)
-G3-03 Steam overlay             : PASS / FAIL  testers: <names>
-G3-06 Beta session verification : PASS / FAIL  testers: <names>
-
-Notes:
-  -
-  -
-```
-
-> Any failure found during the rehearsal must be filed as a new GitHub issue
-> before the Stage 3 gate is declared PASS.  The issue must reference
-> the rehearsal tag in its body.
+Signing, notarisation, malware scanning, the store uploads and the promotion
+of a build to players are not steps of this checklist. They run in the
+studio's publishing pipeline, from the published release, and that pipeline
+keeps its own runbooks, rehearsal and sign-off. What this repository asks of a
+release ends when the Release workflow has published it; Parts E to J are how
+the staged build is then verified on each platform.
 
 ---
 
@@ -1257,7 +1119,7 @@ Release version  : vX.Y.Z-alpha.N
 Date             : YYYY-MM-DD
 Tester           :
 Platform         : macOS 14.x / Ubuntu 22.04.x / Windows 11
-CPU              : Apple M2 / Intel Core i7-xxxx / AMD Ryzen xxxx
+CPU              : Apple M2 (macOS) / AMD Ryzen xxxx / Intel Core i7-xxxx
 RAM              : xx GB
 VRAM             : xx GB (or "none — CPU only")
 Model tested     : Qwen3 4B Q4_K_M / (none — fake runtime only)
@@ -1303,7 +1165,8 @@ CI artifacts for failed runs are uploaded to GitHub Actions under the job name
 `release-smoke-<platform>` and retained for 7 days.
 
 Steam beta verification failures (Parts E, G, H, I) must be filed as GitHub
-issues with the label `beta-testing` and the appropriate `platform:*` label
-before the Stage 3 gate (G3-06) can be declared PASS.  See Part J for the
+issues at Type Bug, Priority P0 — blocker, labelled `area:steam`, with the
+affected platform named in the title, before the Stage 3 gate (G3-06) can be
+declared PASS.  See Part J for the
 complete sign-off process and `docs/STEAM_BETA_VERIFICATION_REPORT.md` for the
 report template.

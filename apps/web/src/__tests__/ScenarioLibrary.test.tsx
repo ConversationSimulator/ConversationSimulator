@@ -11,7 +11,8 @@ vi.mock('../api/client', () => ({
     validatePack: vi.fn(),
     listPacks: vi.fn(),
     importPack: vi.fn(),
-    getModels: vi.fn(),
+    health: vi.fn(),
+    startEngine: vi.fn(),
     workshop: {
       listItems: vi.fn().mockResolvedValue({ ok: true, data: { items: [] } }),
       sync: vi.fn(),
@@ -40,7 +41,7 @@ vi.mock('../hooks/useSteamAchievements', async (importOriginal) => ({
 }))
 
 import { api, apiClient } from '../api/client'
-import type { ModelsResponse } from '@convsim/shared'
+import type { HealthResponse, RuntimeReadiness } from '@convsim/shared'
 const mockApi = vi.mocked(api, true)
 const mockApiClient = vi.mocked(apiClient)
 
@@ -152,20 +153,21 @@ function renderLibrary() {
   )
 }
 
-const MODELS_READY: ModelsResponse = {
-  runtime_health: { status: 'ready', runtime_id: 'llama', runtime_name: 'llama.cpp', model_id: 'test', latency_ms: null, message: null, checked_at: '' },
-  active: { runtime_id: 'llama', model_id: 'test' },
-  registry: [],
-  installed: [],
-  ollama_models: [],
-  total: 0,
-  last_benchmark: null,
+/** What the app says about its readiness: with a model, unless told otherwise. */
+function healthy(overrides: Partial<RuntimeReadiness> = {}): { ok: true; data: HealthResponse } {
+  return {
+    ok: true,
+    data: {
+      status: 'ok',
+      version: '0.1.0',
+      runtime: {
+        llm_ready: true, llm_model_name: 'Qwen3 4B', stt_ready: false, tts_ready: false,
+        tts_voice_name: null, network_required: false, ...overrides,
+      },
+    },
+  }
 }
-
-const MODELS_UNAVAILABLE: ModelsResponse = {
-  ...MODELS_READY,
-  runtime_health: { ...MODELS_READY.runtime_health, status: 'unavailable' },
-}
+const NO_MODEL = { llm_ready: false, llm_model_name: null }
 
 const INDEXED_PACKS_EMPTY = { packs: [], total: 0 }
 
@@ -187,7 +189,7 @@ beforeEach(() => {
   mockApi.listScenarios.mockResolvedValue({ ok: true, data: ALL_SCENARIOS })
   mockApi.validatePack.mockResolvedValue({ ok: true, data: VALID_RESULT })
   mockApi.listPacks.mockResolvedValue({ ok: true, data: INDEXED_PACKS_EMPTY })
-  mockApi.getModels.mockResolvedValue({ ok: true, data: MODELS_READY })
+  mockApi.health.mockResolvedValue(healthy())
   mockApi.workshop.listItems.mockResolvedValue({ ok: true, data: { items: [] } })
   mockApi.importPack.mockResolvedValue({ ok: true, data: {
     pack_id: 'community.test_pack',
@@ -1018,54 +1020,37 @@ describe('open pack folder', () => {
 // ---------------------------------------------------------------------------
 
 describe('model-missing state', () => {
-  it('does not show model-missing banner when runtime is ready', async () => {
-    mockApi.getModels.mockResolvedValue({ ok: true, data: MODELS_READY })
+  it('says nothing when a conversation can start', async () => {
     renderLibrary()
     await waitFor(() => screen.getByText('Behavioral Interview'))
     expect(screen.queryByTestId('model-missing-banner')).not.toBeInTheDocument()
   })
 
-  it('does not show model-missing banner when runtime is degraded', async () => {
-    mockApi.getModels.mockResolvedValue({ ok: true, data: {
-      ...MODELS_READY,
-      runtime_health: { ...MODELS_READY.runtime_health, status: 'degraded' },
-    }})
+  it('sends a player without a model to the model manager', async () => {
+    mockApi.health.mockResolvedValue(healthy(NO_MODEL))
     renderLibrary()
-    await waitFor(() => screen.getByText('Behavioral Interview'))
-    expect(screen.queryByTestId('model-missing-banner')).not.toBeInTheDocument()
-  })
-
-  it('shows model-missing banner when runtime is unavailable', async () => {
-    mockApi.getModels.mockResolvedValue({ ok: true, data: MODELS_UNAVAILABLE })
-    renderLibrary()
-    await waitFor(() => screen.getByTestId('model-missing-banner'))
-    expect(screen.getByTestId('model-missing-banner')).toBeInTheDocument()
-  })
-
-  it('model-missing banner mentions model setup', async () => {
-    mockApi.getModels.mockResolvedValue({ ok: true, data: MODELS_UNAVAILABLE })
-    renderLibrary()
-    await waitFor(() => screen.getByTestId('model-missing-banner'))
-    expect(screen.getByTestId('model-missing-banner')).toHaveTextContent(/no model is ready/i)
-  })
-
-  it('model-missing banner links to model manager', async () => {
-    mockApi.getModels.mockResolvedValue({ ok: true, data: MODELS_UNAVAILABLE })
-    renderLibrary()
-    await waitFor(() => screen.getByTestId('model-manager-link'))
+    const banner = await screen.findByTestId('model-missing-banner')
+    expect(banner).toHaveAttribute('role', 'alert')
+    expect(banner).toHaveTextContent(/no model is ready/i)
     expect(screen.getByTestId('model-manager-link')).toHaveAttribute('href', '/model-manager')
   })
 
-  it('model-missing banner is an alert region', async () => {
-    mockApi.getModels.mockResolvedValue({ ok: true, data: MODELS_UNAVAILABLE })
+  it('starts an engine that is down instead of asking for a model', async () => {
+    const said = 'The AI engine stopped. Start it again to go on.'
+    mockApi.health.mockResolvedValueOnce(
+      healthy({ llm_ready: false, engine_failed: true, last_error: said }),
+    )
+    mockApi.startEngine.mockResolvedValue({ ok: true, data: {} as never })
     renderLibrary()
-    await waitFor(() => screen.getByTestId('model-missing-banner'))
-    const banner = screen.getByTestId('model-missing-banner')
-    expect(banner).toHaveAttribute('role', 'alert')
+    expect(await screen.findByTestId('model-missing-banner')).toHaveTextContent(said)
+    expect(screen.queryByTestId('model-manager-link')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Start it again' }))
+    await waitFor(() => expect(screen.queryByTestId('model-missing-banner')).not.toBeInTheDocument())
+    expect(mockApi.startEngine).toHaveBeenCalledTimes(1)
   })
 
-  it('does not show model-missing banner when getModels fails', async () => {
-    mockApi.getModels.mockResolvedValue({ ok: false, error: { kind: 'network', message: 'network' } })
+  it('says nothing when the app could not be asked', async () => {
+    mockApi.health.mockResolvedValue({ ok: false, error: { kind: 'network', message: 'network' } })
     renderLibrary()
     await waitFor(() => screen.getByText('Behavioral Interview'))
     expect(screen.queryByTestId('model-missing-banner')).not.toBeInTheDocument()

@@ -35,7 +35,7 @@ names; never rename or reuse one. The five marked **v1** shipped first (issue
 
 | Display name | API name | Unlock condition | Hidden |
 |---|---|---|---|
-| Ready to Practice | `ACH_SETUP_COMPLETE` | Setup is confirmed complete with a working model — at the end of the first-run wizard, or on any later launch for a player who finished onboarding earlier. | No |
+| Ready to Practice | `ACH_SETUP_COMPLETE` | The engine confirms that setup is complete with a working model — right after the first-run wizard, or on any later launch for a player who finished onboarding earlier. | No |
 | Bring Your Own Model | `ACH_BYO_MODEL` | Player points the app at their own engine: an Ollama model or a local `.gguf` file, from the wizard or the model manager. | No |
 | Know Your Hardware | `ACH_BENCHMARKED` | A model benchmark run completes. | No |
 | Under the Hood | `ACH_RUNTIME_TUNED` | Player applies runtime settings (basic or advanced) in Settings. | No |
@@ -46,15 +46,15 @@ names; never rename or reuse one. The five marked **v1** shipped first (issue
 
 | Display name | API name | Unlock condition | Hidden |
 |---|---|---|---|
-| First Scenario **(v1)** | `ACH_FIRST_SCENARIO` | Player completes their first conversation scenario (session ends normally or is manually ended). | No |
+| First Scenario **(v1)** | `ACH_FIRST_SCENARIO` | Player reaches the debrief of their first conversation (it ended by itself or the player ended it) and sent at least one message in it. | No |
 | Typed Word | `ACH_TEXT_TURN` | Player submits a turn by typing it. | No |
-| Out Loud | `ACH_VOICE_TURN` | Player confirms a spoken turn — the microphone captured speech and STT returned a transcript. | No |
-| Hands Free | `ACH_HANDS_FREE` | Player confirms a spoken turn while the voice input is in hands-free (VAD) mode rather than push-to-talk. | No |
+| Out Loud | `ACH_VOICE_TURN` | Player sends a spoken line, push-to-talk or hands-free — the microphone captured speech and STT returned a transcript. | No |
+| Hands Free | `ACH_HANDS_FREE` | Player sends a spoken line from the hands-free loop rather than push-to-talk. | No |
 | Calibrated | `ACH_VAD_CALIBRATED` | Microphone VAD calibration completes successfully. | No |
-| Interrupter | `ACH_BARGE_IN` | Player speaks over the NPC while its reply is still being spoken. | Yes |
-| Second Draft | `ACH_TRANSCRIPT_EDITED` | Player edits an STT transcript in the review panel before sending it. | Yes |
+| Interrupter | `ACH_BARGE_IN` | Player starts a push-to-talk recording while the NPC's reply is still being spoken. Hands-free cannot earn it: the microphone is off while the NPC speaks. | Yes |
+| Second Draft | `ACH_TRANSCRIPT_EDITED` | Player edits an STT transcript in the review panel before sending it. The panel appears only with Settings → Voice → "Check my words before sending" on. | Yes |
 | Going Deep | `ACH_DEEP_CONVERSATION` | Player takes 12 of their own turns within a single conversation. | No |
-| Sound Designer | `ACH_VOICE_TUNED` | Player changes a voice setting: preferred voice, thinking pause, backchannel, or barge-in. | No |
+| Sound Designer | `ACH_VOICE_TUNED` | Player changes a voice setting: preferred voice, thinking pause, backchannel, barge-in, the hands-free wait, or checking words before sending. | No |
 
 ### Debrief, transcripts, logbook, and relationship memory
 
@@ -74,7 +74,7 @@ names; never rename or reuse one. The five marked **v1** shipped first (issue
 
 | Display name | API name | Unlock condition | Hidden |
 |---|---|---|---|
-| Pack Explorer **(v1)** | `ACH_PACK_EXPLORER` | Player plays a scenario from at least three different packs. | Yes |
+| Pack Explorer **(v1)** | `ACH_PACK_EXPLORER` | Player plays a scenario from at least three different packs. Opening a conversation and leaving without a message does not count. | Yes |
 | Pack Connoisseur | `ACH_PACK_CONNOISSEUR` | Player plays a scenario from at least five different packs. Reachable on the base game alone — it ships six packs. | Yes |
 | Curator | `ACH_LIBRARY_CURATOR` | Player narrows the scenario library with the search box or any facet filter. | No |
 | Custom Content | `ACH_PACK_IMPORTED` | Player imports a scenario pack archive, from the library, Settings, or the workbench. | No |
@@ -107,7 +107,6 @@ required for the capstone (see below).
 | Display name | API name | Unlock condition | Hidden |
 |---|---|---|---|
 | Subscriber | `ACH_WORKSHOP_SUBSCRIBER` | A subscribed Steam Workshop pack is present in the player's library. | No |
-| Publisher | `ACH_WORKSHOP_PUBLISHER` | Player publishes one of their packs to the Steam Workshop. | No |
 | Collector | `ACH_DLC_LIBRARY` | An installed DLC scenario pack is present in the player's library. | No |
 | Couch Practice | `ACH_BIG_PICTURE` | Player drives the interface with a game controller (Steam Deck or Big Picture). | Yes |
 
@@ -115,7 +114,7 @@ required for the capstone (see below).
 
 | Display name | API name | Unlock condition | Hidden |
 |---|---|---|---|
-| Certified Expert | `ACH_CERTIFIED_EXPERT` | Every achievement above unlocks, except the four Steam platform surfaces, the two advanced-model ones (`ACH_BYO_MODEL`, `ACH_BENCHMARKED`), and `ACH_PACKS_RESTORED`. | No |
+| Certified Expert | `ACH_CERTIFIED_EXPERT` | Every achievement above unlocks, except the three Steam platform surfaces, the two advanced-model ones (`ACH_BYO_MODEL`, `ACH_BENCHMARKED`), and `ACH_PACKS_RESTORED`. | No |
 
 The capstone is unlocked by the front end, not by Steamworks. After every
 confirmed unlock, `unlock()` asks Steam — via the `steam_unlocked_achievements`
@@ -124,7 +123,7 @@ account already holds, and fires the capstone when every required name comes
 back. `OPTIONAL_ACHIEVEMENTS` in `useSteamAchievements.ts` is the list left out
 of the requirement, so that the capstone stays reachable for a player with no
 Workshop subscription, no DLC, no controller, no Ollama or `.gguf` model of
-their own, and a pack library that has never needed repairing. Those seven are
+their own, and a pack library that has never needed repairing. Those six are
 still part of the set, so a 100% Steam profile does depend on that optional
 content and hardware — `ACH_CERTIFIED_EXPERT`, not 100%, is the badge that says
 a player has exercised the whole base game. A microphone **is** required — voice practice is the product, and the store page
@@ -138,7 +137,7 @@ account that plays on one machine and OS login: it handed a second account the
 capstone the first account had earned there, and — once it held
 `ACH_CERTIFIED_EXPERT` — denied the capstone to any other account on that machine
 that genuinely finished the set. It also started empty after a reinstall or an
-app-data wipe, stranding a finished player at 42/43 with only one-shot events (a
+app-data wipe, stranding a finished player one short of the set with only one-shot events (a
 barge-in, an export, a creator save) left to redo. Do not reintroduce it; asking
 Steam costs one IPC hop and a few dozen in-memory lookups per unlock.
 
@@ -188,6 +187,10 @@ count from this release forward — including `ACH_PACK_EXPLORER` and
 
 ### Feature areas with no achievement
 
+Publishing to the Steam Workshop has none. The app opens Steam's own submission
+page and Steam does not report back whether anything was published, so an
+achievement there would be granted for opening a page.
+
 Session branching (`POST /sessions/{id}/branch`, `services/branch_service.py`)
 is implemented in convsim-core but has no front-end surface at all, so there is
 nowhere to put an unlock call. `ACH_REPLAY_VARIATION` covers the player-visible
@@ -208,21 +211,80 @@ keeps on disk for achievements is the played-pack tally.
 A player not running under Steam sees nothing, which is correct — every unlock
 path is a no-op there.
 
+### Description text to enter in App Admin
+
+The tables above define the exact conditions. This is the short text a player
+reads on Steam. Display names are the ones above, without the **(v1)** marker.
+
+| API name | Description |
+|---|---|
+| `ACH_SETUP_COMPLETE` | Finish setup with a working AI model. |
+| `ACH_BYO_MODEL` | Use your own Ollama model or .gguf file. |
+| `ACH_BENCHMARKED` | Run the model benchmark. |
+| `ACH_RUNTIME_TUNED` | Apply your own AI engine settings. |
+| `ACH_SELF_TEST` | Run the system self-test. |
+| `ACH_DIAGNOSTICS` | Create a diagnostics or beta report bundle. |
+| `ACH_FIRST_SCENARIO` | Finish your first conversation. |
+| `ACH_TEXT_TURN` | Reply by typing. |
+| `ACH_VOICE_TURN` | Reply by speaking. |
+| `ACH_HANDS_FREE` | Speak a reply in a hands-free conversation. |
+| `ACH_VAD_CALIBRATED` | Calibrate your microphone for the room. |
+| `ACH_BARGE_IN` | With push-to-talk, start talking while the other person is still speaking. |
+| `ACH_TRANSCRIPT_EDITED` | Check your spoken words before sending, and change them. |
+| `ACH_DEEP_CONVERSATION` | Take 12 turns in a single conversation. |
+| `ACH_VOICE_TUNED` | Change a voice setting. |
+| `ACH_FIRST_DEBRIEF` | Read your first debrief. |
+| `ACH_TURNING_POINT` | Jump from a turning point in a debrief to that moment in the transcript. |
+| `ACH_TRANSCRIPT_EXPORT` | Export a transcript. |
+| `ACH_REPLAY_VARIATION` | From a debrief, set up the same scenario again with a variation. |
+| `ACH_PRACTICE_STREAK` | Practice on three days in a row. |
+| `ACH_TEN_SCENARIOS` | Have ten finished conversations in your logbook. |
+| `ACH_PERSONAL_BEST` | Score higher than in your previous scored conversation. |
+| `ACH_LOGBOOK_EXPORT` | Export your logbook. |
+| `ACH_RELATIONSHIP_MEMORY` | Have a character remember you from an earlier conversation. |
+| `ACH_PACK_EXPLORER` | Play scenarios from three different packs. |
+| `ACH_PACK_CONNOISSEUR` | Play scenarios from five different packs. |
+| `ACH_LIBRARY_CURATOR` | Search or filter the scenario library. |
+| `ACH_PACK_IMPORTED` | Import a scenario pack. |
+| `ACH_PACKS_RESTORED` | Restore missing official packs. |
+| `ACH_PRIVACY_TUNED` | Change what the app saves on your computer. |
+| `ACH_MEMORY_FORGOTTEN` | Make a character forget you. |
+| `ACH_POLYGLOT` | Switch the app to another language. |
+| `ACH_DEV_MODE` | Turn on developer mode. |
+| `ACH_CREATOR_FIRST_VALIDATE` | Have a pack of your own pass validation. |
+| `ACH_CREATOR_FORK` | Copy an official pack to make it your own. |
+| `ACH_CREATOR_SAVE` | Save a change to a pack in the workbench. |
+| `ACH_CREATOR_TEST` | Start a test chat in the workbench. |
+| `ACH_CREATOR_EXPORT` | Export a pack from the workbench. |
+| `ACH_WORKSHOP_SUBSCRIBER` | Have a Steam Workshop pack in your library. |
+| `ACH_DLC_LIBRARY` | Have a DLC scenario pack in your library. |
+| `ACH_BIG_PICTURE` | Use the app with a game controller. |
+| `ACH_CERTIFIED_EXPERT` | Earn every achievement that needs no extra hardware, content or model. |
+
 ### Steamworks settings for each achievement
 
 - **Hidden:** set per the **Hidden** column in the tables above. Hidden
   achievements are the discovery and completionist ones — they reveal on unlock
   so players find them organically rather than reading them as a to-do list.
 - **Global unlock percentage:** visible; Valve computes this automatically.
-- **Icon:** 64×64 px and 32×32 px locked/unlocked pairs required. See
-  `publishing/STEAM_ASSETS_SPEC.md` for the art spec.
+- **Icon:** 64×64 px and 32×32 px locked/unlocked pairs required. The art
+  spec is kept with the studio's store artwork, outside this repository.
 
 ### Unlock call site
 
 The front-end calls `useSteamAchievements().unlock(SteamAchievement.<NAME>)` at
 the appropriate event boundary. The Tauri command `steam_unlock_achievement`
 forwards the call to `steamworks::UserStats::achievement(name).set()` followed
-by `store_stats()`. The call is a no-op when Steam is absent.
+by `store_stats()`, or does nothing when the player already has the achievement.
+The call is a no-op when Steam is absent.
+
+A name Steam does not know — not yet created, or created but not published in
+App Admin — is refused by Steamworks: the command returns `false`, nothing is
+shown and nothing breaks. The unlock is not queued. Achievements derived from
+saved state are granted on a later visit; the ones that observe an event need the
+event again. The capstone cannot fire while any achievement it requires is
+missing from App Admin. So create and **publish** the whole set before the build
+that uses it goes live.
 
 ---
 
@@ -233,12 +295,12 @@ Configure these in the **Steamworks App Admin → Stats** tab. All stats are
 
 | Display name | API name | Increment event |
 |---|---|---|
-| Scenarios Completed | `STAT_SCENARIOS_COMPLETED` | Session ends (player ends a scenario or it completes naturally). |
+| Scenarios Completed | `STAT_SCENARIOS_COMPLETED` | Player reaches the debrief of a conversation in which they sent at least one message. |
 | Debriefs Generated | `STAT_DEBRIEFS_GENERATED` | Debrief screen is displayed with generated content. |
 | Packs Validated | `STAT_PACKS_VALIDATED` | A player-initiated `validate-pack` run reports a result — a workbench save, the workbench's **Revalidate** button, or the library's per-pack validate button. The automatic validation on pack selection is not counted, so merely browsing does not inflate it. |
 | Text Mode Sessions | `STAT_TEXT_MODE_SESSIONS` | Session starts in text input mode. |
 | Voice Mode Sessions | `STAT_VOICE_MODE_SESSIONS` | Session starts in voice input mode. |
-| Voice Turns | `STAT_VOICE_TURNS` | Player confirms a spoken turn. |
+| Voice Turns | `STAT_VOICE_TURNS` | Player sends a spoken line. |
 | Packs Imported | `STAT_PACKS_IMPORTED` | A pack archive import succeeds. |
 | Packs Exported | `STAT_PACKS_EXPORTED` | A pack export succeeds. |
 | Transcripts Exported | `STAT_TRANSCRIPTS_EXPORTED` | A transcript export (JSON or plain text) succeeds. |
@@ -343,9 +405,9 @@ earned".
 
 Use this checklist before the Stage 4 gate (public Steam release):
 
-- [ ] All 43 achievements created in App Admin with the exact API names from the
-      tables above (42 earned in-app, plus the `ACH_CERTIFIED_EXPERT` capstone).
-- [ ] Locked and unlocked icons uploaded for all 43 achievements.
+- [ ] All 42 achievements created in App Admin with the exact API names from the
+      tables above (41 earned in-app, plus the `ACH_CERTIFIED_EXPERT` capstone).
+- [ ] Locked and unlocked icons uploaded for all 42 achievements.
 - [ ] Hidden flag set for each achievement whose **Hidden** column says `Yes`
       (13 of them).
 - [ ] All nine stats created in App Admin as INT type.

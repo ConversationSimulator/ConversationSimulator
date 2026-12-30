@@ -5,6 +5,12 @@ import { api } from '../api/client'
 import type { ApiError } from '../api/errors'
 import { ApiErrorView } from './ApiErrorView'
 import { useSteamAchievements, SteamAchievement } from '../hooks/useSteamAchievements'
+import { VoiceInstallCard } from './VoiceInstallCard'
+import VoiceRemoveRow from './VoiceRemoveRow'
+import { voiceInstallCardVisible } from '../lib/voiceInstall'
+import { useVoiceInstall } from '../hooks/useVoiceInstall'
+import { useTranslation } from '../i18n'
+import TalkingSettings from './TalkingSettings'
 
 export const VOICE_PREF_THINKING_PAUSE = 'convsim.voice.thinkingPauseEnabled'
 export const VOICE_PREF_BACKCHANNEL = 'convsim.voice.backchannelEnabled'
@@ -90,6 +96,7 @@ type CacheClearState = 'idle' | 'clearing' | 'done' | 'error'
 
 export default function VoiceSettingsPanel() {
   const { unlock } = useSteamAchievements()
+  const { t } = useTranslation()
   const [voices, setVoices] = useState<VoiceInfo[]>([])
   const [voicesError, setVoicesError] = useState<ApiError | null>(null)
 
@@ -117,6 +124,15 @@ export default function VoiceSettingsPanel() {
   const [bargeInEnabled, setBargeInEnabled] = useState(
     () => localStorage.getItem(VOICE_PREF_BARGE_IN) !== 'false'
   )
+
+  // One-click voice install. When it finishes, the readiness cards below
+  // are stale, so they are read again.
+  const loadVoiceReadiness = useCallback(() => {
+    api.health()
+      .then((r) => { if (r.ok) { setSttReady(r.data.runtime?.stt_ready ?? false); setTtsReady(r.data.runtime?.tts_ready ?? false) } })
+  }, [])
+  const voice = useVoiceInstall(loadVoiceReadiness)
+  const voiceInstallable = voice.status?.supported === true
 
   const loadCacheSize = useCallback(() => {
     api.getTtsCacheSize()
@@ -146,8 +162,7 @@ export default function VoiceSettingsPanel() {
     loadCacheSize()
 
     // Health check for STT and TTS readiness
-    api.health()
-      .then((r) => { if (r.ok) { setSttReady(r.data.runtime?.stt_ready ?? false); setTtsReady(r.data.runtime?.tts_ready ?? false) } })
+    loadVoiceReadiness()
 
     // VAD health check
     api.vadHealth()
@@ -166,7 +181,7 @@ export default function VoiceSettingsPanel() {
         })
       })
       .catch(() => setMicPerm('unavailable'))
-  }, [loadCacheSize])
+  }, [loadCacheSize, loadVoiceReadiness])
 
   function handleVoiceChange(voiceId: string) {
     setPreferredVoiceId(voiceId)
@@ -235,6 +250,13 @@ export default function VoiceSettingsPanel() {
 
   return (
     <div>
+      {/* Install voice: shown only while something is missing or installing. */}
+      {voiceInstallCardVisible(voice) && (
+        <div style={{ marginBottom: '1.25rem' }}>
+          <VoiceInstallCard voice={voice} />
+        </div>
+      )}
+
       {/* Voice readiness */}
       <div style={{ marginBottom: '1.25rem' }}>
         <h3 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#a1a1aa', marginBottom: '0.5rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
@@ -273,24 +295,42 @@ export default function VoiceSettingsPanel() {
             testId="readiness-stt"
             status={sttStatus}
             detail={sttReady === null ? 'checking…' : sttReady ? 'model loaded' : 'no model loaded'}
-            guidance={!sttReady && sttReady !== null ? 'Install a speech-to-text model to enable voice input modes.' : undefined}
+            guidance={
+              !sttReady && sttReady !== null
+                ? voiceInstallable
+                  ? 'Install voice above to speak your turns.'
+                  : 'Install a speech-to-text model to enable voice input modes.'
+                : undefined
+            }
           />
           <ReadinessCard
             label="VAD"
             testId="readiness-vad"
             status={vadStatus}
             detail={vadReady === null ? 'checking…' : vadReady ? 'ready' : 'not available'}
-            guidance={!vadReady && vadReady !== null ? 'Hands-free mode uses voice activity detection. VAD is not available in this environment.' : undefined}
+            // A hands-free conversation listens by loudness in the web view
+            // (hooks/useHandsFreeLoop.ts) and works without this model. So
+            // does calibration, which then measures by loudness alone.
+            guidance={!vadReady && vadReady !== null ? t('settings.voice.vadNotNeeded') : undefined}
           />
           <ReadinessCard
             label="TTS"
             testId="readiness-tts"
             status={ttsStatus}
             detail={ttsReady === null ? 'checking…' : ttsReady ? 'model loaded' : 'no model loaded'}
-            guidance={!ttsReady && ttsReady !== null ? 'Install a text-to-speech model to enable NPC voice output. Text-only is always available.' : undefined}
+            guidance={
+              !ttsReady && ttsReady !== null
+                ? voiceInstallable
+                  ? 'Install voice above to hear replies out loud. Text-only is always available.'
+                  : 'Install a text-to-speech model to enable NPC voice output. Text-only is always available.'
+                : undefined
+            }
           />
         </div>
       </div>
+
+      {/* The in-app install, and the way to remove it. */}
+      <VoiceRemoveRow voice={voice} />
 
       {/* Voice selection */}
       <div style={{ marginBottom: '1.25rem' }}>
@@ -331,6 +371,16 @@ export default function VoiceSettingsPanel() {
         )}
       </div>
 
+      {/* Talking: the hands-free wait, and checking the transcript. The same
+          controls are a section of their own in the demo's Settings, which
+          has no voice panel (components/TalkingSettings.tsx). */}
+      <div style={{ marginBottom: '1.25rem' }}>
+        <h3 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#a1a1aa', marginBottom: '0.5rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+          {t('settings.talking.heading')}
+        </h3>
+        <TalkingSettings />
+      </div>
+
       {/* Conversational timing features */}
       <div style={{ marginBottom: '1.25rem' }}>
         <h3 style={{ fontSize: '0.875rem', fontWeight: 600, color: '#a1a1aa', marginBottom: '0.5rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
@@ -363,7 +413,7 @@ export default function VoiceSettingsPanel() {
             <span>
               <span style={{ fontWeight: 500, fontSize: '0.875rem' }}>Backchannels</span>
               <span style={{ display: 'block', fontSize: '0.8rem', color: '#71717a' }}>
-                NPC plays short acknowledgments ("mm-hm", "right") while you speak.{' '}
+                The other person gives short acknowledgments ("mm-hm", "right") while you speak.{' '}
                 <em>Off by default — may add latency on slower hardware.</em>
               </span>
             </span>
@@ -379,7 +429,9 @@ export default function VoiceSettingsPanel() {
             <span>
               <span style={{ fontWeight: 500, fontSize: '0.875rem' }}>Barge-in</span>
               <span style={{ display: 'block', fontSize: '0.8rem', color: '#71717a' }}>
-                Speaking while the NPC is talking stops NPC audio immediately and starts your turn.
+                Push-to-talk only: speaking while the other person is talking stops their voice at
+                once and starts your turn. In a hands-free conversation your mic stays off until they
+                finish, so you cannot cut in.
               </span>
             </span>
           </label>

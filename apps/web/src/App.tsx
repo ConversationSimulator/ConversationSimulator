@@ -26,7 +26,7 @@ import type { SetupStatus } from './setup'
 
 type GuardStatus = SetupStatus | { kind: 'loading' }
 
-function useSetupStatus(): { status: GuardStatus; pendingInstallId: number | null } {
+function useSetupStatus(): { status: GuardStatus; pendingInstallId: number | null; revalidate: () => void } {
   const { unlock } = useSteamAchievements()
   const localComplete = (() => {
     try { return localStorage.getItem(SETUP_KEYS.firstRunComplete) === 'true' } catch { return false }
@@ -59,12 +59,11 @@ function useSetupStatus(): { status: GuardStatus; pendingInstallId: number | nul
       setStatus(derived)
       if (derived.kind === 'ready') {
         try { localStorage.setItem(SETUP_KEYS.firstRunComplete, 'true') } catch { /* ignore */ }
-        // ACH_SETUP_COMPLETE is granted here, from the server-authoritative
-        // "setup is done" answer, rather than only at the end of the wizard.
-        // The wizard runs once per install, so granting it only there would
-        // leave the achievement — and with it the ACH_CERTIFIED_EXPERT capstone
-        // that requires it — permanently out of reach for everyone who finished
-        // onboarding before this achievement set shipped. Unlocking is
+        // ACH_SETUP_COMPLETE is granted here and nowhere else: from the server's
+        // own "setup is done" answer, which this guard asks for as soon as the
+        // wizard hands over to the app. The wizard's end is not proof that the
+        // model works, and it runs once per install, so players who finished it
+        // before this achievement existed would never get it. Unlocking is
         // idempotent, so re-checking on every launch and focus is free.
         void unlock(SteamAchievement.SETUP_COMPLETE)
       } else if (derived.kind === 'never-run') {
@@ -95,7 +94,7 @@ function useSetupStatus(): { status: GuardStatus; pendingInstallId: number | nul
     }
   }, [revalidate])
 
-  return { status, pendingInstallId }
+  return { status, pendingInstallId, revalidate }
 }
 
 function FinishSetupBanner() {
@@ -143,7 +142,15 @@ function FinishSetupBanner() {
 // The fast-path localStorage value is used synchronously; server result updates it.
 function FirstRunGuard() {
   const location = useLocation()
-  const { status, pendingInstallId } = useSetupStatus()
+  const { status, pendingInstallId, revalidate } = useSetupStatus()
+
+  // Setup gets finished on one of these pages, so ask again on the way to the
+  // next one. The banner otherwise stood over a conversation that was ready to
+  // start, until the window happened to lose and regain focus.
+  const unfinished = status.kind === 'incomplete'
+  useEffect(() => {
+    if (unfinished) revalidate()
+  }, [location.pathname, unfinished, revalidate])
 
   // Awaiting the authoritative server status. Render nothing briefly rather than
   // redirect to the wizard on a stale/cleared localStorage mirror.
@@ -158,9 +165,15 @@ function FirstRunGuard() {
     return <Navigate to={`/first-run?next=${encodeURIComponent(location.pathname)}${resume}`} replace />
   }
 
+  // Two pages already ask for it: Home opens on the step when there is no
+  // model, and the banner's button leads to the model manager.
+  const pageAsksForIt =
+    location.pathname === '/model-manager' ||
+    (location.pathname === '/' && status.kind === 'incomplete' && status.missing.includes('llm-present'))
+
   return (
     <>
-      {status.kind === 'incomplete' && <FinishSetupBanner />}
+      {status.kind === 'incomplete' && !pageAsksForIt && <FinishSetupBanner />}
       <Outlet />
     </>
   )

@@ -2,6 +2,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import VoiceSettingsPanel from '../components/VoiceSettingsPanel'
+import TalkingSettings from '../components/TalkingSettings'
+import { I18nProvider, LOCALE_KEY } from '../i18n'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -160,6 +162,19 @@ describe('voice readiness cards', () => {
     mockApi.vadHealth.mockResolvedValue({ ok: true, data: STUB_VAD_UNAVAILABLE })
     render(<VoiceSettingsPanel />)
     await waitFor(() => expect(screen.getByTestId('readiness-vad')).toHaveTextContent('not available'))
+  })
+
+  it('does not say hands-free needs the voice-activity model, because it does not', async () => {
+    // Hands-free listens by loudness in the web view. The built-in voice
+    // install does not include this model, so the row reads "not available"
+    // on most machines, where hands-free works.
+    mockApi.vadHealth.mockResolvedValue({ ok: true, data: STUB_VAD_UNAVAILABLE })
+    render(<VoiceSettingsPanel />)
+    await waitFor(() => expect(screen.getByTestId('readiness-vad')).toHaveTextContent('not available'))
+    expect(screen.getByTestId('readiness-vad')).toHaveTextContent(
+      'Not needed. A hands-free conversation listens by loudness, and the noise calibration of the microphone works without it.',
+    )
+    expect(screen.queryByText(/hands-free mode uses voice activity detection/i)).not.toBeInTheDocument()
   })
 
   it('shows mic denied guidance when permission is denied', async () => {
@@ -331,6 +346,7 @@ describe('VoiceSettingsPanel — Steam achievement', () => {
     'toggle-thinking-pause',
     'toggle-backchannel',
     'toggle-barge-in',
+    'toggle-review-before-send',
   ])('grants it from the %s timing toggle', async (testId) => {
     render(<VoiceSettingsPanel />)
     await waitFor(() => screen.getByTestId(testId))
@@ -344,5 +360,118 @@ describe('VoiceSettingsPanel — Steam achievement', () => {
     fireEvent.click(screen.getByTestId('toggle-barge-in'))
     await waitFor(() => expect(mockUnlock).toHaveBeenCalledWith('ACH_VOICE_TUNED'))
     expect(mockIncrementStat).not.toHaveBeenCalled()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Talking: the hands-free wait, and checking the words before they are sent
+// ---------------------------------------------------------------------------
+
+describe('talking settings', () => {
+  const WAIT_KEY = 'convsim.voice.handsFreeWaitMs'
+  const REVIEW_KEY = 'convsim.voice.reviewBeforeSend'
+
+  it('offers the hands-free wait, three seconds unless the player chose another', async () => {
+    render(<VoiceSettingsPanel />)
+    const select = await screen.findByRole('combobox', { name: /quiet time before your words are sent/i })
+
+    expect(select).toHaveValue('3000')
+    expect(Array.from((select as HTMLSelectElement).options).map((o) => o.value)).toEqual([
+      '2000',
+      '3000',
+      '4000',
+      '5000',
+    ])
+    expect(screen.getByRole('option', { name: '3 seconds (recommended)' })).toBeInTheDocument()
+    // Nothing is written until the player chooses.
+    expect(localStorage.getItem(WAIT_KEY)).toBeNull()
+  })
+
+  it('keeps the wait the player chooses', async () => {
+    render(<VoiceSettingsPanel />)
+    const select = await screen.findByTestId('select-hands-free-wait')
+
+    fireEvent.change(select, { target: { value: '5000' } })
+
+    expect(select).toHaveValue('5000')
+    expect(localStorage.getItem(WAIT_KEY)).toBe('5000')
+  })
+
+  it('shows a wait chosen earlier', async () => {
+    localStorage.setItem(WAIT_KEY, '2000')
+    render(<VoiceSettingsPanel />)
+    expect(await screen.findByTestId('select-hands-free-wait')).toHaveValue('2000')
+  })
+
+  it('falls back to three seconds when the stored wait is not one of the choices', async () => {
+    // The old auto-stop delay was 1.5 s. It must never come back as the wait.
+    localStorage.setItem(WAIT_KEY, '1500')
+    render(<VoiceSettingsPanel />)
+    expect(await screen.findByTestId('select-hands-free-wait')).toHaveValue('3000')
+  })
+
+  it('leaves checking the words before sending off by default', async () => {
+    render(<VoiceSettingsPanel />)
+    const toggle = await screen.findByRole('checkbox', { name: /check my words before sending/i })
+
+    expect(toggle).not.toBeChecked()
+    expect(localStorage.getItem(REVIEW_KEY)).toBeNull()
+  })
+
+  it('keeps the choice to check the words before sending', async () => {
+    render(<VoiceSettingsPanel />)
+    const toggle = await screen.findByTestId('toggle-review-before-send')
+
+    fireEvent.click(toggle)
+    expect(toggle).toBeChecked()
+    expect(localStorage.getItem(REVIEW_KEY)).toBe('true')
+
+    fireEvent.click(toggle)
+    expect(toggle).not.toBeChecked()
+    expect(localStorage.getItem(REVIEW_KEY)).toBe('false')
+  })
+
+  it('shows the check as on when it was switched on earlier', async () => {
+    localStorage.setItem(REVIEW_KEY, 'true')
+    render(<VoiceSettingsPanel />)
+    expect(await screen.findByTestId('toggle-review-before-send')).toBeChecked()
+  })
+
+  it('are the same two controls on their own, as the demo shows them, with nothing to load', () => {
+    render(<TalkingSettings />)
+    // No waiting for voices or health: the controls are there at once.
+    const select = screen.getByRole('combobox', { name: /quiet time before your words are sent/i })
+    expect(select).toHaveValue('3000')
+    fireEvent.change(select, { target: { value: '4000' } })
+    expect(localStorage.getItem(WAIT_KEY)).toBe('4000')
+    fireEvent.click(screen.getByRole('checkbox', { name: /check my words before sending/i }))
+    expect(localStorage.getItem(REVIEW_KEY)).toBe('true')
+    expect(mockApi.listVoices).not.toHaveBeenCalled()
+  })
+
+  it('are in German when the app is', () => {
+    localStorage.setItem(LOCALE_KEY, 'de')
+    try {
+      render(
+        <I18nProvider>
+          <TalkingSettings />
+        </I18nProvider>,
+      )
+    } finally {
+      localStorage.removeItem(LOCALE_KEY)
+    }
+    expect(
+      screen.getByRole('combobox', { name: 'Stille, bevor Ihre Worte gesendet werden' }),
+    ).toHaveValue('3000')
+    expect(screen.getByRole('option', { name: '3 Sekunden (empfohlen)' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: '5 Sekunden' })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: /Meine Worte vor dem Senden prüfen/ })).not.toBeChecked()
+  })
+
+  it('says barge-in is a push-to-talk thing: hands-free keeps the mic off', async () => {
+    render(<VoiceSettingsPanel />)
+    const bargeIn = await screen.findByRole('checkbox', { name: /barge-in/i })
+    expect(bargeIn).toHaveAccessibleName(/push-to-talk only/i)
+    expect(bargeIn).toHaveAccessibleName(/hands-free conversation your mic stays off/i)
   })
 })

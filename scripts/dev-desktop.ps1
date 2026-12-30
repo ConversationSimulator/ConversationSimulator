@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # Start Conversation Simulator in desktop (Tauri) dev mode (Windows PowerShell).
 # Launches convsim-core (port 7355), then runs `tauri dev` which starts the
 # web dev server (port 7354) and opens the native window.
@@ -50,10 +50,12 @@ if (Test-Path $VenvUvicorn) {
     Fail "uvicorn not found. Run setup first:`n  .\scripts\setup.ps1"
 }
 
+# Programs only (npx.cmd, pnpm.exe): a bare "npx" finds npx.ps1 first, and
+# Start-Process below cannot run a script.
 $PkgManager = $null
-if (Get-Command pnpm -ErrorAction SilentlyContinue) {
+if (Get-Command pnpm -CommandType Application -ErrorAction SilentlyContinue) {
     $PkgManager = "pnpm"
-} elseif (Get-Command npm -ErrorAction SilentlyContinue) {
+} elseif (Get-Command npm -CommandType Application -ErrorAction SilentlyContinue) {
     $PkgManager = "npm"
 } else {
     Fail "npm or pnpm not found. Run setup first:`n  .\scripts\setup.ps1"
@@ -96,7 +98,8 @@ Write-Host "Press Ctrl-C to stop all services."
 Write-Host ""
 
 $TauriArgs = @("tauri", "dev")
-$TauriCmd  = if ($PkgManager -eq "pnpm") { "pnpm" } else { "npx" }
+$TauriName = if ($PkgManager -eq "pnpm") { "pnpm" } else { "npx" }
+$TauriCmd  = @(Get-Command $TauriName -CommandType Application)[0].Source
 
 $TauriProc = Start-Process -FilePath $TauriCmd `
     -ArgumentList $TauriArgs `
@@ -112,6 +115,10 @@ try {
         Write-Host "A service stopped unexpectedly. Check logs at: $LogDir" -ForegroundColor Red
     }
 } finally {
-    if (-not $CoreProc.HasExited)  { Stop-Process -Id $CoreProc.Id  -Force -ErrorAction SilentlyContinue }
-    if (-not $TauriProc.HasExited) { Stop-Process -Id $TauriProc.Id -Force -ErrorAction SilentlyContinue }
+    foreach ($proc in @($TauriProc, $CoreProc)) {
+        if (-not $proc.HasExited) {
+            # /T takes the child processes too: npx.cmd and uvicorn --reload only start them.
+            taskkill /F /T /PID $proc.Id | Out-Null
+        }
+    }
 }

@@ -77,7 +77,6 @@ export const SteamAchievement = {
 
   // ── Steam platform surfaces (optional content / optional hardware) ────────
   WORKSHOP_SUBSCRIBER: 'ACH_WORKSHOP_SUBSCRIBER',
-  WORKSHOP_PUBLISHER: 'ACH_WORKSHOP_PUBLISHER',
   DLC_LIBRARY: 'ACH_DLC_LIBRARY',
   BIG_PICTURE: 'ACH_BIG_PICTURE',
 
@@ -142,7 +141,6 @@ export const OPTIONAL_ACHIEVEMENTS: readonly SteamAchievementName[] = [
   SteamAchievement.BYO_MODEL, // needs an Ollama install or a .gguf on disk
   SteamAchievement.BENCHMARKED, // only reachable through those advanced paths
   SteamAchievement.WORKSHOP_SUBSCRIBER, // needs a Workshop subscription
-  SteamAchievement.WORKSHOP_PUBLISHER, // needs a Workshop upload
   SteamAchievement.DLC_LIBRARY, // needs a DLC purchase
   SteamAchievement.BIG_PICTURE, // needs a game controller
   // Every "Restore official packs" affordance — Home's missing-pack banner, the
@@ -306,7 +304,7 @@ async function querySteamUnlocked(
  * player earned here and — once a stale capstone entry is in it — denies the
  * capstone to an account that genuinely finished the set. It also starts empty
  * after a reinstall or an app-data wipe, which would strand a finished player
- * one achievement short of 43 with only one-shot events (a barge-in, an export,
+ * one achievement short of the set with only one-shot events (a barge-in, an export,
  * a creator save) left to redo.
  *
  * Asking Steam costs one IPC hop and a handful of in-memory lookups per unlock,

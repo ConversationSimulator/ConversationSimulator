@@ -2,7 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import axe from 'axe-core';
 import { ScenarioSetupPage } from './ScenarioSetup';
-import type { ScenarioInfo, HealthResponse, SessionCreateResponse } from '@convsim/shared';
+import type {
+  ScenarioInfo,
+  ScenarioDifficulty,
+  HealthResponse,
+  SessionCreateResponse,
+} from '@convsim/shared';
 import type { ApiResult } from '../api/errors';
 
 const mockScenario: ScenarioInfo = {
@@ -30,6 +35,14 @@ const mockScenario: ScenarioInfo = {
   voice_supported: true,
   safety_summary: 'PG content only. No NSFW, no real-person impersonation.',
   estimated_length_label: '15–20 minutes',
+  // Every official pack declares goals.player_visible, so the fixture carries
+  // them: the objective panel is the default state of this screen, not an
+  // extra. The goal-less fallback is covered in its own cases below.
+  player_visible_goals: [
+    'Demonstrate relevant experience with clear STAR-format examples',
+    'Show self-awareness about strengths and areas for growth',
+    'Ask thoughtful questions about the role',
+  ],
 };
 
 const healthReady: HealthResponse = {
@@ -64,7 +77,15 @@ vi.mock('../api/client', () => ({
     health: vi.fn(),
     createSession: vi.fn(),
     listVoices: vi.fn(),
+    startEngine: vi.fn(),
   },
+  // Read by api/diag when the submit error card's "Copy diagnostics" button
+  // assembles its report.
+  getLogExcerptRaw: vi.fn().mockResolvedValue({
+    excerpt: 'ConversationSimulator log excerpt\n── app.log ──\nRequest validation failed for POST /api/sessions: tts_voice_id=string_type',
+    sources: ['app.log'],
+    notice: 'Log excerpt assembled locally.',
+  }),
 }));
 
 import { api } from '../api/client';
@@ -193,11 +214,59 @@ describe('ScenarioSetupPage', () => {
       expect(screen.getByText(/designed for text/i)).toBeInTheDocument();
     });
 
-    it('sets input mode to push-to-talk when STT is ready', async () => {
+    it('sets input mode to hands-free when STT is ready', async () => {
+      // With speech-to-text ready the conversation is hands-free by default:
+      // the player talks and listens, and never has to press anything.
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      expect(screen.getByRole('radio', { name: /hands-free/i })).toBeChecked();
+      expect(screen.getByRole('radio', { name: /push-to-talk/i })).not.toBeChecked();
+      expect(screen.getByRole('radio', { name: /text only/i })).not.toBeChecked();
+    });
+
+    it('keeps push-to-talk and typing one click away when STT is ready', async () => {
       renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
       const pttRadio = screen.getByRole('radio', { name: /push-to-talk/i });
+      expect(pttRadio).toBeEnabled();
+      fireEvent.click(pttRadio);
       expect(pttRadio).toBeChecked();
+      expect(screen.getByRole('radio', { name: /hands-free/i })).not.toBeChecked();
+      expect(screen.getByRole('radio', { name: /text only/i })).toBeEnabled();
+    });
+
+    it('describes each way of talking in plain words, with hands-free as the recommended one', async () => {
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      const group = screen.getByRole('radiogroup', { name: 'Input mode' });
+      // Text first, then hands-free as the main voice experience, then push-to-talk.
+      expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual([
+        'text-only',
+        'hands-free',
+        'push-to-talk',
+      ]);
+      const handsFree = within(group).getByRole('radio', { name: /hands-free/i });
+      expect(handsFree).toHaveAccessibleName(/recommended/i);
+      expect(handsFree).toHaveAccessibleName(/your mic opens when it is your turn/i);
+      expect(handsFree).toHaveAccessibleName(/quiet for 3 seconds/i);
+      expect(within(group).getByRole('radio', { name: /push-to-talk/i })).toHaveAccessibleName(
+        /hold the mic button or space while you speak/i,
+      );
+      // No engine jargon on the brief.
+      expect(group).not.toHaveTextContent(/VAD/);
+    });
+
+    it('says the wait the player chose in Settings', async () => {
+      localStorage.setItem('convsim.voice.handsFreeWaitMs', '5000');
+      try {
+        renderSetup();
+        await waitFor(() => screen.getByText('Behavioral Interview'));
+        expect(screen.getByRole('radio', { name: /hands-free/i })).toHaveAccessibleName(
+          /quiet for 5 seconds/i,
+        );
+      } finally {
+        localStorage.removeItem('convsim.voice.handsFreeWaitMs');
+      }
     });
 
     it('enables transcript saving by default', async () => {
@@ -222,6 +291,35 @@ describe('ScenarioSetupPage', () => {
       expect(screen.getByRole('radio', { name: /warm-up/i })).toBeInTheDocument();
       expect(screen.getByRole('radio', { name: /standard/i })).toBeInTheDocument();
       expect(screen.getByRole('radio', { name: /hard/i })).toBeInTheDocument();
+    });
+
+    // A pack on the older difficulty schema names its levels easy/normal/hard
+    // and describes none of them. The row must then show the level alone — not
+    // the level key dressed up as a sentence.
+    it('says nothing rather than echoing the level when a pack describes none', async () => {
+      mockApi.getScenario.mockResolvedValue({ ok: true as const, data: {
+        ...mockScenario,
+        difficulty: {
+          default: 'normal' as ScenarioDifficulty,
+          options: {
+            easy:   {},
+            normal: {},
+            hard:   {},
+          },
+        } as ScenarioInfo['difficulty'],
+      } });
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+
+      const easy = document.querySelector('[data-level="easy"]') as HTMLElement;
+      expect(within(easy).getByRole('radio', { name: /easy/i })).toBeInTheDocument();
+      expect(easy.querySelector('.brief-option-desc')).toBeNull();
+      // The standard presets still carry their built-in wording.
+      expect(
+        (document.querySelector('[data-level="hard"]') as HTMLElement).querySelector(
+          '.brief-option-desc',
+        )?.textContent,
+      ).toMatch(/terse, reactive/i);
     });
 
     it('changes difficulty when a different option is selected', async () => {
@@ -382,6 +480,22 @@ describe('ScenarioSetupPage', () => {
       expect(seedInput.value).toBe('');
     });
 
+    it('auto button hands focus to Randomize when it removes itself', async () => {
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      const randomizeBtn = screen.getByRole('button', { name: /randomize/i });
+      fireEvent.click(randomizeBtn);
+      const autoBtn = screen.getByRole('button', { name: /^auto$/i });
+      autoBtn.focus();
+      expect(document.activeElement).toBe(autoBtn);
+      fireEvent.click(autoBtn);
+      // The button is gone. The next D-pad or Tab press must continue from the
+      // seed row, not from the document body (which the gamepad hook resolves
+      // to the first focusable element on the page, the skip link).
+      expect(screen.queryByRole('button', { name: /^auto$/i })).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(randomizeBtn);
+    });
+
     it('allows manual seed entry', async () => {
       renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
@@ -436,10 +550,10 @@ describe('ScenarioSetupPage', () => {
           difficulty: 'standard',
           player_role_name: 'Candidate',
           language: 'en',
-          input_mode: 'push-to-talk',
+          input_mode: 'hands-free',
           tts_enabled: true,
           tts_voice_id: 'af_heart',
-          show_state_meters: false,
+          show_state_meters: true,
           save_transcript: true,
           seed: null,
         },
@@ -458,10 +572,11 @@ describe('ScenarioSetupPage', () => {
           difficulty: 'standard',
           player_role_name: 'Candidate',
           language: 'en',
-          input_mode: 'push-to-talk',
+          input_mode: 'hands-free',
           tts_enabled: true,
           tts_voice_id: 'af_heart',
-          show_state_meters: false,
+          // On by default wherever the scenario permits them (issue #501 §3).
+          show_state_meters: true,
           save_transcript: true,
           seed: null,
         });
@@ -559,6 +674,67 @@ describe('ScenarioSetupPage', () => {
     });
   });
 
+  // The screenshot on issue #508: the launch bar's Start came back 422, the card
+  // said only "VALIDATION_ERROR: Request validation failed", and its own
+  // "Copy diagnostics" then answered "Copy failed" — so the reporter could
+  // capture neither the cause nor the logs. Both halves are covered here
+  // together, because either one alone still strands the player.
+  describe('a rejected session create (issue #508)', () => {
+    const VALIDATION_422 = {
+      ok: false as const,
+      error: {
+        kind: 'http-error' as const,
+        status: 422,
+        message:
+          'VALIDATION_ERROR: Request validation failed — tts_voice_id: Input should be a valid string',
+      },
+    };
+
+    beforeEach(() => {
+      mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
+      mockApi.health.mockResolvedValue({ ok: true as const, data: healthReady });
+      mockApi.createSession.mockResolvedValue(VALIDATION_422);
+    });
+
+    it('shows which field the backend rejected', async () => {
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      fireEvent.click(screen.getByRole('button', { name: /start conversation/i }));
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('tts_voice_id: Input should be a valid string');
+    });
+
+    it('copies the diagnostics report through the desktop shell', async () => {
+      // The packaged macOS build has neither web clipboard API: tauri://localhost
+      // is not a secure context, so navigator.clipboard is undefined, and WebKit
+      // refuses execCommand('copy') once the gesture that started the copy has
+      // been outlived by the report's own log-excerpt fetch.
+      expect(navigator.clipboard).toBeUndefined();
+      const invoke = vi.fn().mockResolvedValue(undefined);
+      const win = window as unknown as { __TAURI__?: unknown };
+      win.__TAURI__ = { core: { invoke } };
+      try {
+        renderSetup();
+        await waitFor(() => screen.getByText('Behavioral Interview'));
+        fireEvent.click(screen.getByRole('button', { name: /start conversation/i }));
+
+        const copyBtn = await screen.findByTestId('copy-diagnostics');
+        fireEvent.click(copyBtn);
+        await waitFor(() => expect(copyBtn).toHaveTextContent('Copied!'));
+
+        const copied = String((invoke.mock.calls[0][1] as { text: string }).text);
+        expect(copied).toContain('status: 422');
+        expect(copied).toContain('tts_voice_id: Input should be a valid string');
+        expect(copied).toContain('context: ScenarioSetup-Submit');
+        // …and the server-side log line for the very request that failed.
+        expect(copied).toContain('Request validation failed for POST /api/sessions');
+      } finally {
+        delete win.__TAURI__;
+      }
+    });
+  });
+
   describe('runtime readiness panel', () => {
     it('shows all runtime statuses', async () => {
       mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
@@ -620,15 +796,33 @@ describe('ScenarioSetupPage', () => {
       );
     });
 
-    it('shows state meters toggle when scenario permits it', async () => {
+    it('names the meters toggle the way the panel it switches on is named', async () => {
+      // Issue #501 §3 is a label/naming mismatch; "Show NPC state meters"
+      // against a panel headed "Conversation meters" is the same mismatch, and
+      // this is the label the player reads first.
       renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
       expect(
-        screen.getByRole('checkbox', { name: /show npc state meters/i }),
+        screen.getByRole('checkbox', { name: /show the conversation meters/i }),
       ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('checkbox', { name: /state meters/i }),
+      ).not.toBeInTheDocument();
     });
 
-    it('hides state meters toggle and shows note when scenario does not permit it', async () => {
+    it('starts the meters toggle on when the scenario permits them', async () => {
+      // Issue #501 §3. The First Words tutorial opens with "Above this
+      // conversation you'll see two meters" and spends three of its six turns
+      // on them; with the toggle defaulting off, a player on default settings
+      // played that whole tour against a screen with no meters on it.
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      expect(
+        screen.getByRole('checkbox', { name: /show the conversation meters/i }),
+      ).toBeChecked();
+    });
+
+    it('hides the meters toggle and says so when the scenario does not permit them', async () => {
       mockApi.getScenario.mockResolvedValue({ ok: true as const, data: {
         ...mockScenario,
         state_meters_permitted: false,
@@ -636,10 +830,10 @@ describe('ScenarioSetupPage', () => {
       renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
       expect(
-        screen.queryByRole('checkbox', { name: /show npc state meters/i }),
+        screen.queryByRole('checkbox', { name: /conversation meters/i }),
       ).not.toBeInTheDocument();
       expect(
-        screen.getByText(/state meters are hidden in this scenario/i),
+        screen.getByText(/the conversation meters are hidden in this scenario/i),
       ).toBeInTheDocument();
     });
   });
@@ -664,7 +858,7 @@ describe('ScenarioSetupPage', () => {
       renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
       expect(screen.getByTestId('missing-runtime-block')).toBeInTheDocument();
-      expect(screen.getByText(/no llm model is loaded/i)).toBeInTheDocument();
+      expect(screen.getByText(/no ai model is ready yet/i)).toBeInTheDocument();
     });
 
     it('disables the start button when no LLM model is loaded', async () => {
@@ -695,6 +889,47 @@ describe('ScenarioSetupPage', () => {
       expect(onInstallModel).toHaveBeenCalledTimes(1);
     });
 
+    describe('when the model is there and its engine is not running', () => {
+      const SAID = 'The AI engine stopped. Start it again to go on.';
+      const healthEngineDown: HealthResponse = {
+        ...healthNoLlm,
+        status: 'ok',
+        runtime: {
+          ...healthNoLlm.runtime, llm_model_name: 'Qwen3 4B', engine_failed: true, last_error: SAID,
+        },
+      };
+
+      it('starts it from the brief, and the conversation can begin', async () => {
+        mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
+        mockApi.health.mockResolvedValueOnce({ ok: true as const, data: healthEngineDown });
+        mockApi.health.mockResolvedValue({ ok: true as const, data: healthReady });
+        mockApi.startEngine.mockResolvedValue({ ok: true as const, data: {} as never });
+        renderSetup({ onInstallModel: vi.fn() });
+        await waitFor(() => screen.getByText('Behavioral Interview'));
+        const block = screen.getByTestId('missing-runtime-block');
+        expect(block).toHaveTextContent(SAID);
+        // It has a model: the way to one is not what helps.
+        expect(block).not.toHaveTextContent(/model manager/i);
+        expect(screen.getByRole('button', { name: /start conversation/i })).toBeDisabled();
+
+        fireEvent.click(screen.getByTestId('start-engine'));
+        await waitFor(() => expect(screen.queryByTestId('missing-runtime-block')).not.toBeInTheDocument());
+        expect(screen.getByRole('button', { name: /start conversation/i })).toBeEnabled();
+      });
+
+      it('says why when it fails once more, and can be tried again', async () => {
+        mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
+        mockApi.health.mockResolvedValue({ ok: true as const, data: healthEngineDown });
+        mockApi.startEngine.mockResolvedValue({ ok: true as const, data: {} as never });
+        renderSetup();
+        await waitFor(() => screen.getByText('Behavioral Interview'));
+        fireEvent.click(screen.getByTestId('start-engine'));
+        expect(screen.getByTestId('start-engine')).toBeDisabled();
+        await waitFor(() => expect(screen.getByTestId('start-engine')).toBeEnabled());
+        expect(screen.getByTestId('missing-runtime-block')).toHaveTextContent(SAID);
+      });
+    });
+
     it('does not show the missing-runtime block when LLM is ready', async () => {
       mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
       mockApi.health.mockResolvedValue({ ok: true as const, data: healthReady });
@@ -710,8 +945,20 @@ describe('ScenarioSetupPage', () => {
       mockApi.health.mockResolvedValue({ ok: true as const, data: healthReady });
       const { onBack } = renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
-      fireEvent.click(screen.getByRole('button', { name: /back to library/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
       expect(onBack).toHaveBeenCalled();
+    });
+
+    it('names the control "Back", not a destination it may not return to', async () => {
+      mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
+      mockApi.health.mockResolvedValue({ ok: true as const, data: healthReady });
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      // onBack is history-back. The brief is reached from Home and the Debrief
+      // as well as the Library, and the demo edition has no Library, so a
+      // screen reader must not be promised one.
+      expect(screen.getByRole('button', { name: /^back$/i })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /library/i })).not.toBeInTheDocument();
     });
   });
   // ── Conversation Brief design (issue #486) ─────────────────────────────────
@@ -739,6 +986,242 @@ describe('ScenarioSetupPage', () => {
       renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
       expect(screen.getByText(/conversation brief/i)).toBeInTheDocument();
+    });
+  });
+
+  // Issue #500: the one thing this screen must convey without being read is
+  // what the player is trying to achieve.
+  describe('mission objective', () => {
+    beforeEach(() => {
+      mockApi.health.mockResolvedValue({ ok: true as const, data: healthReady });
+    });
+
+    it("leads the hero with the scenario's player-visible goals, in order", async () => {
+      mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+
+      const objective = screen.getByTestId('brief-objective');
+      expect(within(objective).getByRole('heading', { name: /your objective/i })).toBeInTheDocument();
+      const goals = within(objective).getAllByRole('listitem');
+      expect(goals.map((li) => li.textContent)).toEqual([
+        '01Demonstrate relevant experience with clear STAR-format examples',
+        '02Show self-awareness about strengths and areas for growth',
+        '03Ask thoughtful questions about the role',
+      ]);
+      expect(within(objective).getByText('3 goals')).toBeInTheDocument();
+    });
+
+    // The same assertion edition.test.tsx makes about the demo's card list, for
+    // the same reason: `.brief-goals` is `list-style: none` (it draws its own
+    // 01/02/03 marks), and WebKit — WKWebView on macOS, the WebKitGTK the Steam
+    // Deck build runs on — drops list semantics from such a list. jsdom does
+    // not, so only the attribute itself can hold the line here.
+    it('carries an explicit list role, which WebKit needs to keep the goals a list', async () => {
+      mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+
+      const goals = within(screen.getByTestId('brief-objective')).getByRole('list');
+      expect(goals.tagName).toBe('OL');
+      expect(goals).toHaveAttribute('role', 'list');
+      // The visible marks are aria-hidden on the premise that the list numbers
+      // the items, so every item has to stay a listitem in its own right.
+      expect(within(goals).getAllByRole('listitem')).toHaveLength(3);
+    });
+
+    it('sits inside the hero, above the configuration', async () => {
+      mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      const objective = screen.getByTestId('brief-objective');
+      expect(objective.closest('.brief-hero')).not.toBeNull();
+      // The objective precedes every setting in document order, which is the
+      // order a screen reader and the D-pad both walk.
+      const facts = screen.getByTestId('brief-facts');
+      expect(objective.compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    // `goals.player_visible` is hand-written YAML and the scenario schema
+    // constrains nothing about the strings, so a third-party pack can leave a
+    // blank entry in the list. Drawn, it would be a numbered row with nothing
+    // beside the number — in the one panel that must read cleanly.
+    it('drops blank goals a pack leaves in the list, and counts what is left', async () => {
+      mockApi.getScenario.mockResolvedValue({
+        ok: true as const,
+        data: {
+          ...mockScenario,
+          player_visible_goals: [
+            '  Get the car for under $11,000  ',
+            '   ',
+            'Include at least one free extra in the deal',
+          ],
+        },
+      });
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+
+      const objective = screen.getByTestId('brief-objective');
+      expect(within(objective).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+        '01Get the car for under $11,000',
+        '02Include at least one free extra in the deal',
+      ]);
+      expect(within(objective).getByText('2 goals')).toBeInTheDocument();
+    });
+
+    // Nothing but blanks is a scenario that states no objective, so it takes
+    // the same path as one that declares no goals at all.
+    it('falls back to the role brief when every goal is blank', async () => {
+      mockApi.getScenario.mockResolvedValue({
+        ok: true as const,
+        data: { ...mockScenario, player_visible_goals: ['', '   '] },
+      });
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+
+      const objective = screen.getByTestId('brief-objective');
+      expect(within(objective).queryAllByRole('listitem')).toHaveLength(0);
+      expect(
+        within(objective).getByText('You are interviewing for a product manager role.'),
+      ).toBeInTheDocument();
+    });
+
+    it('counts a single goal in the singular', async () => {
+      mockApi.getScenario.mockResolvedValue({
+        ok: true as const,
+        data: { ...mockScenario, player_visible_goals: ['Get the car for under $11,000'] },
+      });
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      expect(within(screen.getByTestId('brief-objective')).getByText('1 goal')).toBeInTheDocument();
+    });
+
+    it('keeps the role brief on its own card when there are goals', async () => {
+      mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      const roleBrief = screen.getByText('You are interviewing for a product manager role.');
+      expect(roleBrief).toHaveClass('brief-role-brief');
+      expect(screen.getByTestId('brief-objective')).not.toContainElement(roleBrief);
+    });
+
+    it('falls back to the role brief, shown once, when a pack declares no goals', async () => {
+      mockApi.getScenario.mockResolvedValue({
+        ok: true as const,
+        data: { ...mockScenario, player_visible_goals: undefined },
+      });
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+
+      const objective = screen.getByTestId('brief-objective');
+      expect(within(objective).getByText('You are interviewing for a product manager role.'))
+        .toBeInTheDocument();
+      // Once, not twice: the role card drops it when it is standing in here.
+      expect(screen.getAllByText('You are interviewing for a product manager role.')).toHaveLength(1);
+      expect(within(objective).queryByText(/goals?$/)).not.toBeInTheDocument();
+    });
+
+    it('omits the panel entirely when there is neither a goal nor a role brief', async () => {
+      mockApi.getScenario.mockResolvedValue({
+        ok: true as const,
+        data: {
+          ...mockScenario,
+          player_visible_goals: [],
+          player_role: { label: 'Candidate', brief: '   ' },
+        },
+      });
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      expect(screen.queryByTestId('brief-objective')).not.toBeInTheDocument();
+    });
+  });
+
+  // ── The setup tier ───────────────────────────────────────────────────────
+  // The five mechanical settings were seven interchangeable cards before #500.
+  // Demoting them into one quiet group is only acceptable while every one of
+  // them stays on the screen: no disclosure to open, nothing a player has to go
+  // looking for. Grouping also put each set's heading directly above its field
+  // label, and "Language" over "Conversation language" was the one pair that
+  // restated itself.
+  describe('session setup group', () => {
+    beforeEach(() => {
+      mockApi.getScenario.mockResolvedValue({ ok: true as const, data: mockScenario });
+      mockApi.health.mockResolvedValue({ ok: true as const, data: healthReady });
+    });
+
+    it('labels the language select without repeating its own group heading', async () => {
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+
+      const select = screen.getByRole('combobox', { name: /conversation language/i });
+      const set = select.closest('.brief-set') as HTMLElement;
+      expect(within(set).getByRole('heading', { name: 'Language' })).toBeInTheDocument();
+      // One micro-label in the set, not two: the heading. The select's name now
+      // comes from the control itself.
+      expect(set.querySelectorAll('.brief-label')).toHaveLength(0);
+      expect(select).toHaveAttribute('aria-label', 'Conversation language');
+    });
+    it('names its five sets, in order', async () => {
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+
+      const setup = screen.getByRole('region', { name: /session setup/i });
+      expect(
+        Array.from(setup.querySelectorAll('.brief-set-title')).map((h) => h.textContent),
+      ).toEqual(['Input mode', 'Audio output', 'Language', 'Privacy', 'Variation seedOptional']);
+      for (const label of ['Input mode', 'Audio output', 'Language', 'Privacy', /Variation seed/]) {
+        expect(within(setup).getByRole('heading', { name: label })).toBeInTheDocument();
+      }
+    });
+
+    // The headings above would pass this group while the controls under them
+    // were gone, so each setting is asserted a second time as the control a
+    // player actually operates, under the name a screen reader announces.
+    it('keeps every mechanical setting on the screen, in one group', async () => {
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+
+      const group = screen.getByRole('region', { name: /session setup/i });
+      expect(within(group).getByRole('radiogroup', { name: 'Input mode' })).toBeInTheDocument();
+      expect(within(group).getByRole('radio', { name: /text only/i })).toBeInTheDocument();
+      expect(within(group).getByRole('checkbox', { name: /npc voice/i })).toBeInTheDocument();
+      expect(
+        within(group).getByRole('combobox', { name: /conversation language/i }),
+      ).toBeInTheDocument();
+      expect(
+        within(group).getByRole('checkbox', { name: /save transcript locally/i }),
+      ).toBeInTheDocument();
+      expect(within(group).getByRole('spinbutton', { name: /variation seed/i })).toBeInTheDocument();
+    });
+
+    it('hides nothing behind a disclosure', async () => {
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+
+      // #500 allowed these to be demoted, not hidden — not here, and not
+      // anywhere else on the screen.
+      const group = screen.getByRole('region', { name: /session setup/i });
+      expect(document.querySelector('details')).toBeNull();
+      expect(group.querySelector('[hidden]')).toBeNull();
+    });
+
+    // The decisions that change the conversation outrank the settings that do
+    // not: they are the cards above, they keep their own headings, and they do
+    // not get swept into the group.
+    it('ranks the two decisions above the setup group, and leaves them out of it', async () => {
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+
+      const decisions = document.querySelectorAll('.brief-card.is-decision');
+      expect(
+        Array.from(decisions).map((el) => el.querySelector('.brief-card-title')?.textContent),
+      ).toEqual(['Difficulty', 'Your role']);
+
+      const group = screen.getByRole('region', { name: /session setup/i });
+      expect(within(group).queryByRole('radio', { name: /warm-up/i })).not.toBeInTheDocument();
+      expect(
+        within(group).queryByRole('textbox', { name: /name to use in this session/i }),
+      ).not.toBeInTheDocument();
     });
   });
 
@@ -826,6 +1309,19 @@ describe('ScenarioSetupPage', () => {
       ).toBeInTheDocument();
     });
 
+    // jsdom lays nothing out, so what is checked is why the bar works: a sticky
+    // element never leaves its parent's box, and the form begins below the hero,
+    // which is as tall as the window once a scenario's rules are on it.
+    it('stands outside the form it starts, so that it can stick anywhere on the page', async () => {
+      renderSetup();
+      await waitFor(() => screen.getByText('Behavioral Interview'));
+      const bar = screen.getByTestId('brief-launch');
+      expect(bar.parentElement).toBe(screen.getByTestId('setup-page'));
+      const start = within(bar).getByRole('button', { name: /start conversation/i }) as HTMLButtonElement;
+      expect(start.form).not.toBeNull();
+      expect(start.form).not.toContainElement(bar);
+    });
+
     // The bar is pinned, so Start can be pressed from any scroll position. An
     // error rendered at the end of the page would be off-screen and the press
     // would look like it did nothing — the failure has to be in the bar.
@@ -856,7 +1352,7 @@ describe('ScenarioSetupPage', () => {
       renderSetup();
       await waitFor(() => screen.getByText('Behavioral Interview'));
       expect(screen.getByTestId('brief-launch-summary')).toHaveTextContent(
-        'Standard · English · Push-to-talk · Voice on',
+        'Standard · English · Hands-free · Voice on',
       );
 
       fireEvent.click(screen.getByRole('radio', { name: /warm-up/i }));
@@ -935,6 +1431,7 @@ describe('ScenarioSetupPage', () => {
       mockApi.getScenario.mockResolvedValue({ ok: true as const, data: {
         ...mockScenario,
         tested_dimensions: ['clarity'],
+        player_visible_goals: ['Give one specific example of your own work'],
       } });
       mockApi.health.mockResolvedValue({ ok: true as const, data: healthReady });
       const { container } = render(

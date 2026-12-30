@@ -27,7 +27,7 @@ sidebar:
 Build version         : vX.Y.Z  (or Steam build ID)
 Steam branch verified : beta
 Build date            : YYYY-MM-DD
-Release issue         : https://github.com/outrightmental/ConversationSimulator/issues/NNN
+Release issue         : https://github.com/ConversationSimulator/ConversationSimulator/issues/NNN
 Verification period   : YYYY-MM-DD to YYYY-MM-DD
 Publishing owner      :
 Report date           : YYYY-MM-DD
@@ -120,10 +120,10 @@ Notes:
 
 ```
 Hardware
-  CPU / chip  :  Apple M__ / Intel Core i__
+  CPU / chip  :  Apple M__
   RAM         :
-  OS          :  macOS 13 / 14 / 15
-  Architecture:  arm64 / x86-64
+  OS          :  macOS 14 / 15 / later
+  Architecture:  arm64 (the macOS build is Apple Silicon only)
   Model tested: Qwen3 4B Q4_K_M / other
   Hardware tier: [ ] Minimum  [ ] Starter  [ ] Recommended
 
@@ -224,8 +224,9 @@ Notes:
 ## Part 5 — Platform-specific blocker log
 
 List every session-ending bug, data-loss bug, or privacy regression found during
-Parts E, G, H, and I.  Each entry must have a corresponding GitHub issue with
-the labels `beta-testing` and the appropriate `platform:*` label.
+Parts E, G, H, and I.  Each entry must have a corresponding GitHub issue at
+Type Bug, Priority P0 — blocker, labelled `area:steam`, with the affected
+platform named in the title.
 
 | # | Platform | Description | GitHub issue | Status |
 |---|----------|-------------|-------------|--------|
@@ -252,7 +253,7 @@ filed.
 | Release smoke — Windows | `release-smoke.yml` | [ ] PASS / [ ] FAIL |
 | Release smoke — macOS | `release-smoke.yml` | [ ] PASS / [ ] FAIL |
 | Release smoke — Linux | `release-smoke.yml` | [ ] PASS / [ ] FAIL |
-| Artifact inspection (all platforms) | `steam-deploy.yml` | [ ] PASS / [ ] FAIL |
+| Artifact inspection (all platforms) | The studio's publishing pipeline | [ ] PASS / [ ] FAIL |
 
 CI run link: _______________________________________________
 
@@ -272,7 +273,6 @@ Verification date  : YYYY-MM-DD
 --- Platform results ---
 Windows            : [ ] PASS  [ ] PARTIAL  [ ] FAIL
 macOS (Apple Si.)  : [ ] PASS  [ ] PARTIAL  [ ] FAIL
-macOS (Intel)      : [ ] PASS  [ ] PARTIAL  [ ] FAIL
 Linux (x86-64)     : [ ] PASS  [ ] PARTIAL  [ ] FAIL
 Steam Deck         : [ ] PASS  [ ] PARTIAL  [ ] FAIL  [ ] Deferred to Stage 4
 
@@ -312,7 +312,6 @@ Additional notes:
   test case matrix (TC-01 through TC-11) and per-platform hardware tiers
 - [`docs/steam-mvp-scope.md`](/dev/steam-mvp-scope/) — gate definitions G3-06 and
   G4-02
-- [`publishing/STEAM_COMPLIANCE_AND_RISK_REGISTER.md`](https://github.com/outrightmental/ConversationSimulator/blob/main/publishing/STEAM_COMPLIANCE_AND_RISK_REGISTER.md)
   — compliance checklists SR-01 through SR-08 and risk register
 - [`docs/linux-steamos-requirements.md`](/play/linux-steamos/) —
   glibc requirements, SteamOS hardware profile, and performance targets

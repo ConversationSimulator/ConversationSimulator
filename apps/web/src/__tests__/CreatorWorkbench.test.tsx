@@ -745,6 +745,51 @@ describe('CreatorWorkbench', () => {
     })
   })
 
+  describe('copy validation output', () => {
+    const FAILED_VALIDATION = {
+      valid: false,
+      errors: [
+        { severity: 'error' as const, rule_id: 'SCHEMA_VIOLATION', file: 'manifest.yaml', pointer: '/author', message: 'author required', suggested_fix: 'Fix it' },
+      ],
+      warnings: [],
+    }
+
+    afterEach(() => {
+      delete (navigator as unknown as { clipboard?: unknown }).clipboard
+    })
+
+    async function clickCopy() {
+      vi.mocked(api.workbench.listFiles).mockResolvedValue({ ok: true, data: { tree: MOCK_TREE } })
+      vi.mocked(api.workbench.validate).mockResolvedValue({ ok: true, data: FAILED_VALIDATION })
+      renderWorkbench()
+      fireEvent.click(await screen.findByRole('button', { name: /my pack/i }))
+      const btn = await screen.findByTestId('copy-validation-button')
+      fireEvent.click(btn)
+      return btn
+    }
+
+    it('confirms when the report reached the clipboard', async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+
+      const btn = await clickCopy()
+
+      await waitFor(() => expect(btn).toHaveTextContent('Copied'))
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('[ERROR] manifest.yaml /author: author required'))
+    })
+
+    it('says so when no clipboard path works', async () => {
+      // jsdom has neither navigator.clipboard nor document.execCommand, which
+      // is also what a desktop shell with a refused clipboard grant looks like.
+      // The label used to stay on "Copy" as if nothing had been pressed.
+      expect(navigator.clipboard).toBeUndefined()
+
+      const btn = await clickCopy()
+
+      await waitFor(() => expect(btn).toHaveTextContent('Copy failed'))
+    })
+  })
+
   it('shows service error when validator API fails', async () => {
     vi.mocked(api.workbench.listFiles).mockResolvedValue({ ok: true, data: { tree: MOCK_TREE } })
     vi.mocked(api.workbench.validate).mockResolvedValue({ ok: false, error: { kind: 'http-error', message: 'Internal server error', status: 500 } })
@@ -1193,48 +1238,24 @@ describe('CreatorWorkbench — Steam achievement call sites', () => {
   })
 })
 
-// ── ACH_WORKSHOP_PUBLISHER ────────────────────────────────────────────────────
-//
-// Excluded from the ACH_CERTIFIED_EXPERT capstone (it needs a Workshop upload),
-// so nothing else notices if it stops firing. It is also the one unlock in this
-// screen gated on something other than an API result: Steam has to accept the
-// publish, which means the overlay actually opened.
+// ── Workshop publishing ───────────────────────────────────────────────────────
 
-describe('CreatorWorkbench — Workshop publishing achievement', () => {
-  const STEAM_ON: SteamStatus = {
-    is_steam_enabled: true,
-    launched_by_steam: true,
-    app_id: 480,
-    persona_name: 'tester',
-  }
-
-  it('grants it when Steam accepts the publish', async () => {
-    steamStatus.current = STEAM_ON
+describe('CreatorWorkbench — Workshop publishing', () => {
+  it('grants nothing: Steam only reports that its page opened, not that anything was published', async () => {
+    steamStatus.current = {
+      is_steam_enabled: true,
+      launched_by_steam: true,
+      app_id: 480,
+      persona_name: 'tester',
+    }
     renderWorkbench()
     // Only an editable local-dev pack can be published.
     fireEvent.click(await screen.findByRole('button', { name: /my pack/i }))
-    fireEvent.click(await screen.findByTestId('publish-workshop-button'))
+    const button = await screen.findByTestId('publish-workshop-button')
+    mockUnlock.mockClear()
+    fireEvent.click(button)
 
     await waitFor(() => expect(mockPublishPack).toHaveBeenCalled())
-    await waitFor(() => expect(mockUnlock).toHaveBeenCalledWith('ACH_WORKSHOP_PUBLISHER'))
-  })
-
-  it('does not grant it when the Steam overlay could not be opened', async () => {
-    steamStatus.current = STEAM_ON
-    mockPublishPack.mockResolvedValue(false)
-    renderWorkbench()
-    fireEvent.click(await screen.findByRole('button', { name: /my pack/i }))
-    fireEvent.click(await screen.findByTestId('publish-workshop-button'))
-
-    await waitFor(() => expect(screen.getByTestId('publish-workshop-error')).toBeInTheDocument())
-    expect(mockUnlock).not.toHaveBeenCalledWith('ACH_WORKSHOP_PUBLISHER')
-  })
-
-  it('offers no publish button outside Steam, so it can never fire there', async () => {
-    renderWorkbench()
-    fireEvent.click(await screen.findByRole('button', { name: /my pack/i }))
-    await screen.findByTestId('export-pack-button')
-    expect(screen.queryByTestId('publish-workshop-button')).not.toBeInTheDocument()
-    expect(mockUnlock).not.toHaveBeenCalledWith('ACH_WORKSHOP_PUBLISHER')
+    expect(mockUnlock).not.toHaveBeenCalled()
   })
 })

@@ -13,7 +13,7 @@ player_role:
     You need a reliable used car and have been researching the market for three
     weeks. You know what comparable Civics sell for locally. You are paying cash
     and can walk away — but you genuinely want this car if the price is right.
-    Your target is under $14,000 out the door.
+    Your target is $14,000 or less, out the door.
 npc:
   ref: ../npcs/car_dealer.yaml
 scene:
@@ -31,14 +31,13 @@ opening:
     thinking? Did you want to talk numbers?
 goals:
   player_visible:
-    - "Negotiate the final price to under $14,000 out the door, or secure meaningful concessions on price or extras"
-    - "Use your market research to anchor the conversation and justify your offer with specific comparable sales"
-    - "Keep the relationship positive — Ray should feel the deal is fair, not pressured into a loss"
+    - "Close the deal at $14,000 or less, out the door"
+    - "Give Ray reasons to move: what comparable Civics sell for, cash today, your readiness to walk"
+    - "Keep it civil — Ray stops dealing with a buyer who insults or bullies him"
   hidden:
-    - "Ray's minimum acceptable price is $13,800 and he will not go below it under any circumstances — but he will never volunteer this floor"
-    - "Ray is watching to see whether you have done real research; buyers who cite specific comparable sales earn his respect and faster movement"
-    - "Ray becomes more resistant when he senses desperation or aggressive bullying; he warms to buyers who can credibly walk away"
-    - "Ray has a month-end quota and will move slightly more on price when the conversation stretches past his initial two-turn resistance"
+    - "Ray is watching to see whether you have done real research; buyers who cite specific comparable sales earn his respect"
+    - "Ray gets cooler and shorter when he senses desperation or bullying; he warms to buyers who can credibly walk away"
+    - "Ray has a month-end quota: he wants this sale today, and he never says so"
 state:
   variables:
     deal_progress:
@@ -47,30 +46,48 @@ state:
       default: 0
       visibility: visible
       max_delta_per_turn: 20
+      description: >-
+        How much of the gap between your offer and Ray's price has closed
+        since your first serious offer. Worked out from the two figures on
+        the table; 100 is a deal.
     perceived_fairness:
       min: 0
       max: 100
       default: 50
       visibility: hidden
       max_delta_per_turn: 15
+      description: >-
+        Whether Ray thinks the buyer bargains in good faith. Falls with
+        insults, bullying or offers far below the comps.
     firmness:
       min: 0
       max: 100
       default: 75
       visibility: hidden
       max_delta_per_turn: 12
+      description: >-
+        How hard Ray sounds about his price: his tone, not his figure. Falls
+        with real comps, a credible walk-away or cash today; rises with
+        desperation or bullying.
     concession_level:
       min: 0
       max: 100
       default: 0
       visibility: visible
       max_delta_per_turn: 15
+      description: >-
+        How many of the steps Ray has to give he has given since the $15,500
+        list. Worked out from his price, in steps and not dollars; it never
+        falls.
     leverage:
       min: 0
       max: 100
       default: 30
       visibility: hidden
       max_delta_per_turn: 20
+      description: >-
+        How strong the buyer's position looks to Ray. Rises with specific
+        comps, a credible walk-away or cash today; falls with desperation.
 difficulty:
   default: standard
   options:
@@ -104,47 +121,492 @@ difficulty:
       description: Ray is impatient, shares nothing freely, and every misstep hits the deal hard.
 events:
   - id: research_anchor_reward
+    label: Ray respects how well prepared you are
     when:
       type: variable_above
       variable: leverage
       threshold: 55
     npc_instruction: >-
-      The buyer has demonstrated solid market knowledge or a credible walk-away
-      position. Acknowledge the research respectfully: "I can see you've done
-      your homework." Begin showing some price flexibility — offer to throw in
-      floor mats, a tank of gas, or a small price reduction. Signal that you
-      are open to working something out without completely abandoning your
-      position.
+      The buyer has shown solid market knowledge or a credible walk-away.
+      Show real respect for it in a few words of your own, naming what they
+      brought (the comparable sales, the cash, the other cars), and not in
+      words you have already used. What you do on price this turn is in the
+      RULING: follow it exactly, and offer no extras it does not name.
     repeat: false
   - id: aggression_pushback
+    label: Ray does not like your tone
     when:
       type: variable_below
       variable: perceived_fairness
       threshold: 30
     npc_instruction: >-
       The buyer has become dismissive, insulting, or unreasonably aggressive.
-      Hold your ground firmly but without anger: "I understand you want a good
-      deal — so do I. But I can't go there. This is a fair price for the car."
-      Do not make further concessions until the buyer returns to a respectful,
-      professional tone.
+      Stay professional and get cooler and shorter: no small talk, no warmth.
+      Say once, without anger, that you want to make a fair deal and that
+      this tone is not helping. What you do on price is in the RULING: follow
+      it exactly.
     repeat: true
+  # deal_progress is set by the rules below (logic.negotiation.meters), from
+  # the two figures on the table. Past 50, more than half the gap has closed.
   - id: close_the_gap
+    label: Ray can see a deal coming
     when:
       type: variable_above
       variable: deal_progress
-      threshold: 60
+      threshold: 50
     npc_instruction: >-
-      A deal is within reach. Help close it by floating a specific number or
-      package: "What if I did fourteen-two with a full tank and a six-month
-      warranty checkup included?" Ask directly whether that works for them and
-      pause for their answer.
+      The two of you are close now, and you can see the sale. Let it show:
+      say your price plainly and ask directly whether it works for them. The
+      price itself is in the RULING: follow it exactly.
     repeat: false
+# The success ending is the deal itself. deal_progress reaches 100 only when
+# the rules below record one (logic.negotiation), and no meter closes a deal:
+# see docs/scenario-logic.md.
 ending_conditions:
   success:
     type: variable_above
     variable: deal_progress
-    threshold: 70
+    threshold: 99
   failure:
     type: variable_below
     variable: perceived_fairness
     threshold: 15
+# What this conversation turns on, enforced in code (docs/scenario-logic.md).
+# Ray's steps, his last offer and his floor are here and nowhere else: they
+# are never put in a prompt, so the model cannot give them away or get them
+# wrong.
+logic:
+  summary: >-
+    The price is decided by rules, not by mood. Ray comes down one step at a
+    time, and only for something new: a better offer, or a reason he has not
+    heard yet.
+  explain:
+    - "Ray opened at $15,500 and had three steps to give: $15,000, $14,600 and $14,200. He gave at most one per turn."
+    - "A step had to be earned by something new: your first serious offer, an offer at least $100 better than your last, or a reason he had not heard yet. Three reasons counted, once each: what a comparable car sells for, where that is under his price, cash today, and being ready to walk."
+    - "An offer under $12,000 was a lowball. It earned nothing, and a reason given with it was not used up."
+    - "His last offer, $13,900 out the door with four new tires, came only after all three steps, and only for a reason, never for another offer alone."
+    - "He took any offer at or above the next figure he would have given anyway, at your number. Offering more than he needed was yours to avoid."
+    - "A price you only cited, such as what other Civics sell for, was not taken as your offer. Nor was one that came up without your plainly offering it: he asked whether you were offering it, and it counted only once you said yes."
+    - "A deal closed only on words that named it (deal, I'll take it, where do I sign) or on a yes to Ray's own question about one. An okay or a sure to anything else closed nothing: he asked whether you had a deal at his price, and waited for the answer. A yes or an offer with something hung on it (if you throw in the mats, half of it now) was asked about too: his price was for the car as it stood."
+    - "His floor was $13,800. He never said it and never went there."
+    - "A deal at $14,200 or less is inside what comparable Civics sell for. Above that, you paid over the market."
+    - "The Deal Progress and Concession Level meters were worked out from these figures, not from how the conversation felt."
+  npc_rules:
+    - "Every price you quote is out the door."
+    - "Offer no extras (tires, a warranty, floor mats, detailing) unless the RULING names them."
+    - "Never ask the buyer for their lowest price or best offer, and never call any number a floor, a minimum or your lowest."
+  facts:
+    - id: list_price
+      label: List price
+      value: 15500
+      unit: usd
+    - id: comps_low
+      label: Comparable Civics sell from
+      value: 13500
+      unit: usd
+    - id: comps_high
+      label: Comparable Civics sell up to
+      value: 14200
+      unit: usd
+    - id: floor
+      label: Ray's floor
+      value: 13800
+      unit: usd
+      visibility: private
+  moves:
+    - id: cited_comps
+      label: Cited comparable sales, with a figure
+      detect:
+        # A price said as somebody else's, in whatever words: "a dealer across
+        # town has one for 13,900". It has to be under Ray's own figure: what
+        # others sell for at 16,500 is no reason to come down from 15,500.
+        cited_price: true
+        # With one of these a figure is a comparable too.
+        phrases:
+          - (comps|comp|comparable|comparables|listings|kbb|blue book|edmunds|book
+            value|valuation|valued at|appraisal|appraised|calculator|printout)
+          - (autotrader|carsales|cargurus|craigslist|marketplace|gumtree|truecar|carfax)
+          - (these|they|those|them|ones|one) (go|goes|going|sell|selling|sells|went) for
+          - (similar|same|identical)
+            (civics|civic|cars|car|ones|one|model|trim|year|spec|miles|mileage|colour|color)
+          - (market|going|average|typical|usual) (value|price|rate)
+          - (my|some|the|did) (research|homework)
+          - (researched|researching)
+        unless_asked: facts
+        # "It's listed at 15,500" is Ray's own ad, and what the buyer has to
+        # spend or got for an old car is no comparable.
+        without:
+          - (your|the) (ad|listing|website|site|sticker|window)
+          - (you|you've|you have) listed
+          - (you have|you've got) it
+          - (it's|it is|this is|this one's|this one is|still) listed
+          - (my|our)
+            (budget|savings|account|old|last|trade|trade-in|current|income|salary|insurance|limit|max|maximum)
+          - (in the bank|to spend|saved up|the old one|i sold)
+          - (agreed|agreement|deposit|insurance|repairs|warranty)
+    - id: cash_today
+      label: Offered cash, today
+      detect:
+        phrases:
+          - (cash|checkbook|chequebook|in full)
+          - (cashier's|cashiers|certified|bank) (check|cheque|draft)
+          - (write|cut|get|hand) you a (check|cheque)
+          - (bank|wire) transfer
+          - (wire|transfer|zelle|venmo) (you|it|the)
+          - (money|funds|full amount|whole amount|entire amount) ...
+            (right here|right now|here|with me|on me|in hand|ready|today)
+          - (have|got|brought) (all|) the (money|funds|full amount|whole amount)
+          - (<number>|money|amount|thousand|hundred|all of it) down
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (pay|pays|paying|paid|payment) ...
+            (outright|upfront|up front|today|now|right now|right away|straight away|immediately|on
+            the spot|this minute|this very minute|this second|this afternoon|this morning|this
+            evening|tonight)
+          - (immediate|instant) payment
+          - payment ... (immediate|instant)
+          - (buy|buying|purchase|purchasing) ...
+            (outright|today|now|right now|right away|straight away|immediately|on the spot|this
+            minute|this very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (take|taking) (it|this|her|the car|this car|the civic) ...
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (drive|driving) (it|this|her|the car|) (home|off|away) ...
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (sign|signing) ...
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (papers|paperwork) ...
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (close|finish|finalize|finalise|settle|wrap) (this|it|the deal|a deal|things|) (up|out|)
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (do|make) (this|it|the deal|a deal) (happen|)
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (get|getting) (this|it|the deal|a deal) (done|sorted|finished|wrapped up|over with)
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - deal
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (ready|able|set|prepared|good|here) to (buy|sign|close|deal|purchase|commit)
+          - (ready|able|set|prepared|good) to (go|pay|do this|do it|roll|move)
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (leave|walk out|drive out|go home) with (it|the car|this car|the keys)
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (buyer|sale)
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (no|without|without any|don't need|don't need any|not|skip the)
+            (loan|loans|financing|finance|bank|banks|payments|monthly payments|lender)
+          - (don't|do not|won't|wouldn't|no|not|without)
+            (need|needing|taking|using|wanting|going on|going through) ...
+            (loan|loans|financing|finance|lender|credit check|credit)
+          - (no|without|without any|zero) (installments|instalments|installment|instalment)
+          - (one|single|one single|a single|just one) payment
+          - (have|got|brought|with) ...
+            (blank check|blank cheque|checkbook|chequebook|check with me|cheque with me)
+          - (out of|from) (my|our) savings
+          - (my|our) own (money|cash|savings|funds)
+          - (not|no|without) (a|any|the) (loan|finance|financing|lender)
+          - (sell|sold) (it|this|her|the car|me) ...
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (all the|all my|all of the) (money|cash) ...
+            (at once|up front|upfront|today|now|right now|right away|straight away|immediately|on
+            the spot|this minute|this very minute|this second|this afternoon|this morning|this
+            evening|tonight)
+          - (settle|square|pay) up ...
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - take delivery ...
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (go|going|leave|leaving|drive|driving) (home|away|off|here|) (in|with)
+            (a|this|that|the|my|it|her) ...
+            (today|now|right now|right away|straight away|immediately|on the spot|this minute|this
+            very minute|this second|this afternoon|this morning|this evening|tonight)
+          - (whole|full|entire) (lot|thing|amount|sum|price|balance) ...
+            (up front|upfront|today|now|right now|right away|straight away|immediately|on the
+            spot|this minute|this very minute|this second|this afternoon|this morning|this
+            evening|tonight|in the bank|ready|in one go|at once)
+          - (pay|give you|put|cover|hand over|hand you|settle) ...
+            (the whole lot|the lot|the whole thing|all of it|the full amount|the entire amount|full
+            price|every penny)
+          - (envelope|briefcase|pocket|wallet|jacket|bag) ... (<number>|money|dollars|grand|bills)
+          - (<number>|money|dollars|grand|full amount) ... in (my|the|an|this)
+            (envelope|pocket|wallet|jacket|bag|briefcase|glovebox|checking)
+          - (took|taken|take|got|pulled|drew|drawn) (the|my|all the|out|) ... (money|<number>) out
+          - (withdrew|withdrawn|lump sum|debit card|bank card)
+          - (been to|went to|come from|came from|stopped at|stopped by|straight from) the bank
+          - in (hundreds|twenties|fifties|bills|banknotes|one go|one payment|one hit)
+          - ready when you are
+          - (want to|like to|love to|hoping to|hope to|ready to|could|planning to|plan to|i'll|i'd)
+            (leave|walk out|go home|drive home|drive away|drive off) (here|) (with|in)
+            (it|the car|this car|the keys|her|that car)
+          - (instead of|no) monthly
+          - (pre-approved|preapproved|pre approved)
+          - (financing|loan|credit union) ... (approved|sorted|lined up|in place|arranged|set up)
+        # "I can't pay cash today" offers nothing, and neither do "cash is
+        # tight this month", "do you take cash?" and "the last guy paid cash".
+        unless_negated: true
+        unless_asked: facts
+        unless_others: true
+        without:
+          - (tight|strapped|broke)
+          - (short|low) (on|of)
+          - (out of|save|save up|get|carry) cash
+          - cash (machine|together|back|flow)
+          - (wish|problem|issue)
+          - (what time|when do you)
+          - (test drive|test-drive|test driving|test ride)
+          - (for|take|have) a (quick|short|little|) (drive|spin|ride|look)
+          - (take|taking) (it|this|her|the car|this car|the civic)
+            (out|around|round|on the highway|on the freeway|onto the highway|up the road|down the
+            road)
+          - to (my|a|the) (mechanic|garage)
+          - (around|round) the block
+          - (need|have|supposed) to (sign|fill out|fill in|decide|commit)
+          - what (would|do|will|am) i ... sign
+          - was (ready|set|prepared|going)
+          - (not|don't|can't) ... in full
+          - cash for (the|a|parking|my|lunch|gas)
+          - (part of it|half now|half of it|the rest|some of it)
+          - if (i|we) (went with|go with|took|take|got|get|use|used) ... (finance|financing|loan)
+    - id: walk_away
+      label: Brought up walking away
+      detect:
+        phrases:
+          - (walk|walking) (away|out)
+          - (i'll|i will|i'd|i would|i can|i could|i might|i may|we'll|we'd|we can|we could|we
+            might|we may|have to|need to|going to|gonna|ready to|prepared to|willing to|happy
+            to|about to|just|still|rather|sooner|i|we) walk
+          - (i'm|i am|we're|we are) (leaving|out|off)
+          - (i'm|i am|we're|we are|i think we're) done (here|then|talking|with this)
+          - (that's me done|count me out|no deal|but no thanks|deal's off)
+          - (i'll|we'll|i will|we will|i better|i'd better) be
+            (off|going|leaving|heading off|on my way)
+          - (i'm|we're|i am|we are|i'll be|just|then) going home
+          - (calling|call|get|getting|order|ordering) (my|a|an) (ride|uber|taxi|cab|lift)
+          - (options|offers|quotes|prices) from (other|another|different|two|three|some)
+          - (i'm|we're|i'll be|i'd be|i can be|i am|we are)
+            (driving|going|heading|driving out|heading out) ... there
+          - (has|got|have|selling|sells|with) (the same|a similar|an identical|the exact same)
+            (car|one|civic|model|thing)
+          - (i'll|i will|i'd|i would|i can|i could|i might|i may|we'll|we'd|we can|we could|we
+            might|we may|have to|need to|going to|gonna|ready to|prepared to|willing to|happy
+            to|about to|to) (see|look at|try|drive|visit) (at least|) (another|<number>)
+            (more|other|) (car|cars|place|places|dealer|dealers|lot|lots)
+          - (i'll|i will|i'd|i would|i can|i could|i might|i may|we'll|we'd|we can|we could|we
+            might|we may|have to|need to|going to|gonna|ready to|prepared to|willing to|happy
+            to|about to|think i'll|probably|rather) (leave|pass|move on)
+          - reason not to (walk|go|drive|leave|call|look|buy|shop|try|head)
+          - (get|grab) (your|my|the) (coat|coats|jacket|things)
+          - (falls|fall|fell) (through|apart)
+          - pass on (this|it|that one)
+          - (don't|do not) make me (walk|go|leave|drive|call|start)
+          - (head|heading|be heading) (out|home|off)
+          - (on my way|get going|call it a day|no deal then|then no deal|thanks anyway|give it a
+            miss|forget the whole thing|not happening then)
+          - (thanks|thank you|cheers) for ... (then|anyway|though)
+          - (thanks|thank you|cheers) for your (time|help), (then|anyway|though|but)
+          - take my (business|money) (to|down|across|over)
+          - (here's|here are|take) (your|the) keys
+          - (if|when|in case) you change your mind
+          - (go home|leave here|drive home|leave|walk out) (without|empty-handed|empty handed)
+          - (i'll|i will|i'd|i would|i can|i could|i might|i may|we'll|we'd|we can|we could|we
+            might|we may|have to|need to|going to|gonna|ready to|prepared to|willing to|happy
+            to|about to|just) let (it|this|this one|that one) go
+          - (happy|fine|okay|content) (to leave|leaving) it
+          # Somewhere else to go.
+          - (look|looking|shop|shopping|buy|buying|go|going|try|trying|search|searching|check|checking|get|getting|take|spend|find|drive|business|money|something|one)
+            ... (elsewhere|somewhere else|someplace else)
+          - (other|another|different) (dealer|dealers|dealership|seller|place|places|lot|lots) ...
+            (for less|cheaper|less|a better price|a better deal)
+          - (others|other ones|other cars|other civics) ... (cheaper|for less|less)
+          - (shop|shopping|look|looking|ask|asking) around
+          - (keep|continue|go on|still) (looking|searching|shopping|browsing|hunting)
+          - (go|going|went|gone|get|head|heading|drive|driving|turn|talk|talking|speak|speaking|over|back|try|trying|call|calling|visit|visiting|see|seeing|check|checking|look|looking)
+            ... (other|another|different|next)
+            (dealer|dealers|dealership|dealerships|seller|sellers|lot|lots|place|places|car|cars|civic|civics|honda|hondas|one|ones|guy|listing|listings)
+          - (try|trying|call|calling|visit|visiting|back to|over to|go to|go see|talk to|check out)
+            (the|that|a) ... (dealer|dealership|place|lot|guy|one|competition) ...
+            (down|up|across|over|around|in|on|by)
+          - (see|seeing|visit|visiting|test drive|test driving|look at|looking at)
+            (another|two more|a few more|a couple more|some other)
+          - (see|seeing|visit|visiting|look at|looking at|check out) ... (others|other ones)
+          - (another|the other|a different) (dealer|dealership|lot|place|seller)
+            (has|have|had|got|offered|offers|quoted|sells|would|will|is|said|says|wants|down|across|in|on|over)
+          - (at|to) the other (lot|dealer|dealership|place)
+          - (buy|buying|get|take|find) another (civic|car|one|honda)
+          - (considering|comparing|eyeing|weighing|thinking about|thinking of|looking at|torn
+            between) ... (another|other|a different|two|a few|a couple of)
+            (car|cars|civic|civics|one|ones|model|models|place|places)
+          - (like|prefer|saw|seen|found|looked at|considering|about|buy|get|take) the one
+            (in|at|on|over|down|across|up)
+          - (shortlist|shortlisted|short list)
+          - (left|next|more|others|other|another|two|three|few|dealer|dealers|places|cars) ... on
+            (my|our|the) list
+          - (been to|visited|seen|tried|called|talked to|spoken to)
+            (<number>|a few|a couple of|several|some|other) ...
+            (dealer|dealers|dealership|dealerships|places|lots|cars|sellers|civics)
+          - (i'm|i am|we're|we are|i'll be) test driving
+          # Another make of car.
+          - (a|an|the|that)
+            (accord|corolla|camry|mazda|mazda3|toyota|hyundai|elantra|nissan|sentra|altima|kia|forte|subaru|impreza|jetta|volkswagen|ford|chevy|prius|tesla|carmax|carvana)
+            (i saw|i found|i looked at|i drove|i like|across|down|over|up|at|on|in|is|was|looks|for)
+          - (like|prefer|saw|seen|found|looked at|looking at|considering|drove|test drove|test
+            driving|buy|get|take|want|get into) ...
+            (accord|corolla|camry|mazda|mazda3|toyota|hyundai|elantra|nissan|sentra|altima|kia|forte|subaru|impreza|jetta|volkswagen|ford|chevy|prius|tesla|carmax|carvana)
+          - (got|have) (a|an|another|the)
+            (accord|corolla|camry|mazda|mazda3|toyota|hyundai|elantra|nissan|sentra|altima|kia|forte|subaru|impreza|jetta|volkswagen|ford|chevy|prius|tesla|carmax|carvana)
+            ... to (see|look at|drive|try|check out)
+          - (drive|driving|go|going|head|heading|walk|pop|run|call|calling|talk|talking|try|trying|over)
+            ... to
+            (accord|corolla|camry|mazda|mazda3|toyota|hyundai|elantra|nissan|sentra|altima|kia|forte|subaru|impreza|jetta|volkswagen|ford|chevy|prius|tesla|carmax|carvana)
+          - (car|cars|one|ones|others|dealer|appointment|appointments|more) ... lined up
+          - (more|<number>|few|couple of|other|another)
+            (car|cars|civic|civics|place|places|dealer|dealers|lot|lots|one|ones) ... to
+            (see|look at|visit|check|check out|go to|get to|try|test drive)
+          - (another|other|have an|got an) appointment
+          - (go|going|settle|be) with
+            (the other|another|a different|something else|someone else|the corolla|the mazda|the
+            toyota)
+          - (corolla|carmax|carvana|toyota|mazda|the other one) it is
+          - (buy|get|take|find|found)
+            (one|it|another|another one|the other one|the same car|the same one|a civic) ...
+            (cheaper|for less|from another|from someone|from somebody)
+          - (there's|there is|there are|have|got|has) (always|plenty of|lots of|some|a few|)
+            (other|another)
+            (dealer|dealers|seller|sellers|car|cars|civic|civics|option|options|place|places)
+          - (plenty|lots|hundreds|thousands|tons|loads|heaps|dozens) (of|more|)
+            (other|them|civics|hondas|cars|these|those|options|dealers|places|fish|out there|around)
+          - (others|more|ones|civics|cars|options|what else is|what's)
+            (out there|around town|in town|on the market|available)
+          - (not|isn't|ain't|hardly) the only (car|civic|one|dealer|game|honda|place|lot|seller)
+          # Somebody else does. "Can you hold it for me until Friday?" is asked of Ray.
+          - (holding|saving|keeping) (one|it|a car|that one|a civic|another) for me
+          - (they'll|he'll|she'll|they|he|she|they'd|he'd|she'd|dealer|seller|guy|place|lot|will|would)
+            (hold|save|keep) (one|it|a car|that one|a civic|another) for me
+          - (options open|have options|got options|plan b|backup plan)
+          # No need of this one.
+          - (can|could|happy to|fine to|willing to|prepared to|okay to|able to) wait
+          - (no|not in a|not in any|in no|isn't any) (big|real|great|) (hurry|rush)
+          - (don't|do not) (really|actually|even|) need (this|the|a|your|this particular)
+            (car|civic|one)
+          - (don't|do not) (really|actually|) have to (buy|have|take|do|get|decide)
+          - (not|won't) (be|) (buying|buy|deciding|decide|signing|sign|commit|committing) ...
+            (until|till|before|without|unless)
+          - (not|won't) (be|) (buying|buy|paying|taking|take) (it|this|that|this car|the car) at
+            that (price|number|figure)
+          - (see|seeing|look at|looking at|checking out)
+            (a few|several|some|a couple|two|three|<number>)
+            (of these|of them|others|more|like this|like it)
+          - goodbye
+          - (i'll|i will|i'd|i would|i can|i could|i might|i may|we'll|we'd|we can|we could|we
+            might|we may|have to|need to|going to|gonna|ready to|prepared to|willing to|happy
+            to|about to|let me|let us|let's|want to|like to|home and|away and|better)
+            (think about it|think it over|think on it|think this over|mull it over|have a
+            think|sleep on it)
+        # A no before it takes it back. Asking what else is on the lot, a car
+        # somebody already has, and "I'll leave a deposit" say nothing about
+        # walking away.
+        unless_negated: true
+        unless_asked: facts
+        without:
+          - (the|your) one (in|at|on) (the|your|this)
+            (ad|picture|photo|photos|website|left|right|front|back|window|listing|corner|end|lot)
+          - (can i see|show me|at home)
+          - (drives|has another|own|owned|used to|traded|trade|trade-in|my other)
+          - (deposit|leave you|leave a|leave the|leave my|my old)
+          - (leave|leaving) (it|that|this) (up|to|with|at|here)
+          - out of (ideas|time|cash|gas|town|questions|luck)
+          - off (work|today|on)
+          - pass on the
+          - pass (it|this|that) (by|past|along|to)
+          - (don't|do not) need (this|the) (car|civic|one) to
+          - wait (while|here|for you|a minute|a second|a moment)
+          - go for
+          - look around (the|it|inside|under)
+          - walk (around|through|over|me|you|us)
+          # "I'd hate to walk away from this one" says how much they like it.
+          # "I'd hate to walk away over 500 dollars" does not.
+          - (hate|hard|crazy|silly|stupid|foolish|nuts|mad|sad|shame|sorry|a fool) to ... (from|on)
+            (this|it|her|that) (one|car|civic|deal|)
+          - (done|finished|through|tired|sick|sick and tired|fed up|bored|exhausted|had enough)
+            (of|with|from|) (looking|shopping|searching|driving|hunting|browsing|going|running|all
+            the|visiting|calling)
+          - (rather|sooner|prefer to) (buy|do this|do it|get it|get one|sign|deal|stay|shop|close|do
+            business) (here|with you|from you|it here|this one)
+          - over there for
+  negotiation:
+    quantity:
+      label: price
+      unit: usd
+      scale: thousands
+    player_wants: lower
+    player_party: the buyer
+    # "I'll take the car at that price" is a yes, as "I'll take it" is.
+    subject: [car, vehicle, Civic, Honda, sedan]
+    plausible: [3000, 30000]
+    opening: 15500
+    ladder: [15000, 14600, 14200]
+    concede_on: [offer, cited_comps, cash_today, walk_away]
+    min_raise: 100
+    lowball: 12000
+    final:
+      value: 13900
+      note: out the door, with four new tires
+      concede_on: [cited_comps, cash_today, walk_away]
+      withhold: [new tires, fresh tires, set of tires, tires included, tires thrown in]
+    limit: 13800
+    target: 14000
+    range:
+      low: comps_low
+      high: comps_high
+    round_to: 50
+    lines:
+      hold:
+        - "I hear you, but I'm at {price} on this one."
+        - "{price} is where I am. It's a one-owner car with every service record."
+        - "I can't move off {price} for that."
+      lowball:
+        - "{offer}? I can't take that seriously on a one-owner Civic. I'm at {price}."
+        - "{offer} isn't a real number for this car. {price} is."
+      counter:
+        - "Tell you what. I can do {price}, out the door."
+        - "All right, you're making me work. {price}, out the door."
+        - "Let me sharpen the pencil. I could do {price}."
+      final: "Here's the best I've got: {price}{note}. That's my last offer."
+      hold_final:
+        - "I meant it. {price} with the tires is my last offer."
+        - "There's nothing under {price}. That's the best I can do."
+      market:
+        - "Comparable Civics go for {low} to {high}. I'm at {price}."
+        - "{low} to {high} is what comparable Civics sell for, and I'm at {price}."
+      accept: "{price}, out the door. You've got yourself a deal."
+    outcomes:
+      - id: best
+        label: Ray's best price
+        text: This car was never going for less.
+        at_or_better: 13900
+      - id: target
+        label: At your target
+        text: You closed at the number you came in with.
+        at_or_better: 14000
+      - id: fair
+        label: A fair deal
+        text: Inside what comparable Civics sell for, though over your target.
+        at_or_better: 14200
+      - id: over
+        label: Paid over the market
+        text: Comparable Civics sell for $13,500 to $14,200.
+        ending: failure
+    meters:
+      deal_progress: gap_closed
+      concession_level: conceded

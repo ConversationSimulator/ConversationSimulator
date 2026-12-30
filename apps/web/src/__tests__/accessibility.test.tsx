@@ -14,8 +14,8 @@
  *   are covered in the per-component interaction test suites.
  */
 import React from 'react'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
+import { render, fireEvent, screen } from '@testing-library/react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import axe from 'axe-core'
 
@@ -41,6 +41,7 @@ vi.mock('../api/client', () => ({
     exportSession: vi.fn(),
     getLogbookProfile: vi.fn().mockReturnValue(new Promise(() => {})),
     exportLogbook: vi.fn().mockReturnValue(new Promise(() => {})),
+    getRollingSpeeds: vi.fn().mockResolvedValue({ ok: false, error: { kind: 'network', message: 'unavailable' } }),
     connectSession: vi.fn().mockReturnValue({ close: vi.fn() }),
     listSessions: vi.fn().mockResolvedValue({ ok: true, data: { sessions: [] } }),
     getDataFolder: vi.fn().mockResolvedValue({ ok: true, data: { path: '/tmp/data' } }),
@@ -129,6 +130,8 @@ import FirstRunWizard from '../screens/FirstRunWizard'
 import AppLayout from '../layout/AppLayout'
 import MicButton from '../components/MicButton'
 import VadStatusIndicator from '../components/VadStatusIndicator'
+import HandsFreeStatus from '../components/HandsFreeStatus'
+import type { HandsFreeNotice, HandsFreePhase } from '../lib/handsFreeLoop'
 import DebugDrawer from '../components/DebugDrawer'
 import NpcTurnProgress from '../components/NpcTurnProgress'
 import TranscriptReviewPanel from '../components/TranscriptReviewPanel'
@@ -268,6 +271,48 @@ describe('Accessibility: AppLayout', () => {
     fireEvent.click(container.querySelector('a[href="/next"]')!)
     expect(document.activeElement).toBe(main)
   })
+
+  describe('where a page opens', () => {
+    const scrollTo = vi.fn()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+
+    beforeEach(() => {
+      scrollTo.mockClear()
+      focus.mockClear()
+      Object.defineProperty(document, 'scrollingElement', { value: { scrollTo }, configurable: true })
+    })
+    afterEach(() => {
+      delete (document as { scrollingElement?: unknown }).scrollingElement
+    })
+    afterAll(() => focus.mockRestore())
+
+    function follow(to: string) {
+      const { container } = render(
+        <MemoryRouter initialEntries={['/']}>
+          <Routes>
+            <Route element={<AppLayout />}>
+              <Route index element={<div><h1>Home</h1><Link to={to}>Next</Link></div>} />
+              <Route path="next" element={<h1>Next page</h1>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>,
+      )
+      expect(scrollTo).not.toHaveBeenCalled()
+      fireEvent.click(container.querySelector(`a[href="${to}"]`)!)
+    }
+
+    it('is at its top, header and all: moving focus does not scroll it', () => {
+      follow('/next')
+      expect(scrollTo).toHaveBeenCalledWith(0, 0)
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+    })
+
+    it('is left to the page when the address names a place on it', () => {
+      follow('/next#further-down')
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+      expect(scrollTo).not.toHaveBeenCalled()
+    })
+  })
 })
 
 describe('Accessibility: Home', () => {
@@ -391,6 +436,93 @@ describe('Accessibility: VadStatusIndicator', () => {
   })
 })
 
+describe('Accessibility: HandsFreeStatus', () => {
+  function renderStatus(
+    phase: HandsFreePhase,
+    extra: { notice?: HandsFreeNotice; quietMs?: number; userPaused?: boolean; name?: string | null } = {},
+  ) {
+    return render(
+      <HandsFreeStatus
+        phase={phase}
+        notice={extra.notice ?? 'none'}
+        userPaused={extra.userPaused ?? phase === 'paused'}
+        quietMs={extra.quietMs ?? 0}
+        waitMs={3000}
+        counterpartName={extra.name === undefined ? 'Dana' : extra.name}
+        meterRef={React.createRef<HTMLSpanElement>()}
+        onTogglePause={vi.fn()}
+        onSendNow={vi.fn()}
+        onStartOver={vi.fn()}
+      />,
+    )
+  }
+
+  const phases: HandsFreePhase[] = [
+    'locked',
+    'opening',
+    'listening',
+    'hearing',
+    'pausing',
+    'sending',
+    'reviewing',
+    'paused',
+  ]
+
+  for (const phase of phases) {
+    it(`has no axe violations while ${phase}`, async () => {
+      const { container } = renderStatus(phase, { quietMs: phase === 'pausing' ? 1400 : 0 })
+      const violations = await runAxe(container)
+      expect(violations, formatViolations(violations)).toHaveLength(0)
+    })
+  }
+
+  it('has no axe violations with a notice showing', async () => {
+    const { container } = renderStatus('listening', { notice: 'not_heard' })
+    const violations = await runAxe(container)
+    expect(violations, formatViolations(violations)).toHaveLength(0)
+  })
+
+  it('is a named region with a polite live region for whose turn it is', () => {
+    renderStatus('listening')
+    expect(screen.getByRole('region', { name: 'Hands-free conversation' })).toBeInTheDocument()
+    const live = screen.getByTestId('hands-free-announce')
+    expect(live).toHaveAttribute('aria-live', 'polite')
+    // Nothing is read out while the microphone is open: a screen reader's
+    // voice would be recorded as the player's words. Whose turn it is stays
+    // on the screen, in text.
+    expect(live).toBeEmptyDOMElement()
+    expect(screen.getByTestId('hands-free-title')).toHaveTextContent('Your turn')
+  })
+
+  it('gives the count of quiet a timer role, a name and its value in text', () => {
+    renderStatus('pausing', { quietMs: 1400 })
+    const timer = screen.getByRole('timer', { name: 'Quiet time before your words are sent' })
+    expect(timer).toHaveTextContent('1.4 s / 3 s')
+    // The ring is decoration: the number says the same thing.
+    expect(timer.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('says the microphone is locked in words, not by colour or an icon alone', () => {
+    renderStatus('locked')
+    const mic = screen.getByRole('button', { name: 'Microphone locked while Dana replies' })
+    expect(mic).toBeDisabled()
+    expect(mic).toHaveTextContent('Mic locked')
+    expect(screen.getByTestId('hands-free-detail')).toHaveTextContent(
+      'Your mic is off so you can’t cut in. It opens by itself when they finish.',
+    )
+    expect(screen.getByTestId('hands-free-announce')).toHaveTextContent(
+      'Dana’s turn. Your microphone is off, and opens by itself when they finish.',
+    )
+  })
+
+  it('names its shortcuts on the controls that have them', () => {
+    renderStatus('hearing')
+    expect(screen.getByRole('button', { name: /pause listening/i })).toHaveAttribute('aria-keyshortcuts', 'Space')
+    expect(screen.getByRole('button', { name: /send now/i })).toHaveAttribute('aria-keyshortcuts', 'Enter')
+    expect(screen.getByRole('button', { name: /start over/i })).toHaveAttribute('aria-keyshortcuts', 'Escape')
+  })
+})
+
 describe('Accessibility: NpcTurnProgress', () => {
   // The three states the turn-time estimate can be in (issue #488). The
   // indeterminate one is the interesting case: a progressbar with no
@@ -504,9 +636,11 @@ describe('Accessibility: FirstRunWizard', () => {
         </Routes>
       </MemoryRouter>,
     )
-    // Clicking "Get started" transitions from welcome → loading; getModels is a pending
-    // promise in this test suite so the wizard stays on the loading step.
-    fireEvent.click(container.querySelector('button')!)
+    // Clicking the primary CTA transitions from welcome → loading; getModels is a
+    // pending promise in this test suite so the wizard stays on the loading step.
+    // Targeted by name, not position: the welcome step opens with the
+    // LLM-familiarity question (issue #501 §2).
+    fireEvent.click(screen.getByRole('button', { name: /set me up/i }))
     const newH1 = container.querySelector('h1')
     expect(document.activeElement).toBe(newH1)
   })
@@ -520,7 +654,7 @@ describe('Accessibility: FirstRunWizard', () => {
         </Routes>
       </MemoryRouter>,
     )
-    fireEvent.click(container.querySelector('button')!)
+    fireEvent.click(screen.getByRole('button', { name: /set me up/i }))
     const busyEl = container.querySelector('[aria-busy="true"]')
     expect(busyEl).not.toBeNull()
   })
@@ -587,7 +721,7 @@ describe('Accessibility: FirstRunWizard', () => {
 
     // Click "Set me up" — with an empty registry there is no starter model,
     // so the loading step falls back to the choose step.
-    fireEvent.click(container.querySelector('button')!)
+    fireEvent.click(screen.getByRole('button', { name: /set me up/i }))
 
     // Wait for the choose step to appear.
     await vi.waitFor(() => {

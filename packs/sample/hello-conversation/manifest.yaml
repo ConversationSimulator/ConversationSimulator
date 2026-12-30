@@ -5,7 +5,7 @@
 schema_version: "0.1"
 pack_id: sample.hello_conversation
 name: Hello Conversation (Sample)
-version: 0.1.0
+version: 0.2.0
 description: >-
   A minimal one-scenario sample pack for learning the Creator Workbench.
   Sam Chen is a developer at the same professional event as you. Practise

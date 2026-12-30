@@ -1,4 +1,4 @@
-#Requires -Version 7.2
+﻿#Requires -Version 7.2
 # SPDX-License-Identifier: Apache-2.0
 <#
   Unit tests for scripts/lib/CodeSigning.psm1 — the pure helpers behind

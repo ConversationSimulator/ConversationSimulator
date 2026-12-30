@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { MemoryRouter, Routes, Route } from 'react-router-dom'
+import { StrictMode } from 'react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { MemoryRouter, Routes, Route, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom'
 import ModelManager from '../screens/ModelManager'
+import { EditionContext, type EditionState } from '../edition'
+import { GET_INCLUDED_MODEL_READY } from '../setup'
 import type { ModelsResponse } from '@convsim/shared'
 
 vi.mock('../api/client', () => ({
@@ -21,6 +24,7 @@ vi.mock('../api/client', () => ({
     startSetupInstall: vi.fn(),
     getSetupInstallStatus: vi.fn(),
     cancelSetupInstall: vi.fn(),
+    getFolders: vi.fn().mockResolvedValue({ ok: true, data: { data: '/srv/convsim', logs: '/srv/convsim/logs', models: '/srv/convsim/models/llm', packs: '/srv/convsim/packs', exports: '/srv/convsim/exports', cache: '/srv/convsim/cache', crash_bundles: '/srv/convsim/crashes' } }),
     listScenarios: vi.fn().mockResolvedValue({ ok: true, data: [] }),
   },
 }))
@@ -110,18 +114,24 @@ function makeModelsResponse(overrides: Partial<ModelsResponse> = {}): ModelsResp
   }
 }
 
-function renderModelManager() {
+const FULL: EditionState = {
+  edition: 'full', demo: null, featuredScenarioIds: null, bundledModelId: null, source: 'server',
+}
+
+function renderModelManager({ state, edition = {} }: { state?: object; edition?: Partial<EditionState> } = {}) {
   return render(
-    <MemoryRouter
-      initialEntries={['/model-manager']}
-      future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
-    >
-      <Routes>
-        <Route path="/model-manager" element={<ModelManager />} />
-        <Route path="/" element={<div data-testid="home-page" />} />
-        <Route path="/library" element={<div data-testid="library-page" />} />
-      </Routes>
-    </MemoryRouter>,
+    <EditionContext.Provider value={{ ...FULL, ...edition }}>
+      <MemoryRouter
+        initialEntries={[{ pathname: '/model-manager', state }]}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <Routes>
+          <Route path="/model-manager" element={<ModelManager />} />
+          <Route path="/" element={<div data-testid="home-page" />} />
+          <Route path="/library" element={<div data-testid="library-page" />} />
+        </Routes>
+      </MemoryRouter>
+    </EditionContext.Provider>,
   )
 }
 
@@ -140,6 +150,7 @@ beforeEach(() => {
   mockApi.startSetupInstall.mockResolvedValue({ ok: true, data: RUNNING_JOB })
   mockApi.getSetupInstallStatus.mockResolvedValue({ ok: true, data: RUNNING_JOB })
   mockApi.cancelSetupInstall.mockResolvedValue({ ok: true, data: undefined })
+  mockApi.getFolders.mockResolvedValue({ ok: true, data: { data: '/srv/convsim', logs: '/srv/convsim/logs', models: '/srv/convsim/models/llm', packs: '/srv/convsim/packs', exports: '/srv/convsim/exports', cache: '/srv/convsim/cache', crash_bundles: '/srv/convsim/crashes' } })
   mockApi.registerGguf.mockResolvedValue({ ok: true, data: REGISTER_GGUF_RESPONSE })
   mockApi.startSidecar.mockResolvedValue({ ok: true, data: { state: 'running', pid: 1234, log_path: '/tmp/sidecar.log', host: '127.0.0.1', port: 7356 } })
   mockApi.benchmarkModel.mockResolvedValue({ ok: true, data: DEFAULT_BENCHMARK })
@@ -200,6 +211,203 @@ describe('ModelManager — choose step', () => {
   })
 })
 
+// ── A model that came with the install ───────────────────────────────────────
+
+describe('ModelManager — the model came with the app', () => {
+  const included = { bundledModelId: REGISTRY_ENTRY.id }
+  const demo = {
+    ...included,
+    edition: 'demo' as const,
+    demo: { model_id: REGISTRY_ENTRY.id, model_bundled: true, scenario_ids: [], pack_ids: [] },
+  }
+
+  it.each([['full app', included], ['demo', demo]])(
+    'starts on it at once when Home asked for that (%s)',
+    async (_name, edition) => {
+      renderModelManager({ state: GET_INCLUDED_MODEL_READY, edition })
+      expect(await screen.findByRole('heading', { name: /setting up your ai/i })).toBeInTheDocument()
+      expect(mockApi.startSetupInstall).toHaveBeenCalledTimes(1)
+      expect(mockApi.startSetupInstall).toHaveBeenCalledWith(REGISTRY_ENTRY.id)
+    },
+  )
+
+  it('never starts a download that way', async () => {
+    renderModelManager({ state: GET_INCLUDED_MODEL_READY })
+    expect(await screen.findByRole('button', { name: /install qwen3 4b/i })).toBeInTheDocument()
+    expect(mockApi.startSetupInstall).not.toHaveBeenCalled()
+  })
+
+  it('starts nothing once the player has gone back', async () => {
+    let answer: (v: Awaited<ReturnType<typeof api.getModels>>) => void = () => {}
+    mockApi.getModels.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const { unmount } = renderModelManager({ state: GET_INCLUDED_MODEL_READY, edition: included })
+    unmount()
+    await act(async () => { answer({ ok: true, data: makeModelsResponse() }) })
+    expect(mockApi.startSetupInstall).not.toHaveBeenCalled()
+  })
+
+  it('starts it once on a page that is mounted twice', async () => {
+    render(
+      <StrictMode>
+        <EditionContext.Provider value={{ ...FULL, ...included }}>
+          <MemoryRouter
+            initialEntries={[{ pathname: '/model-manager', state: GET_INCLUDED_MODEL_READY }]}
+            future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+          >
+            <ModelManager />
+          </MemoryRouter>
+        </EditionContext.Provider>
+      </StrictMode>,
+    )
+    expect(await screen.findByRole('heading', { name: /setting up your ai/i })).toBeInTheDocument()
+    expect(mockApi.startSetupInstall).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers it as what it is among the choices, with nothing to confirm', async () => {
+    renderModelManager({ edition: included })
+    expect(await screen.findByRole('heading', { name: /use the model that came with the app/i })).toBeInTheDocument()
+    expect(screen.getByText(/nothing is downloaded/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /install qwen3 4b/i })).not.toBeInTheDocument()
+    // The other ways in are still there.
+    expect(screen.getByRole('button', { name: /browse ollama models/i })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /get it ready/i }))
+    expect(await screen.findByRole('heading', { name: /setting up your ai/i })).toBeInTheDocument()
+    expect(mockApi.startSetupInstall).toHaveBeenCalledWith(REGISTRY_ENTRY.id)
+  })
+
+  describe('once it is installed', () => {
+    const path = '/opt/app/bundled-model/qwen3-4b.gguf'
+    const installed: ModelsResponse['installed'] = [{
+      id: 1, registry_id: REGISTRY_ENTRY.id, filename: 'qwen3-4b.gguf', file_path: path, size_bytes: 1,
+      install_status: 'ready', progress_bytes: 1, error_message: null, verified_sha256: null,
+      installed_at: '2026-01-01T00:00:00Z',
+    }]
+    /** On the disk; `ready` is the engine's word on which model a conversation gets now. */
+    const withActive = (model_id: string | null, ready: string | null) =>
+      mockApi.getModels.mockResolvedValue({ ok: true, data: makeModelsResponse({
+        installed, active: { runtime_id: 'llama_cpp', model_id }, ready_model_id: ready,
+      }) })
+
+    it.each([['full app', included], ['demo', demo]])('says so and offers no second install (%s)', async (_name, edition) => {
+      withActive(path, REGISTRY_ENTRY.id)
+      renderModelManager({ edition })
+      expect(await screen.findByTestId('recommended-model-in-use')).toHaveTextContent(/installed and ready/i)
+      expect(screen.queryByRole('button', { name: /get it ready|install qwen3/i })).not.toBeInTheDocument()
+      expect(screen.getAllByRole('button', { name: /back to home/i })).toHaveLength(1)
+    })
+
+    it('lets the full app switch back to it from another model', async () => {
+      withActive('/home/me/other.gguf', null)
+      renderModelManager({ edition: included })
+      fireEvent.click(await screen.findByRole('button', { name: /get it ready/i }))
+      await waitFor(() => expect(mockApi.startSetupInstall).toHaveBeenCalledWith(REGISTRY_ENTRY.id))
+    })
+
+    // The file is there and the engine could not run it, on the first launch
+    // or since. The page the brief sends the player to said "Installed and
+    // ready", with no button, while no conversation could be started.
+    it.each([
+      ['demo, first launch failed', demo, null],
+      ['demo, engine down', demo, path],
+      ['full app, engine down', included, path],
+    ])('offers it again when it cannot answer (%s)', async (_name, edition, active) => {
+      withActive(active, null)
+      renderModelManager({ edition })
+      fireEvent.click(await screen.findByRole('button', { name: /get it ready/i }))
+      expect(screen.queryByTestId('recommended-model-in-use')).not.toBeInTheDocument()
+      await waitFor(() => expect(mockApi.startSetupInstall).toHaveBeenCalledWith(REGISTRY_ENTRY.id))
+    })
+  })
+
+  describe('the press that led here', () => {
+    // Where the app is, and the way to somewhere else: its history lives as long as the app does.
+    const at: { path: string; navigate: NavigateFunction } = { path: '', navigate: () => {} }
+    function Track() {
+      at.path = useLocation().pathname
+      at.navigate = useNavigate()
+      return null
+    }
+    function app(edition: Partial<EditionState>) {
+      render(
+        <EditionContext.Provider value={{ ...FULL, ...edition }}>
+          <MemoryRouter initialEntries={['/']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+            <Track />
+            <Routes>
+              <Route path="/" element={<div data-testid="home-page" />} />
+              <Route path="/model-manager" element={<ModelManager />} />
+              <Route path="/setup/:id" element={<div data-testid="brief" />} />
+            </Routes>
+          </MemoryRouter>
+        </EditionContext.Provider>,
+      )
+    }
+    const go = (to: string, options?: { state: object }) => act(async () => { at.navigate(to, options) })
+    const back = () => act(async () => { at.navigate(-1) })
+
+    it('is used once: Back through the page does not set up again', async () => {
+      mockApi.getSetupInstallStatus.mockResolvedValue({ ok: true, data: { ...RUNNING_JOB, status: 'complete' } })
+      app(included)
+      await go('/model-manager', { state: GET_INCLUDED_MODEL_READY })
+      await waitFor(() => expect(at.path).toBe('/'))
+      expect(mockApi.startSetupInstall).toHaveBeenCalledTimes(1)
+      // On to a conversation, back Home, and Back once more.
+      await go('/setup/x')
+      await back()
+      await back()
+      expect(at.path).toBe('/model-manager')
+      expect(await screen.findByRole('heading', { name: /set up your model/i })).toBeInTheDocument()
+      expect(mockApi.startSetupInstall).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not start again what the player cancelled', async () => {
+      app(demo)
+      await go('/model-manager', { state: GET_INCLUDED_MODEL_READY })
+      fireEvent.click(await screen.findByRole('button', { name: /cancel and go home/i }))
+      await waitFor(() => expect(at.path).toBe('/'))
+      await back()
+      expect(await screen.findByRole('button', { name: /get it ready/i })).toBeInTheDocument()
+      expect(mockApi.startSetupInstall).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('does not tell a demo player that the model downloads', async () => {
+    renderModelManager({ edition: demo })
+    expect(await screen.findByText(/it came with the demo/i)).toBeInTheDocument()
+    expect(screen.queryByText(/downloads once/i)).not.toBeInTheDocument()
+  })
+})
+
+// ── A setup tried again ──────────────────────────────────────────────────────
+
+describe('ModelManager — trying a failed setup again', () => {
+  const FAILED = {
+    ...RUNNING_JOB, status: 'failed' as const,
+    error_message: 'All connection attempts failed', error_code: 'NETWORK' as const,
+  }
+
+  // The first answer about the new job comes a moment after its id. Until then
+  // the page still had the old job's, and put its failure up again, for good:
+  // over a setup that was running, and that never brought the player home.
+  it('shows the new one, and goes Home when that is done', async () => {
+    let second: 'running' | 'complete' = 'running'
+    let started = 0
+    mockApi.startSetupInstall.mockImplementation(async () => ({ ok: true, data: { ...RUNNING_JOB, id: ++started } }))
+    mockApi.getSetupInstallStatus.mockImplementation(async (id: number) => {
+      await new Promise((r) => setTimeout(r, 20))
+      return { ok: true, data: id === 1 ? { ...FAILED, id } : { ...RUNNING_JOB, id, status: second } }
+    })
+    renderModelManager({ state: GET_INCLUDED_MODEL_READY, edition: { bundledModelId: REGISTRY_ENTRY.id } })
+    fireEvent.click(await screen.findByRole('button', { name: /confirm & install/i }))
+    await waitFor(() => expect(mockApi.getSetupInstallStatus).toHaveBeenLastCalledWith(2))
+    await act(async () => { await new Promise((r) => setTimeout(r, 100)) })
+    expect(screen.getByRole('heading', { name: /setting up your ai/i })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    second = 'complete'
+    expect(await screen.findByTestId('home-page', undefined, { timeout: 3000 })).toBeInTheDocument()
+  })
+})
+
 // ── Confirm install branch ───────────────────────────────────────────────────
 
 describe('ModelManager — confirm install', () => {
@@ -245,11 +453,13 @@ describe('ModelManager — confirm install', () => {
     expect(screen.getByText('6 GB')).toBeInTheDocument()
   })
 
-  it('shows the expected storage path', async () => {
+  it('shows the storage path the engine reports, never a hard-coded one', async () => {
     await goToConfirm()
     expect(
-      screen.getByText(/~\/.convsim\/models\/llm\/qwen3-4b-instruct-q4_k_m\.gguf/),
+      await screen.findByText(`/srv/convsim/models/llm/${REGISTRY_ENTRY.id}.gguf`),
     ).toBeInTheDocument()
+    expect(screen.getByText('Storage path')).toBeInTheDocument()
+    expect(screen.queryByText(/~\/\.convsim/)).not.toBeInTheDocument()
   })
 
   it('does not call installModel until Confirm is clicked', async () => {
@@ -352,7 +562,7 @@ describe('ModelManager — download progress', () => {
     }
   })
 
-  it('navigates to the library when the download reaches ready', async () => {
+  it('navigates Home when the download reaches ready', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       await goToInstalling()
@@ -374,7 +584,7 @@ describe('ModelManager — download progress', () => {
 
       await vi.advanceTimersByTimeAsync(2000)
 
-      await waitFor(() => expect(screen.getByTestId('library-page')).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByTestId('home-page')).toBeInTheDocument())
     } finally {
       vi.useRealTimers()
     }
@@ -595,7 +805,7 @@ describe('ModelManager — GGUF branch', () => {
     )
   })
 
-  it('registers the GGUF and starts the sidecar with the provided path', async () => {
+  it('registers the GGUF and has the engine load it', async () => {
     await goToGguf()
     fireEvent.change(screen.getByRole('textbox', { name: /file path/i }), {
       target: { value: '/home/user/models/my-model.gguf' },
@@ -606,13 +816,20 @@ describe('ModelManager — GGUF branch', () => {
         path: '/home/user/models/my-model.gguf',
       }),
     )
-    expect(mockApi.startSidecar).toHaveBeenCalledWith('/home/user/models/my-model.gguf')
+    // Selecting it loads it, also in place of a model the engine has. The
+    // engine's own start call answers 409 then, and the benchmark went on to
+    // measure the model from before.
+    await waitFor(() =>
+      expect(mockApi.useModel).toHaveBeenCalledWith({
+        runtime_id: 'llama_cpp',
+        model_id: '/home/user/models/my-model.gguf',
+      }),
+    )
+    expect(mockApi.startSidecar).not.toHaveBeenCalled()
   })
 
-  it('surfaces a sidecar start failure on the GGUF step instead of racing into the benchmark', async () => {
-    // The engine start is now awaited: a real failure is shown here, where the
-    // user can act on it — not one screen later as a cryptic benchmark error.
-    mockApi.startSidecar.mockResolvedValue({ ok: false, error: { kind: 'http-error', message: 'The AI engine couldn\'t start.', status: 503 } })
+  it('surfaces a file the engine cannot run on the GGUF step instead of racing into the benchmark', async () => {
+    mockApi.useModel.mockResolvedValue({ ok: false, error: { kind: 'http-error', message: 'The AI engine couldn\'t start with this model.', status: 503 } })
     await goToGguf()
     fireEvent.change(screen.getByRole('textbox', { name: /file path/i }), {
       target: { value: '/home/user/models/my-model.gguf' },
@@ -620,17 +837,6 @@ describe('ModelManager — GGUF branch', () => {
     fireEvent.click(screen.getByRole('button', { name: /use this file/i }))
     await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
     expect(screen.queryByRole('heading', { name: /model benchmark/i })).not.toBeInTheDocument()
-  })
-
-  it('treats an already-running engine (409) as success and continues to the benchmark', async () => {
-    mockApi.startSidecar.mockResolvedValue({ ok: false, error: { kind: 'http-error', message: 'SIDECAR_ALREADY_RUNNING', status: 409 } })
-    await goToGguf()
-    fireEvent.change(screen.getByRole('textbox', { name: /file path/i }), {
-      target: { value: '/home/user/models/my-model.gguf' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: /use this file/i }))
-    await screen.findByRole('heading', { name: /model benchmark/i })
-    expect(screen.getByRole('heading', { name: /model benchmark/i })).toBeInTheDocument()
   })
 
   it('shows the benchmark step after a valid GGUF path is submitted', async () => {

@@ -183,7 +183,7 @@ The MVP should contain only the features needed to prove the unique idea.
 | Local model runtime  | Run a local LLM through bundled `llama.cpp` sidecar or detected Ollama instance.  |
 | Model manager        | Install/detect/select local models.                                               |
 | Conversation loop    | User speaks/types; NPC understands/responds; transcript updates.                  |
-| Voice input          | Local mic capture, VAD, local STT.                                                |
+| Voice input          | Local mic capture, hands-free turn-taking, local STT.                             |
 | Voice output         | Local TTS with fixed synthetic voices; text fallback required.                    |
 | Scenario pack system | Import, validate, browse, and play declarative scenario packs.                    |
 | Starter scenarios    | At least 4 polished first-party scenarios.                                        |
@@ -320,7 +320,7 @@ interface ChatRuntime {
 }
 ```
 
-## 5.4 Recommended default LLMs
+### 5.4 Recommended default LLMs
 
 The app should not bundle large model weights in the repository. It should provide a model registry that lets users install supported models with license disclosure and checksum verification.
 
@@ -371,7 +371,7 @@ models:
       sha256: "<sha256>"
 ```
 
-## 5.5 Speech-to-text
+### 5.5 Speech-to-text
 
 Primary implementation:
 
@@ -388,29 +388,31 @@ STT requirements:
 | Requirement           | Target                                                                                |
 | --------------------- | ------------------------------------------------------------------------------------- |
 | Input                 | Microphone audio, 16 kHz mono internal format                                         |
-| Capture mode          | Push-to-talk and VAD auto-stop                                                        |
-| MVP latency target    | Final transcript within 1–3 seconds after user stops speaking on recommended hardware |
+| Capture mode          | Hands-free (the default once STT is ready) and push-to-talk                           |
+| MVP latency target    | Final transcript within 1–3 seconds after the recording closes on recommended hardware |
 | Text fallback         | Always available                                                                      |
 | Language selection    | Per scenario, default auto                                                            |
-| Transcript correction | User can edit last transcript before sending                                          |
+| Transcript correction | Off by default: a spoken line is sent as it was heard. A setting shows each transcript for correction before it is sent |
 | Local-only            | No network calls                                                                      |
 
-### 5.6 Voice activity detection
+### 5.6 Hands-free turn-taking
 
-Use Silero VAD for auto-stop speech detection. Silero is lightweight, MIT-licensed, supports PyTorch/ONNX runtimes, and its documentation reports sub-millisecond processing per 30ms+ chunk on a CPU thread. ([GitHub][11])
+Hands-free is how a spoken conversation runs once speech-to-text is ready. The player touches nothing: the microphone opens when it is their turn, their words are sent after they have been quiet for a set wait, and the microphone stays off while the NPC thinks and speaks. It runs in the web view, by loudness, and needs no model of its own. Silero VAD ([GitHub][11]) is optional and is used by the noise calibration only, which measures by loudness alone without it.
 
-VAD requirements:
+Requirements:
 
 | Requirement       | Target                                             |
 | ----------------- | -------------------------------------------------- |
-| Default mode      | Push-to-talk for reliability                       |
-| Optional mode     | Hands-free auto-stop                               |
-| Silence threshold | Configurable per user                              |
-| Noise calibration | 3-second first-run calibration                     |
-| Visual indicator  | Mic listening / speech detected / silence detected |
-| Failure fallback  | Manual send button                                 |
+| Default mode      | Hands-free when STT is ready; push-to-talk and typing stay one click away |
+| Speech onset      | Sound counts as speech once it has stayed above the speech level for 150 ms |
+| The wait          | A visible timer counts the quiet after the player stops talking, up to 3 seconds (2 to 5, chosen by the player). Speaking again starts it over, so a pause to think does not end the turn |
+| Sending           | When the wait runs out the recording is transcribed and sent with nothing pressed. A recording with no words in it is not sent. In a negotiation, a price said short ("thirteen eight") is written in full ("13,800") before it is sent |
+| The NPC's turn    | From the moment a turn is sent until the reply has been written and spoken, the microphone is off and its control is locked. There is no barge-in in this mode |
+| Speech level      | Lowered by itself in a quiet room; a 3-second noise calibration or a slider sets it per user |
+| Visual indicator  | One status area: whose turn it is, whether the microphone is on, and the count of quiet. A screen reader is told each change of turn |
+| Failure fallback  | A voice that stalls, or a turn that fails, hands the turn back with a notice and sends nothing by itself. Where loudness cannot be measured the conversation uses push-to-talk. Typing always works |
 
-Do not make continuous barge-in mandatory for MVP. It is technically impressive but not required to prove the concept.
+Continuous barge-in is not part of the MVP. Push-to-talk is the one mode in which a player can cut in.
 
 ### 5.7 Text-to-speech
 
@@ -495,6 +497,12 @@ pack_readme_fts
 ## 6. Core gameplay loop
 
 The MVP should implement a turn-based spoken conversation loop.
+
+**One turn is one player message plus the NPC's reply to it** — steps 6–13
+below, taken together. The two halves are not counted separately. `turn_count`,
+`duration.max_turns`, the transcript's `Turn N` labels and the debrief's key
+moments all use this one unit, and the NPC's opening (step 5) precedes the
+first turn rather than consuming it.
 
 ### 6.1 Player loop
 
@@ -783,7 +791,7 @@ rubric:
   ref: "../rubrics/interview-rubric.yaml"
 
 duration:
-  max_turns: 18
+  max_turns: 18            # whole turns: one player message + one NPC reply
   soft_time_limit_minutes: 20
 
 opening:
@@ -1090,7 +1098,8 @@ Settings / Model Manager
 
 Must show:
 
-* “Start a scenario”
+* “Start a conversation”: a few to begin with, each one press from its brief, and the way to all of them
+* The step that is missing, before anything else, when no model is ready
 * “Create/edit a scenario”
 * “Install model”
 * “Import pack”
@@ -1102,10 +1111,10 @@ Must show:
 Status card example:
 
 ```text
-Local runtime: Ready
-LLM: Qwen3 8B Instruct Q4_K_M
-STT: Whisper small.en
-TTS: Kokoro af_heart
+AI engine: Ready
+AI model: Qwen3 8B Instruct Q4_K_M
+Voice input: Whisper small.en
+Voice output: Kokoro af_heart
 Network required to play: No
 ```
 
@@ -1137,18 +1146,39 @@ Model recommendation
 Content rating
 ```
 
-### 9.4 Scenario setup screen
+### 9.4 Scenario setup screen — the Conversation Brief
 
 Must allow:
 
 * Difficulty selection.
 * Player role name.
 * Language selection.
-* Input mode: push-to-talk, hands-free, text-only.
+* Input mode: hands-free (selected once speech-to-text is ready), push-to-talk, text-only.
 * TTS on/off.
 * Visible state meters on/off if scenario permits.
 * Transcript saving on/off.
 * Random seed / variation seed.
+
+The screen is a briefing the player reads, not a settings form they fill in — a
+preflight screen for a conversation. It must be grokkable at a glance, without
+being read, and it must carry three tiers of visual weight:
+
+1. **The mission** — what this conversation is and what the player is trying to
+   achieve.
+2. **The decisions** — the two choices that change the conversation: how the
+   character behaves, and who the player is in it.
+3. **The setup** — the mechanical settings. Grouped and demoted, never hidden:
+   every control stays on the screen and one Tab (or one D-pad press) away.
+
+| Element           | Requirement                                                                                                       |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Brief hero        | Pack, title, summary, and the facts of the engagement: role, estimated length, turn limit, content rating, voice.  |
+| Mission objective | The scenario's `goals.player_visible`, numbered, in the brightest panel on the screen — a player who reads nothing else must still come away knowing what they are trying to do. A scenario that declares no goals falls back to the role brief, which is then not repeated elsewhere. `goals.hidden` is the NPC's covert agenda and is never part of the brief: the engine withholds it from the scenario response unless dev mode is active and the caller asks for it explicitly. |
+| Numbered sections | The settings read as a short labelled sequence, not an undifferentiated stack of fields.                          |
+| Difficulty traits | Patience, disclosure, volatility and time pressure drawn as meters; the fill always matches the number shown.     |
+| Purpose panel     | The rubric dimensions this scenario practises, when it declares any.                                              |
+| Readiness panel   | Runtime checks and the safety summary, visible while the player scrolls.                                          |
+| Launch bar        | Pinned to the bottom of the viewport: readiness, what is about to start, and the single primary action. A failed start is reported in the bar itself, not elsewhere on the page — the action can be pressed from any scroll position, so its outcome must be visible from there too. It must never cover the control the player has just focused — keyboard and D-pad navigation scroll to the bottom edge the bar occupies. |
 
 ### 9.5 Conversation screen
 
@@ -1159,9 +1189,9 @@ Must contain:
 | NPC panel             | Portrait/avatar, name, emotion, short status.                 |
 | Scene panel           | Background image or simple room.                              |
 | Transcript            | Scrollable, clear speaker labels.                             |
-| Mic control           | Push-to-talk button and hotkey.                               |
+| Mic control           | Hands-free: a status area showing whose turn it is, the count of quiet and the lock during the reply. Push-to-talk: a button and hotkey. |
 | Text input            | Always available.                                             |
-| Transcript correction | Edit last STT result before send.                             |
+| Transcript correction | Opt-in: check and edit the STT result before it is sent.      |
 | State meters          | Optional, scenario-controlled.                                |
 | Event banner          | For major scenario events.                                    |
 | End session           | Player can exit and generate debrief.                         |
@@ -1229,20 +1259,42 @@ Do not build a full node graph in MVP. A node graph is attractive later, but YAM
 
 The runtime should build prompts from structured scenario pieces.
 
-Prompt layers:
+Prompt layers, in two messages. The system message holds only what is
+constant for a session, so it is identical on every turn and the engine's
+prompt cache keeps all of it; everything that changes per turn is in the user
+turn, after it (issue #524):
 
 ```text
-1. Global simulator rules
-2. Safety policy
-3. Scenario brief
-4. NPC public persona
-5. NPC private persona
-6. Current state
-7. Recent transcript
-8. Relevant memory summary
-9. Current player utterance
+System message (the same on every turn of a session)
+ 1. Global simulator rules
+ 2. Safety policy
+ 3. Scenario brief                    (untrusted region begins)
+ 4. NPC public persona
+ 5. NPC private persona
+ 6. Rubric dimensions
+ 7. What each state variable means
+ 8. Relationship memory from earlier sessions
+ 9. Response style                    (untrusted region ends)
 10. Required JSON output schema
+
+User turn (per turn)
+11. Recent transcript                 (framed as untrusted data)
+12. Memory summary
+13. Current state
+14. Scenario events that fired        (framed as authored direction)
+15. The NPC's previous line           (framed as untrusted data)
+16. Current player utterance          (framed as untrusted input; always last)
 ```
+
+The scenario brief (3) is the title, the player's role label and the difficulty.
+The player's own brief and goals are left out: they are the app's words to the
+player, and the model took them for the NPC's part.
+
+Everything but the player's utterance is known as soon as the previous turn
+commits. The engine reads that prefix ahead, at session start and after each
+turn, while the player listens and answers (issue #525), so a turn reads only
+the player's words: on a laptop processor, the demo's first turn went from 32 s
+of prompt reading to about 1 s.
 
 ### 10.2 Runtime call sequence
 
@@ -1612,7 +1664,7 @@ If the app cannot hit these targets, it should degrade clearly:
 ```text
 High quality voice unavailable → text-only response
 Large LLM too slow → suggest smaller model
-VAD unreliable → push-to-talk mode
+Hands-free cannot hear the player → push-to-talk mode
 TTS too slow → disable voice output
 Model context full → summarize earlier transcript
 ```
@@ -1732,6 +1784,7 @@ GET  /api/scenarios
 GET  /api/scenarios/{scenario_id}
 
 POST /api/sessions
+GET  /api/sessions                       ?status=all|in_progress|ended&limit=1..500
 GET  /api/sessions/{session_id}
 POST /api/sessions/{session_id}/start
 POST /api/sessions/{session_id}/turn
@@ -1749,20 +1802,30 @@ DELETE /api/sessions/{session_id}
 /ws/session/{session_id}
 ```
 
-Events:
+Served by `convsim-core`. Every message is an envelope
+`{ "seq", "session_id", "type", "ts", "payload" }`; the payloads are:
 
 ```json
-{ "type": "session.state", "state": "NpcThinking" }
-{ "type": "stt.partial", "text": "I think my strongest..." }
-{ "type": "stt.final", "text": "I think my strongest example is..." }
-{ "type": "npc.token", "text": "That" }
-{ "type": "npc.final", "turn": { "...": "..." } }
-{ "type": "tts.audio_chunk", "url": "local-cache://..." }
-{ "type": "scenario.state_delta", "delta": { "trust": 4 } }
-{ "type": "scenario.event", "event_id": "rambling_warning" }
-{ "type": "safety.redirect", "reason": "..." }
-{ "type": "error", "message": "..." }
+{ "type": "session.state",        "payload": { "state": "PlayerTurnListening", "state_vars": { "trust": 54 }, "ending_type": null } }
+{ "type": "turn.progress",        "payload": { "stage": "reading", "prompt": { "processed": 512, "total": 2034, "cached": 0 }, "output_tokens": 0, "elapsed_ms": 3100 } }
+{ "type": "npc.token",            "payload": { "text": "That's insightful." } }
+{ "type": "npc.final",            "payload": { "content": "That's insightful. You've done your homework." } }
+{ "type": "scenario.state_delta", "payload": { "delta": { "trust": 4 }, "state_vars": { "trust": 54 }, "turn_number": 3, "emotion": "impressed", "event_flags": [], "triggered_scenario_events": [], "scenario_event_labels": {}, "ending_type": null, "salvaged": false, "timing": { "...": "..." } } }
+{ "type": "scenario.event",       "payload": { "flags": ["rambling_warning"] } }
+{ "type": "safety.redirect",      "payload": { "reason": "..." } }
+{ "type": "error",                "payload": { "code": "SESSION_NOT_FOUND", "message": "..." } }
+{ "type": "stt.partial",          "payload": { "text": "I think my strongest..." } }
+{ "type": "stt.final",            "payload": { "text": "I think my strongest example is...", "confidence": 0.9 } }
+{ "type": "tts.audio_chunk",      "payload": { "turn_number": 3, "chunk_index": 0, "text": "...", "voice_id": "af_heart", "audio_path": "/sessions/sess-…/speech/3/0", "pending": true, "cache_path": null, "error": null } }
 ```
+
+`npc.token` carries one checked sentence at a time; the sentences of a turn
+concatenate to the committed line, and the REST turn response always equals
+what was streamed. `npc.final` marks the end of the spoken line only; the
+turn's state change arrives on `scenario.state_delta` at commit. The stages of
+`turn.progress` are defined in `convsim_core/services/turn_timing.py`. A
+second `POST /turn` while one is in flight is refused with 409
+`TURN_IN_PROGRESS`. See `docs/architecture.md` for the origin rule.
 
 ---
 
@@ -1823,8 +1886,8 @@ Definition of done:
 
 * Push-to-talk mic capture works.
 * Whisper.cpp local transcription works.
-* Silero VAD optional auto-stop works.
-* User can edit transcript before sending.
+* Hands-free turn-taking works: the wait is visible, speaking again starts it over, and the microphone is off while the NPC thinks and speaks.
+* User can choose to check the transcript before it is sent.
 * Speech works in at least English and one non-English language scenario.
 * Text fallback remains available.
 

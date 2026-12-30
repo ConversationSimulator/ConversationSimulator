@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { StrictMode } from 'react'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import Conversation from '../screens/Conversation'
 import type {
@@ -10,9 +10,10 @@ import type {
   TurnResponse,
   SessionEndResponse,
   ScenarioInfo,
+  TurnStage,
   WsEvent,
 } from '@convsim/shared'
-import type { ApiError } from '../api/errors'
+import type { ApiError, ApiResult } from '../api/errors'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -24,6 +25,11 @@ vi.mock('../api/client', () => ({
     getScenario: vi.fn(),
     getSetupInstallStatus: vi.fn(),
     getSessionTranscript: vi.fn(),
+    // Resume reads the recorded setup back when there is no route state
+    // (issue #501 §1), which is how most of these tests render the screen.
+    getSession: vi.fn(),
+    // This machine's recent speeds, for the reply-start estimate (issue #539).
+    getRollingSpeeds: vi.fn(),
   },
   apiClient: {
     health: vi.fn(),
@@ -158,10 +164,26 @@ function renderConversation(routeState?: Record<string, unknown>) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Tests that opt into technical wording (or dev mode) write to localStorage,
+  // and jsdom keeps it between tests in the same file — so a later test would
+  // inherit the previous one's wording level.
+  localStorage.clear()
   // Default: connectSession returns a no-op connection; getScenario returns null
   mockApi.connectSession.mockReturnValue({ close: vi.fn() })
   mockApi.getScenario.mockResolvedValue({ ok: true, data: null } as never)
+  // Rendering without route state is the resume path, so the screen asks the
+  // core for the setup it recorded. Default to "unavailable": these tests are
+  // about the conversation, not about what the setup fetch adds.
+  mockApi.getSession.mockResolvedValue({
+    ok: false,
+    error: { kind: 'network', message: 'not mocked' },
+  } as never)
   mockApiClient.uploadAudio.mockResolvedValue({ ok: true, data: { transcript: null, status: 'unavailable' } })
+  // No recorded turns on this machine unless a test says otherwise (issue #539).
+  mockApi.getRollingSpeeds.mockResolvedValue({
+    ok: true,
+    data: { runtime_id: 'fake', model_id: null, samples: 0, reading_tps: null, writing_tps: null, first_token_ms: null, first_words_ms: null, total_ms: null },
+  })
   // The screen reads health to learn which model the turn estimate belongs to.
   mockApiClient.health.mockResolvedValue({ ok: true, data: healthResponse })
   // Turn timings persist in localStorage by design, and the test store is shared
@@ -193,10 +215,25 @@ describe('Conversation screen', () => {
       await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
     })
 
-    it('shows the session id in the header', async () => {
+    it('keeps the session id and raw flow state out of the header by default', async () => {
+      // Issue #501 §2: "Session: sess-… | State: PlayerTurnListening" was the
+      // first thing a new player read on this screen.
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      renderConversation()
+      await waitFor(() =>
+        expect(screen.getByTestId('conversation-subhead')).toBeInTheDocument(),
+      )
+      expect(screen.queryByText(SESSION_ID)).not.toBeInTheDocument()
+      expect(screen.queryByText('PlayerTurnListening')).not.toBeInTheDocument()
+      expect(screen.getByTestId('conversation-subhead')).toHaveTextContent('Your turn')
+    })
+
+    it('shows the session id and raw flow state at the technical wording level', async () => {
+      localStorage.setItem('convsim.ui.languageLevel', 'technical')
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       renderConversation()
       await waitFor(() => expect(screen.getByText(SESSION_ID)).toBeInTheDocument())
+      expect(screen.getByText('PlayerTurnListening')).toBeInTheDocument()
     })
 
     it('shows an error alert when startSession fails', async () => {
@@ -240,6 +277,147 @@ describe('Conversation screen', () => {
       expect(screen.getByRole('textbox', { name: /your response/i })).toBeInTheDocument()
       // … and no scary error banner covers a working conversation.
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('restores the meters when resuming, not just the transcript', async () => {
+      // Issue #501 §1 and §3: meter values only ever arrived with a turn, so a
+      // player who stepped out to Settings came back to a conversation with no
+      // meters at all — on the screen whose opening line tells them to watch
+      // the two meters above it — until they sent another message.
+      mockApi.startSession.mockResolvedValue({
+        ok: false,
+        error: { kind: 'network', message: 'INVALID_TRANSITION' },
+      })
+      mockApi.getSessionTranscript.mockResolvedValue({
+        ok: true,
+        data: {
+          session_id: SESSION_ID,
+          scenario_id: 'behavioral_interview',
+          transcript_saved: true,
+          turns: [
+            { turn_number: 0, role: 'npc_opening', content: 'Thanks for coming in.', flow_state_after: 'PlayerTurnListening' },
+            { turn_number: 1, role: 'player', content: 'Happy to be here.', flow_state_after: 'NpcThinking' },
+            { turn_number: 2, role: 'npc', content: 'Walk me through your background.', flow_state_after: 'PlayerTurnListening' },
+          ],
+        },
+      })
+      mockApi.getSession.mockResolvedValue({
+        ok: true,
+        data: {
+          session_id: SESSION_ID,
+          scenario_id: 'behavioral_interview',
+          state: 'PlayerTurnListening',
+          created_at: '2026-07-01T00:00:00Z',
+          setup: {},
+          turn_count: 1,
+          visible_state: { trust: 62, patience: 70 },
+        },
+      } as never)
+      renderConversation()
+
+      await waitFor(() => expect(screen.getByTestId('state-vars')).toBeInTheDocument())
+      expect(screen.getByTestId('state-meter-trust')).toHaveTextContent('62')
+      expect(screen.getByTestId('state-meter-patience')).toHaveTextContent('70')
+      // Nothing moved on arrival: the values the session was left at are the
+      // baseline, not a change from anything.
+      expect(screen.getByTestId('state-meter-delta-trust')).not.toHaveTextContent('+')
+    })
+
+    it('keeps counting whole turns when resuming a session that saves no transcript', async () => {
+      // Issue #501 §4: the transcript endpoint answers a session started with
+      // transcript saving off with no rows, always, so there is nothing to count
+      // the resumed turns from and the labels restarted at "Turn 1" over a
+      // session the server was three turns into — the debrief-says-4 /
+      // transcript-says-1 mismatch again, on the screen resume was added for.
+      mockApi.startSession.mockResolvedValue({
+        ok: false,
+        error: { kind: 'network', message: 'INVALID_TRANSITION' },
+      })
+      mockApi.getSessionTranscript.mockResolvedValue({
+        ok: true,
+        data: {
+          session_id: SESSION_ID,
+          scenario_id: 'behavioral_interview',
+          transcript_saved: false,
+          message: 'Transcript saving is disabled for this session.',
+          turns: [],
+        },
+      })
+      mockApi.getSession.mockResolvedValue({
+        ok: true,
+        data: {
+          session_id: SESSION_ID,
+          scenario_id: 'behavioral_interview',
+          state: 'PlayerTurnListening',
+          created_at: '2026-07-01T00:00:00Z',
+          setup: { save_transcript: false },
+          turn_count: 3,
+          visible_state: { trust: 55 },
+        },
+      } as never)
+      mockApi.submitTurn.mockResolvedValue({ ok: true, data: turnResponse })
+      renderConversation()
+
+      // Wait for the session read to land before sending, so the counter is
+      // seeded rather than racing the player's message.
+      await waitFor(() => expect(screen.getByTestId('state-meter-trust')).toHaveTextContent('55'))
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'Picking up where we left off.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      await waitFor(() =>
+        expect(screen.getByText('Hello there. I am a simulated NPC.')).toBeInTheDocument(),
+      )
+      // Three whole turns already played, so this exchange is the fourth — both
+      // halves of it, and nothing numbered 1.
+      expect(screen.getAllByText('Turn 4')).toHaveLength(2)
+      expect(screen.queryByText('Turn 1')).not.toBeInTheDocument()
+    })
+
+    it('restores the voice input mode when resuming, not just the transcript', async () => {
+      // Issue #501 §1: the resume path has no route state, so the composer
+      // mounted text-only, and VoiceInput decides text-only versus mic once, at
+      // mount. The input mode read back from the server arrived too late to be
+      // honoured and a push-to-talk session came back without its mic.
+      mockApi.startSession.mockResolvedValue({
+        ok: false,
+        error: { kind: 'network', message: 'INVALID_TRANSITION' },
+      })
+      mockApi.getSessionTranscript.mockResolvedValue({
+        ok: true,
+        data: {
+          session_id: SESSION_ID,
+          scenario_id: 'behavioral_interview',
+          transcript_saved: true,
+          turns: [
+            { turn_number: 0, role: 'npc_opening', content: 'Thanks for coming in.', flow_state_after: 'PlayerTurnListening' },
+          ],
+        },
+      })
+      mockApi.getSession.mockResolvedValue({
+        ok: true,
+        data: {
+          session_id: SESSION_ID,
+          scenario_id: 'behavioral_interview',
+          state: 'PlayerTurnListening',
+          created_at: '2026-07-01T00:00:00Z',
+          setup: { input_mode: 'push-to-talk' },
+          turn_count: 0,
+          visible_state: {},
+        },
+      } as never)
+      renderConversation()
+
+      // jsdom has no MediaRecorder, so the voice-mode composer reports capture
+      // as unsupported — a notice only that composer renders, which makes it
+      // the marker that the mode was restored. The text-only composer's own
+      // notice must be gone with it.
+      await waitFor(() =>
+        expect(screen.getByText(/microphone capture is not supported/i)).toBeInTheDocument(),
+      )
+      expect(screen.queryByTestId('text-only-notice')).not.toBeInTheDocument()
+      expect(screen.getByRole('textbox', { name: /your response/i })).toBeInTheDocument()
     })
   })
 
@@ -432,8 +610,8 @@ describe('Conversation screen', () => {
       // The failed message must not linger in the transcript.
       expect(screen.queryByText('This will fail.')).not.toBeInTheDocument()
 
-      // A successful retry should be labelled Turn 2 (opening was Turn 1),
-      // with no gap or duplicate from the rolled-back attempt.
+      // A successful retry is the first whole turn, with no gap or duplicate
+      // from the rolled-back attempt.
       mockApi.submitTurn.mockResolvedValue({ ok: true, data: turnResponse })
       fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
         target: { value: 'Retry message.' },
@@ -443,19 +621,45 @@ describe('Conversation screen', () => {
       await waitFor(() =>
         expect(screen.getByText('Retry message.')).toBeInTheDocument(),
       )
-      // Opening=Turn 1, retry player=Turn 2, NPC=Turn 3. The absence of a
-      // Turn 4 confirms the failed attempt did not consume a turn number.
-      expect(screen.getByText('Turn 2')).toBeInTheDocument()
-      expect(screen.queryByText('Turn 4')).not.toBeInTheDocument()
+      // Opening is labelled, the retry's message and the reply to it are both
+      // "Turn 1" (issue #501 §4). The absence of a Turn 2 confirms the failed
+      // attempt did not consume a turn number.
+      expect(screen.getByText('Opening')).toBeInTheDocument()
+      expect(screen.getAllByText('Turn 1')).toHaveLength(2)
+      expect(screen.queryByText('Turn 2')).not.toBeInTheDocument()
     })
 
-    it('shows turn number markers in the transcript', async () => {
+    it('labels the opening rather than numbering it as a turn', async () => {
+      // Issue #501 §4: the opening answers nothing, so it is not half a turn.
       mockApi.submitTurn.mockResolvedValue({ ok: true, data: turnResponse })
       renderConversation()
       await waitFor(() =>
         expect(screen.getByText('Thanks for coming in. Tell me about yourself.')).toBeInTheDocument(),
       )
-      expect(screen.getByText(/Turn 1/)).toBeInTheDocument()
+      expect(screen.getByText('Opening')).toBeInTheDocument()
+      expect(screen.queryByText(/Turn 1/)).not.toBeInTheDocument()
+    })
+
+    it('numbers one player message and the reply to it as a single turn', async () => {
+      mockApi.submitTurn.mockResolvedValue({ ok: true, data: turnResponse })
+      renderConversation()
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).toBeInTheDocument(),
+      )
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'I have five years of experience.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      await waitFor(() =>
+        expect(screen.getByText('Hello there. I am a simulated NPC.')).toBeInTheDocument(),
+      )
+      // Both halves of the exchange carry Turn 1 — which is also what
+      // convsim-core counts in turn_count and what max_turns is measured in.
+      const labels = screen.getAllByText('Turn 1')
+      expect(labels).toHaveLength(2)
+      expect(screen.queryByText('Turn 2')).not.toBeInTheDocument()
+      expect(screen.queryByText('Turn 3')).not.toBeInTheDocument()
     })
 
     it('shows the player message immediately after submit without waiting for REST', async () => {
@@ -597,15 +801,134 @@ describe('Conversation screen', () => {
     })
   })
 
-  describe('state variables panel', () => {
-    it('shows NPC state variables section when show_state_meters is true (default)', async () => {
+  describe('conversation meters', () => {
+    it('shows the meters when show_state_meters is true (default)', async () => {
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       renderConversation()
       await waitFor(() =>
         expect(screen.getByTestId('state-vars')).toBeInTheDocument(),
       )
-      expect(screen.getByTestId('state-vars')).toHaveTextContent('trust')
-      expect(screen.getByTestId('state-vars')).toHaveTextContent('patience')
+      expect(screen.getByTestId('state-vars')).toHaveTextContent('Trust')
+      expect(screen.getByTestId('state-vars')).toHaveTextContent('Patience')
+    })
+
+    it('humanizes snake_case variable names in plain wording', async () => {
+      // Issue #501 §3: "objective_progress" is a YAML key, not a label.
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      renderConversation()
+      await waitFor(() => expect(screen.getByTestId('state-vars')).toBeInTheDocument())
+      expect(screen.getByTestId('state-meter-objective_progress')).toHaveTextContent(
+        'Objective progress',
+      )
+    })
+
+    it('keeps the raw variable keys at the technical wording level', async () => {
+      localStorage.setItem('convsim.ui.languageLevel', 'technical')
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      renderConversation()
+      await waitFor(() => expect(screen.getByTestId('state-vars')).toBeInTheDocument())
+      expect(screen.getByTestId('state-meter-objective_progress')).toHaveTextContent(
+        'objective_progress',
+      )
+    })
+
+    it('sits above the transcript, where the tutorial says the meters are', async () => {
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      renderConversation()
+      await waitFor(() => expect(screen.getByTestId('state-vars')).toBeInTheDocument())
+      const meters = screen.getByTestId('state-vars')
+      const transcript = screen.getByRole('log')
+      // Node.DOCUMENT_POSITION_FOLLOWING === 4: the transcript comes after.
+      expect(meters.compareDocumentPosition(transcript) & 4).toBeTruthy()
+    })
+
+    it('shows how far each meter moved on the latest turn', async () => {
+      // The tutorial says "Engagement just ticked up"; nothing on screen used
+      // to tick (issue #501 §3).
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      mockApi.submitTurn.mockResolvedValue({
+        ok: true,
+        data: {
+          ...turnResponse,
+          events: [
+            turnResponse.events[0],
+            {
+              ...turnResponse.events[1],
+              payload: {
+                ...turnResponse.events[1].payload,
+                visible_state: { trust: 60, patience: 75, rapport: 50, openness: 50, objective_progress: 0 },
+              },
+            },
+          ],
+        },
+      })
+      renderConversation()
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).toBeInTheDocument(),
+      )
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'Something encouraging.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      await waitFor(() =>
+        expect(screen.getByTestId('state-meter-delta-trust')).toHaveTextContent('+10'),
+      )
+      // A meter that did not move says nothing.
+      expect(screen.getByTestId('state-meter-delta-patience')).not.toHaveTextContent('+')
+    })
+
+    it('keeps the movement when the authoritative snapshot repeats it', async () => {
+      // One turn produces two snapshots: npc.final applies the delta
+      // optimistically, then session.state delivers the same numbers as fact.
+      // Measured against the previous snapshot the second one is a move of
+      // zero, which wiped the arrow the first one had just earned — so the
+      // tick the tutorial talks about flashed and vanished (issue #501 §3).
+      let wsCallback: ((event: WsEvent) => void) | null = null
+      mockApi.connectSession.mockImplementation((_id, cb) => {
+        wsCallback = cb
+        return { close: vi.fn() }
+      })
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      mockApi.submitTurn.mockResolvedValue({ ok: true, data: turnResponse })
+      renderConversation()
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).toBeInTheDocument(),
+      )
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'Something encouraging.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      const moved = { trust: 60, patience: 75, rapport: 50, openness: 50, objective_progress: 0 }
+      act(() => {
+        wsCallback?.({
+          type: 'npc.final',
+          seq: 1,
+          session_id: SESSION_ID,
+          ts: '2026-07-01T00:01:00Z',
+          payload: {
+            content: 'Good to hear.',
+            emotion: 'warm',
+            state_delta: { trust: 10 },
+            event_flags: [],
+          },
+        })
+      })
+      await waitFor(() =>
+        expect(screen.getByTestId('state-meter-delta-trust')).toHaveTextContent('+10'),
+      )
+
+      act(() => {
+        wsCallback?.({
+          type: 'session.state',
+          seq: 2,
+          session_id: SESSION_ID,
+          ts: '2026-07-01T00:01:01Z',
+          payload: { state: 'PlayerTurnListening', state_vars: moved, ending_type: null },
+        })
+      })
+      expect(screen.getByTestId('state-meter-delta-trust')).toHaveTextContent('+10')
     })
 
     it('hides state variables when show_state_meters is false', async () => {
@@ -642,7 +965,117 @@ describe('Conversation screen', () => {
       await waitFor(() =>
         expect(screen.getByTestId('banner-event')).toBeInTheDocument(),
       )
-      expect(screen.getByTestId('banner-event')).toHaveTextContent('rapport_milestone')
+      // Issue #501 §2: "Scenario event: rapport_milestone" is two pieces of
+      // jargon and an identifier. Plain wording says what happened.
+      expect(screen.getByTestId('banner-event')).toHaveTextContent(
+        'Something changed: Rapport milestone',
+      )
+    })
+
+    it('announces a scenario event the engine fired on the turn', async () => {
+      // Engine-fired events (a meter crossing a threshold) arrive only on the
+      // npc_turn payload as triggered_scenario_events, and nothing read them:
+      // the banner was fed solely by the WebSocket scenario.event frame, which
+      // carries the NPC's self-declared flags and which convsim-core does not
+      // send. So the tutorial fired warm_moment and then told the player they
+      // "would have seen a short note above the transcript" (issue #501 §3).
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      mockApi.submitTurn.mockResolvedValue({
+        ok: true,
+        data: {
+          ...turnResponse,
+          events: [
+            turnResponse.events[0],
+            {
+              ...turnResponse.events[1],
+              payload: {
+                ...turnResponse.events[1].payload,
+                triggered_scenario_events: ['warm_moment'],
+              },
+            },
+          ],
+        },
+      })
+      renderConversation()
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).toBeInTheDocument(),
+      )
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'Something encouraging.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      await waitFor(() =>
+        expect(screen.getByTestId('banner-event')).toHaveTextContent(
+          'Something changed: Warm moment',
+        ),
+      )
+    })
+
+    it("says what an event changed in the scenario author's words, and names one without any by its id", async () => {
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      mockApi.submitTurn.mockResolvedValue({
+        ok: true,
+        data: {
+          ...turnResponse,
+          events: [
+            turnResponse.events[0],
+            {
+              ...turnResponse.events[1],
+              payload: {
+                ...turnResponse.events[1].payload,
+                triggered_scenario_events: ['research_anchor_reward', 'close_the_gap'],
+                scenario_event_labels: {
+                  research_anchor_reward: 'Ray respects how well prepared you are',
+                },
+              },
+            },
+          ],
+        },
+      })
+      renderConversation()
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).toBeInTheDocument(),
+      )
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'Comparable cars sell for less.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      await waitFor(() =>
+        expect(screen.getByTestId('banner-event')).toHaveTextContent(
+          'Something changed: Ray respects how well prepared you are · Close the gap',
+        ),
+      )
+      expect(screen.getByTestId('banner-event')).not.toHaveTextContent(/anchor/i)
+    })
+
+    it('keeps the raw event flags in the banner at the technical level', async () => {
+      localStorage.setItem('convsim.ui.languageLevel', 'technical')
+      let wsCallback: ((event: WsEvent) => void) | null = null
+      mockApi.connectSession.mockImplementation((_id, cb) => {
+        wsCallback = cb
+        return { close: vi.fn() }
+      })
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      renderConversation()
+      await waitFor(() => expect(screen.getByTestId('npc-panel')).toBeInTheDocument())
+
+      act(() => {
+        wsCallback?.({
+          type: 'scenario.event',
+          seq: 1,
+          session_id: SESSION_ID,
+          ts: '2026-07-01T00:01:00Z',
+          payload: { flags: ['rapport_milestone'] },
+        })
+      })
+
+      await waitFor(() =>
+        expect(screen.getByTestId('banner-event')).toHaveTextContent(
+          'Scenario event: rapport_milestone',
+        ),
+      )
     })
 
     it('shows a safety redirect banner when websocket delivers safety.redirect', async () => {
@@ -871,6 +1304,544 @@ describe('Conversation screen', () => {
       )
       // No phantom streaming bubble should linger next to the error.
       expect(screen.queryByTestId('streaming-turn')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('streaming sentence by sentence (issue #538)', () => {
+    function connectWith(): { fire: (event: WsEvent) => void } {
+      let wsCallback: ((event: WsEvent) => void) | null = null
+      mockApi.connectSession.mockImplementation((_id, cb) => {
+        wsCallback = cb
+        return { close: vi.fn() }
+      })
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      return { fire: (event) => act(() => wsCallback?.(event)) }
+    }
+
+    function ev<T extends WsEvent['type']>(type: T, payload: Extract<WsEvent, { type: T }>['payload'], seq = 1): WsEvent {
+      return { type, seq, session_id: SESSION_ID, ts: '2026-07-01T00:01:00Z', payload } as WsEvent
+    }
+
+    async function submitFirst(text = 'Tell me more.') {
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).toBeInTheDocument(),
+      )
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), { target: { value: text } })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+    }
+
+    it('commits the line from npc.final with content only and re-enables the reply box before the turn commits', async () => {
+      const { fire } = connectWith()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation()
+      await submitFirst()
+
+      fire(ev('npc.token', { text: 'First sentence.' }, 1))
+      fire(ev('npc.token', { text: ' Second one.' }, 2))
+      await waitFor(() => expect(screen.getByTestId('streaming-turn')).toHaveTextContent('First sentence. Second one.'))
+      // Still writing: the box is disabled.
+      expect(screen.getByRole('textbox', { name: /your response/i })).toBeDisabled()
+
+      fire(ev('npc.final', { content: 'First sentence. Second one.' }, 3))
+      await waitFor(() => expect(screen.queryByTestId('streaming-turn')).not.toBeInTheDocument())
+      expect(screen.getByText('First sentence. Second one.')).toBeInTheDocument()
+      // The line is complete: the player can type again while the core finishes.
+      expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled()
+      // No emotion was claimed before the commit reported one.
+      expect(screen.queryByTestId('npc-emotion')).not.toBeInTheDocument()
+      expect(screen.getByTestId('turn-finishing-indicator')).toHaveTextContent(/updating the scene/i)
+    })
+
+    it('applies the emotion, flags and meters from scenario.state_delta onto the committed row', async () => {
+      const { fire } = connectWith()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation({ show_state_meters: true })
+      await submitFirst()
+
+      fire(ev('npc.token', { text: 'Interesting.' }, 1))
+      fire(ev('npc.final', { content: 'Interesting.' }, 2))
+      fire(ev('scenario.state_delta', {
+        delta: { trust: 5 },
+        state_vars: { trust: 55, patience: 75, rapport: 50, openness: 50, objective_progress: 0 },
+        turn_number: 1,
+        emotion: 'impressed',
+        event_flags: ['honesty_demonstrated'],
+        triggered_scenario_events: [],
+        ending_type: null,
+      }, 3))
+
+      await waitFor(() => expect(screen.getByTestId('npc-emotion')).toHaveTextContent(/impressed/i))
+      expect(screen.getByTestId('turn-mood')).toHaveTextContent(/impressed/i)
+      const trust = screen.getByRole('meter', { name: /trust/i })
+      expect(trust).toHaveAttribute('aria-valuenow', '55')
+    })
+
+    it('queues a message sent before the commit and delivers it exactly once when the turn lands', async () => {
+      const { fire } = connectWith()
+      let resolveFirst: ((r: { ok: true; data: TurnResponse }) => void) | null = null
+      mockApi.submitTurn
+        .mockReturnValueOnce(new Promise((r) => { resolveFirst = r }))
+        .mockResolvedValue({ ok: true, data: turnResponse })
+      renderConversation()
+      await submitFirst('Opening question.')
+
+      fire(ev('npc.token', { text: 'Here is the reply.' }, 1))
+      fire(ev('npc.final', { content: 'Here is the reply.' }, 2))
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled(),
+      )
+
+      // The player answers before the core has saved the turn.
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), { target: { value: 'My follow-up.' } })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+      await waitFor(() => expect(screen.getByTestId('queued-message')).toHaveTextContent('My follow-up.'))
+      expect(mockApi.submitTurn).toHaveBeenCalledTimes(1)
+
+      // The first turn commits; the queued message goes out once.
+      await act(async () => {
+        resolveFirst!({ ok: true, data: turnResponse })
+      })
+      await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(2))
+      expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false)
+      await waitFor(() => expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument())
+      // Both messages are in the transcript, numbered as two whole turns.
+      await waitFor(() => expect(screen.getByText('My follow-up.')).toBeInTheDocument())
+      // The label is two spans ("Turn 2" · "You"); the follow-up opened whole turn 2.
+      expect(screen.getAllByText('Turn 2').length).toBeGreaterThanOrEqual(1)
+    })
+
+    it('lets the player remove a queued message instead of sending it', async () => {
+      const { fire } = connectWith()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation()
+      await submitFirst()
+      fire(ev('npc.final', { content: 'Reply.' }, 1))
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled(),
+      )
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), { target: { value: 'Never mind.' } })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+      await waitFor(() => expect(screen.getByTestId('queued-message')).toBeInTheDocument())
+      fireEvent.click(screen.getByRole('button', { name: /remove queued message/i }))
+      expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument()
+      expect(mockApi.submitTurn).toHaveBeenCalledTimes(1)
+    })
+
+    it('hands a queued message back to the reply box when the turn it waited for fails', async () => {
+      const { fire } = connectWith()
+      let resolveFirst: ((r: ApiResult<TurnResponse>) => void) | null = null
+      mockApi.submitTurn.mockReturnValueOnce(new Promise((r) => { resolveFirst = r }))
+      renderConversation()
+      await submitFirst('Opening question.')
+      fire(ev('npc.final', { content: 'Here is the reply.' }, 1))
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled(),
+      )
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), { target: { value: 'My follow-up.' } })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+      await waitFor(() => expect(screen.getByTestId('queued-message')).toHaveTextContent('My follow-up.'))
+
+      // The turn the message was queued behind fails.
+      await act(async () => {
+        resolveFirst!({ ok: false, error: { kind: 'http-error', message: 'The turn could not be saved.', status: 500 } })
+      })
+
+      // It is not sent into the failed turn, and it does not stay queued for
+      // ever either: it is back where the player typed it.
+      await waitFor(() => expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument())
+      expect(screen.getByRole('textbox', { name: /your response/i })).toHaveValue('My follow-up.')
+      expect(mockApi.submitTurn).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+
+      // Sending it now is an ordinary turn.
+      mockApi.submitTurn.mockResolvedValue({ ok: true, data: turnResponse })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+      await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(2))
+      expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false)
+    })
+
+    it('hands back a second queued message after a second failed turn', async () => {
+      const { fire } = connectWith()
+      const settle: Array<(r: ApiResult<TurnResponse>) => void> = []
+      mockApi.submitTurn.mockImplementation(() => new Promise((r) => { settle.push(r) }))
+      renderConversation()
+
+      for (const [n, queued] of [[1, 'First follow-up.'], [2, 'Second follow-up.']] as const) {
+        const box = () => screen.getByRole('textbox', { name: /your response/i })
+        if (n === 1) await submitFirst('Opening question.')
+        else fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+        await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(n))
+        fire(ev('npc.final', { content: `Reply ${n}.` }, n))
+        await waitFor(() => expect(box()).not.toBeDisabled())
+        fireEvent.change(box(), { target: { value: queued } })
+        fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+        await waitFor(() => expect(screen.getByTestId('queued-message')).toHaveTextContent(queued))
+        await act(async () => {
+          settle[n - 1]({ ok: false, error: { kind: 'http-error', message: 'The turn could not be saved.', status: 500 } })
+        })
+        await waitFor(() => expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument())
+        expect(box()).toHaveValue(queued)
+      }
+    })
+
+    it('applies the REST snapshot when the row was committed over the socket', async () => {
+      const { fire } = connectWith()
+      let resolveTurn: ((r: { ok: true; data: TurnResponse }) => void) | null = null
+      mockApi.submitTurn.mockReturnValueOnce(new Promise((r) => { resolveTurn = r }))
+      renderConversation({ show_state_meters: true })
+      await submitFirst()
+      fire(ev('npc.final', { content: 'Hello there. I am a simulated NPC.' }, 1))
+      await act(async () => {
+        resolveTurn!({
+          ok: true,
+          data: {
+            ...turnResponse,
+            events: [
+              turnResponse.events[0],
+              {
+                ...turnResponse.events[1],
+                payload: {
+                  ...turnResponse.events[1].payload,
+                  emotion: 'curious',
+                  event_flags: ['asked_a_question'],
+                  visible_state: { trust: 61, patience: 75, rapport: 50, openness: 50, objective_progress: 0 },
+                },
+              },
+            ],
+          },
+        })
+      })
+      // One row, not two; and the REST state landed on it.
+      await waitFor(() => expect(screen.getByTestId('npc-emotion')).toHaveTextContent(/curious/i))
+      expect(screen.getAllByText('Hello there. I am a simulated NPC.')).toHaveLength(1)
+      expect(screen.getByRole('meter', { name: /trust/i })).toHaveAttribute('aria-valuenow', '61')
+    })
+
+    it('records the stage the core reports while the turn runs', async () => {
+      const { fire } = connectWith()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation()
+      await submitFirst()
+      fire(ev('turn.progress', { stage: 'reading', prompt: { processed: 256, total: 2034, cached: 0 }, output_tokens: 0, elapsed_ms: 3000 }, 1))
+      await waitFor(() => expect(screen.getByTestId('conversation-page')).toHaveAttribute('data-turn-stage', 'reading'))
+      fire(ev('turn.progress', { stage: 'writing', prompt: null, output_tokens: 3, elapsed_ms: 9000 }, 2))
+      await waitFor(() => expect(screen.getByTestId('conversation-page')).toHaveAttribute('data-turn-stage', 'writing'))
+      // Writing counts as streaming for the panel even before a sentence lands.
+      expect(screen.getByTestId('npc-turn-progress-heading')).toHaveTextContent(/replying/i)
+    })
+  })
+
+  describe('live turn progress (issue #539)', () => {
+    const namedScenario: ScenarioInfo = { ...mockScenario, npc_name: 'Dana Whitfield' }
+
+    function connect(): { fire: (event: WsEvent) => void } {
+      let wsCallback: ((event: WsEvent) => void) | null = null
+      mockApi.connectSession.mockImplementation((_id, cb) => {
+        wsCallback = cb
+        return { close: vi.fn() }
+      })
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      mockApi.getScenario.mockResolvedValue({ ok: true, data: namedScenario })
+      return { fire: (event) => act(() => wsCallback?.(event)) }
+    }
+    const progress = (stage: TurnStage, prompt: { processed: number; total: number; cached: number } | null, seq: number): WsEvent =>
+      ({ type: 'turn.progress', seq, session_id: SESSION_ID, ts: 't', payload: { stage, prompt, output_tokens: 0, elapsed_ms: seq * 1000 } }) as WsEvent
+
+    async function submitFirst() {
+      await waitFor(() => expect(screen.getByRole('textbox', { name: /your response/i })).toBeInTheDocument())
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), { target: { value: 'Hello.' } })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+    }
+
+    it('opens a connected turn at getting ready, not at the no-socket fallback, before the first report', async () => {
+      // Between submit and the core's first turn.progress event the panel has
+      // no stage. With the socket open that is the start of getting ready: it
+      // used to show the no-socket fallback ("thinking", the whole-turn
+      // median) and step back to "getting ready" when the event came, with an
+      // announcement for each.
+      recordTurnSample(MODEL_NAME, 40_000)
+      mockApi.getRollingSpeeds.mockResolvedValue({
+        ok: true,
+        data: { runtime_id: 'llama_cpp', model_id: 'm', samples: 5, reading_tps: 87, writing_tps: 6.5, first_token_ms: 24000, first_words_ms: 27000, total_ms: 62000 },
+      })
+      let wsCallback: ((event: WsEvent) => void) | null = null
+      mockApi.connectSession.mockImplementation((_id, cb, opts) => {
+        wsCallback = cb
+        opts?.onStatus?.('open')
+        return { close: vi.fn() }
+      })
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      mockApi.getScenario.mockResolvedValue({ ok: true, data: namedScenario })
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation({ scenario_id: SCENARIO_ID })
+      await waitFor(() => expect(mockApi.getRollingSpeeds).toHaveBeenCalled())
+      await submitFirst()
+      const status = screen.getByTestId('npc-turn-progress-status')
+      await waitFor(() => expect(screen.getByTestId('npc-turn-progress-heading')).toHaveTextContent('Dana Whitfield is getting ready…'))
+      expect(screen.getByTestId('npc-turn-progress-clock')).not.toHaveTextContent('~')
+      const before = status.textContent
+      expect(before).toBe('Dana Whitfield is getting ready… Reply starts in about 20–35 s.')
+      // The core's first report says the same thing, so nothing is re-announced.
+      act(() => wsCallback?.(progress('waiting', null, 1)))
+      expect(status.textContent).toBe(before)
+    })
+
+    it('falls back to the whole-turn clock when an open socket sends no stages', async () => {
+      // An older core over an open socket: no report by the first tick means
+      // none is coming, and the PR #513 behaviour stands.
+      recordTurnSample(MODEL_NAME, 40_000)
+      mockApi.connectSession.mockImplementation((_id, _cb, opts) => {
+        opts?.onStatus?.('open')
+        return { close: vi.fn() }
+      })
+      mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        renderConversation({ scenario_id: SCENARIO_ID })
+        await submitFirst()
+        await vi.advanceTimersByTimeAsync(2_000)
+        expect(screen.getByTestId('npc-turn-progress-clock')).toHaveTextContent('2s / ~40s')
+        expect(screen.getByTestId('npc-turn-progress-heading')).toHaveTextContent('Thinking…')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('shows the stages in order, in the fiction, with the character\'s name, and the thinking bar as read ÷ total', async () => {
+      const { fire } = connect()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation({ scenario_id: SCENARIO_ID })
+      await submitFirst()
+      const heading = () => screen.getByTestId('npc-turn-progress-heading')
+
+      fire(progress('waiting', null, 1))
+      await waitFor(() => expect(heading()).toHaveTextContent('Dana Whitfield is getting ready…'))
+      fire(progress('reading', { processed: 509, total: 2036, cached: 0 }, 2))
+      await waitFor(() => expect(heading()).toHaveTextContent('Dana Whitfield is thinking…'))
+      expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25')
+      fire(progress('reading', { processed: 2036, total: 2036, cached: 0 }, 3))
+      await waitFor(() => expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100'))
+      fire(progress('writing', null, 4))
+      await waitFor(() => expect(heading()).toHaveTextContent('Dana Whitfield is replying…'))
+      // Focus rests on the panel during the wait, never on the page body.
+      expect(document.activeElement).toBe(screen.getByTestId('npc-turn-progress'))
+    })
+
+    it('estimates when the reply will start from this machine\'s speeds, and drops it once words arrive', async () => {
+      mockApi.getRollingSpeeds.mockResolvedValue({
+        ok: true,
+        data: { runtime_id: 'llama_cpp', model_id: 'm', samples: 5, reading_tps: 87, writing_tps: 6.5, first_token_ms: 24000, first_words_ms: 27000, total_ms: 62000 },
+      })
+      const { fire } = connect()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation({ scenario_id: SCENARIO_ID })
+      await submitFirst()
+      // Before any progress report: the measured time to first words, as a range.
+      fire(progress('waiting', null, 1))
+      await waitFor(() => expect(screen.getByTestId('npc-turn-progress-detail')).toHaveTextContent(/Reply starts in about 20–35 s\./))
+      // 1,527 unread tokens at 87 tokens/s plus one short sentence at 6.5 tokens/s ≈ 21 s.
+      fire(progress('reading', { processed: 509, total: 2036, cached: 0 }, 2))
+      await waitFor(() => expect(screen.getByTestId('npc-turn-progress-detail')).toHaveTextContent(/Reply starts in about 15–25 s\./))
+      // Words arriving: no estimate.
+      fire({ type: 'npc.token', seq: 3, session_id: SESSION_ID, ts: 't', payload: { text: 'Well.' } })
+      await waitFor(() => expect(screen.queryByTestId('npc-turn-progress-detail')).not.toBeInTheDocument())
+    })
+
+    it('announces each stage once, however many progress reports the read takes', async () => {
+      mockApi.getRollingSpeeds.mockResolvedValue({
+        ok: true,
+        data: { runtime_id: 'llama_cpp', model_id: 'm', samples: 5, reading_tps: 87, writing_tps: 6.5, first_token_ms: 24000, first_words_ms: 27000, total_ms: 62000 },
+      })
+      const { fire } = connect()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation({ scenario_id: SCENARIO_ID })
+      await submitFirst()
+      const status = () => screen.getByTestId('npc-turn-progress-status').textContent
+      const detail = () => screen.queryByTestId('npc-turn-progress-detail')?.textContent ?? ''
+      fire(progress('waiting', null, 1))
+      await waitFor(() => expect(status()).toMatch(/getting ready… Reply starts/))
+      const heard = new Set([status()])
+      const captions = new Set<string>()
+      // A 2,036-token prompt reported in 509-token batches, the way
+      // llama-server reports it.
+      for (const [i, processed] of [509, 1018, 1527].entries()) {
+        fire(progress('reading', { processed, total: 2036, cached: 0 }, i + 2))
+        heard.add(status())
+        captions.add(detail())
+      }
+      // The caption followed the read …
+      expect(captions.size).toBe(3)
+      // … and the status region spoke once for getting ready and once for
+      // thinking, not once per batch.
+      expect([...heard]).toEqual([
+        'Dana Whitfield is getting ready… Reply starts in about 20–35 s.',
+        'Dana Whitfield is thinking… Reply starts in about 15–25 s.',
+      ])
+    })
+
+    it('quotes a CPU-speed read in minutes, not in three-digit seconds', async () => {
+      mockApi.getRollingSpeeds.mockResolvedValue({
+        ok: true,
+        data: { runtime_id: 'llama_cpp', model_id: 'm', samples: 5, reading_tps: 20, writing_tps: 3, first_token_ms: 90000, first_words_ms: 100000, total_ms: 180000 },
+      })
+      const { fire } = connect()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation({ scenario_id: SCENARIO_ID })
+      await submitFirst()
+      // 2,000 unread tokens at 20 tokens/s plus one short sentence at 3: 108 s.
+      fire(progress('reading', { processed: 200, total: 2200, cached: 0 }, 1))
+      await waitFor(() => expect(screen.getByTestId('npc-turn-progress-detail')).toHaveTextContent('Reply starts in about 1–2 min.'))
+    })
+
+    it('counts the measured time to first words down with the clock, and withdraws it once it has passed', async () => {
+      // An engine that reports no reading progress (Ollama, or a llama-server
+      // that refuses the progress field) leaves only this machine's median
+      // time to first words. That median runs from the moment the turn went
+      // out, so it is a whole-wait figure: quoted unchanged, it promised the
+      // full 27 s again at 20 s and at 40 s.
+      mockApi.getRollingSpeeds.mockResolvedValue({
+        ok: true,
+        data: { runtime_id: 'ollama', model_id: 'm', samples: 5, reading_tps: null, writing_tps: null, first_token_ms: 24000, first_words_ms: 27000, total_ms: 62000 },
+      })
+      const { fire } = connect()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        renderConversation({ scenario_id: SCENARIO_ID })
+        await submitFirst()
+        const detail = () => screen.queryByTestId('npc-turn-progress-detail')
+        fire(progress('waiting', null, 1))
+        await waitFor(() => expect(detail()).toHaveTextContent('Reply starts in about 20–35 s.'))
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(detail()).toHaveTextContent('Reply starts in about 15–20 s.')
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(detail()).toHaveTextContent('Reply starts in about 6–9 s.')
+        // Past the median there is nothing honest left to quote: the stage and
+        // the clock carry on alone.
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(screen.getByTestId('npc-turn-progress-clock')).toHaveTextContent('40s')
+        expect(detail()).not.toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('counts a reading estimate down from the report it was built from', async () => {
+      // The last report of a read can be the last word for a while: once the
+      // prompt is read, nothing more arrives until the first sentence does.
+      mockApi.getRollingSpeeds.mockResolvedValue({
+        ok: true,
+        data: { runtime_id: 'llama_cpp', model_id: 'm', samples: 5, reading_tps: 87, writing_tps: 2, first_token_ms: 24000, first_words_ms: 27000, total_ms: 62000 },
+      })
+      const { fire } = connect()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        renderConversation({ scenario_id: SCENARIO_ID })
+        await submitFirst()
+        const detail = () => screen.queryByTestId('npc-turn-progress-detail')
+        // Fully read: one short sentence at 2 tokens/s, 12 s from this report.
+        fire(progress('reading', { processed: 2036, total: 2036, cached: 0 }, 1))
+        await waitFor(() => expect(detail()).toHaveTextContent('Reply starts in about 10–15 s.'))
+        await vi.advanceTimersByTimeAsync(6_000)
+        expect(detail()).toHaveTextContent('Reply starts in about 5–8 s.')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('shows no estimate when the expected wait is under the threshold', async () => {
+      mockApi.getRollingSpeeds.mockResolvedValue({
+        ok: true,
+        data: { runtime_id: 'llama_cpp', model_id: 'm', samples: 5, reading_tps: 2000, writing_tps: 60, first_token_ms: 900, first_words_ms: 1200, total_ms: 6000 },
+      })
+      const { fire } = connect()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation({ scenario_id: SCENARIO_ID })
+      await submitFirst()
+      fire(progress('reading', { processed: 100, total: 300, cached: 0 }, 1))
+      await waitFor(() => expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '33'))
+      expect(screen.queryByTestId('npc-turn-progress-detail')).not.toBeInTheDocument()
+    })
+
+    it('quotes no estimate while a failed reply is tried again', async () => {
+      // The repair is a second, unstreamed generation. Neither the first one's
+      // progress report nor this machine's time to first words says when it
+      // will be done, so the panel names the stage and quotes nothing.
+      mockApi.getRollingSpeeds.mockResolvedValue({
+        ok: true,
+        data: { runtime_id: 'llama_cpp', model_id: 'm', samples: 5, reading_tps: 87, writing_tps: 6.5, first_token_ms: 24000, first_words_ms: 27000, total_ms: 62000 },
+      })
+      const { fire } = connect()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation({ scenario_id: SCENARIO_ID })
+      await submitFirst()
+      fire(progress('reading', { processed: 509, total: 2036, cached: 0 }, 1))
+      await waitFor(() => expect(screen.getByTestId('npc-turn-progress-detail')).toHaveTextContent(/Reply starts in about/))
+      fire(progress('checking', null, 2))
+      await waitFor(() => expect(screen.getByTestId('npc-turn-progress-heading')).toHaveTextContent('Dana Whitfield is trying that again…'))
+      expect(screen.queryByTestId('npc-turn-progress-detail')).not.toBeInTheDocument()
+      expect(screen.getByTestId('npc-turn-progress-status')).not.toHaveTextContent(/Reply starts/)
+    })
+
+    it('carries no estimate into the half-minute announcement once a retry has begun', async () => {
+      // The half-minute announcement samples the estimate when its slot opens.
+      // A slow read that crosses 30 s, a reply that fails its check before any
+      // words are released, and the retry can all fall within one slot, and
+      // the retry is a stage no estimate applies to.
+      mockApi.getRollingSpeeds.mockResolvedValue({
+        ok: true,
+        data: { runtime_id: 'llama_cpp', model_id: 'm', samples: 5, reading_tps: 20, writing_tps: 3, first_token_ms: 90000, first_words_ms: 100000, total_ms: 180000 },
+      })
+      const { fire } = connect()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        renderConversation({ scenario_id: SCENARIO_ID })
+        await waitFor(() => expect(mockApi.getRollingSpeeds).toHaveBeenCalled())
+        await submitFirst()
+        const announcement = screen.getByTestId('npc-turn-progress-announcement')
+        await vi.advanceTimersByTimeAsync(1_000)
+        fire(progress('waiting', null, 1))
+        await vi.advanceTimersByTimeAsync(1_000)
+        fire(progress('reading', { processed: 200, total: 2200, cached: 0 }, 2))
+        await vi.advanceTimersByTimeAsync(29_000)
+        // Still reading past 30 s: the announcement carries the estimate.
+        expect(announcement).toHaveTextContent(/30s so far\. The reply is not lost\. Reply starts in about/)
+        fire(progress('writing', null, 3))
+        await vi.advanceTimersByTimeAsync(4_000)
+        fire(progress('checking', null, 4))
+        await vi.advanceTimersByTimeAsync(2_000)
+        expect(screen.getByTestId('npc-turn-progress-heading')).toHaveTextContent('Dana Whitfield is trying that again…')
+        expect(announcement).toHaveTextContent('Still waiting on Dana Whitfield — 30s so far. The reply is not lost.')
+        expect(announcement).not.toHaveTextContent(/Reply starts/)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('keeps the finishing stage visible with the meters hidden', async () => {
+      const { fire } = connect()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation({ scenario_id: SCENARIO_ID, show_state_meters: false })
+      await submitFirst()
+      fire({ type: 'npc.final', seq: 1, session_id: SESSION_ID, ts: 't', payload: { content: 'Done talking.' } })
+      fire(progress('finishing', null, 2))
+      await waitFor(() => expect(screen.getByTestId('turn-finishing-indicator')).toHaveTextContent('Updating the scene…'))
+      expect(screen.queryByTestId('state-meters')).not.toBeInTheDocument()
+    })
+
+    it('never puts engine jargon on the screen, in any state', async () => {
+      const { fire } = connect()
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      renderConversation({ scenario_id: SCENARIO_ID })
+      await submitFirst()
+      for (const stage of ['waiting', 'reading', 'writing', 'checking', 'voice'] as const) {
+        fire(progress(stage, stage === 'reading' ? { processed: 1, total: 2, cached: 0 } : null, 1))
+        const text = document.body.textContent ?? ''
+        expect(text).not.toMatch(/first token|GPU layers|context length/i)
+      }
     })
   })
 
@@ -1246,6 +2217,368 @@ describe('Conversation screen', () => {
       AudioSpy.mockRestore()
     })
 
+    // ── Audio delivered by the REST responses (issue #533) ──────────────────
+    // The core never emits the socket event above. The audio a voice session
+    // produces arrives on the start and turn responses, and until those were
+    // read the character was silent.
+
+    function ttsChunk(eventId: number, index: number, total: number, file: string | null) {
+      return {
+        event_id: eventId,
+        session_id: SESSION_ID,
+        event_type: 'tts_audio_chunk',
+        payload: {
+          chunk_index: index,
+          total_chunks: total,
+          text: `Sentence ${index + 1}.`,
+          voice_id: 'af_heart',
+          cache_path: file ? `C:\\Users\\player\\cache\\tts\\${file}` : null,
+          error: file ? null : 'synthesis failed',
+        },
+        created_at: '2026-07-01T00:00:02Z',
+      }
+    }
+
+    function spyOnAudio() {
+      const created: { url: string; el: { play: ReturnType<typeof vi.fn>; onended: (() => void) | null } }[] = []
+      const spy = vi.spyOn(window, 'Audio').mockImplementation((url?: string) => {
+        const el = { play: vi.fn().mockResolvedValue(undefined), pause: vi.fn(), onended: null, onerror: null }
+        created.push({ url: url ?? '', el })
+        return el as unknown as HTMLAudioElement
+      })
+      return { created, spy }
+    }
+
+    it('speaks the opening line the start response returns, one sentence after another', async () => {
+      const { created, spy } = spyOnAudio()
+      mockApi.startSession.mockResolvedValue({
+        ok: true,
+        data: {
+          ...startResponse,
+          events: [...startResponse.events, ttsChunk(10, 0, 2, 'aaa111.wav'), ttsChunk(11, 1, 2, 'bbb222.wav')],
+        },
+      })
+
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(created).toHaveLength(1))
+
+      expect(created[0].url).toBe('/api/tts/audio/aaa111.wav')
+      expect(created[0].el.play).toHaveBeenCalled()
+      // The second sentence waits for the first to finish.
+      act(() => created[0].el.onended?.())
+      expect(created.map((c) => c.url)).toEqual([
+        '/api/tts/audio/aaa111.wav',
+        '/api/tts/audio/bbb222.wav',
+      ])
+
+      spy.mockRestore()
+    })
+
+    it('speaks the reply the turn response returns', async () => {
+      const { created, spy } = spyOnAudio()
+      mockApi.submitTurn.mockResolvedValue({
+        ok: true,
+        data: { ...turnResponse, events: [...turnResponse.events, ttsChunk(20, 0, 1, 'ccc333.wav')] },
+      })
+
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
+      expect(created).toHaveLength(0)
+
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'I have five years of experience.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      await waitFor(() => expect(created).toHaveLength(1))
+      expect(created[0].url).toBe('/api/tts/audio/ccc333.wav')
+      expect(created[0].el.play).toHaveBeenCalled()
+
+      spy.mockRestore()
+    })
+
+    it('skips a sentence whose synthesis failed and speaks the rest', async () => {
+      const { created, spy } = spyOnAudio()
+      mockApi.startSession.mockResolvedValue({
+        ok: true,
+        data: {
+          ...startResponse,
+          events: [
+            ...startResponse.events,
+            ttsChunk(10, 0, 3, 'aaa111.wav'),
+            ttsChunk(11, 1, 3, null),
+            ttsChunk(12, 2, 3, 'ccc333.wav'),
+          ],
+        },
+      })
+
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(created).toHaveLength(1))
+      act(() => created[0].el.onended?.())
+
+      expect(created.map((c) => c.url)).toEqual([
+        '/api/tts/audio/aaa111.wav',
+        '/api/tts/audio/ccc333.wav',
+      ])
+      spy.mockRestore()
+    })
+
+    it('stays silent in a text-only session even when the response carries audio', async () => {
+      const { created, spy } = spyOnAudio()
+      mockApi.startSession.mockResolvedValue({
+        ok: true,
+        data: { ...startResponse, events: [...startResponse.events, ttsChunk(10, 0, 1, 'aaa111.wav')] },
+      })
+
+      renderConversation({ tts_enabled: false })
+      await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      expect(created).toHaveLength(0)
+      spy.mockRestore()
+    })
+
+    // ── Words first, audio after (the rest of issue #533) ───────────────────
+    // The engine now answers before the audio exists. Each sentence is listed
+    // as pending, with the address it will be spoken from; a request there
+    // waits for the sentence, so queueing the address is all the screen does.
+
+    function pendingChunk(eventId: number, turn: number, index: number, total: number, pauseMs?: number) {
+      return {
+        event_id: eventId,
+        session_id: SESSION_ID,
+        event_type: 'tts_audio_chunk',
+        payload: {
+          chunk_index: index,
+          total_chunks: total,
+          text: `Sentence ${index + 1}.`,
+          voice_id: 'af_heart',
+          cache_path: null,
+          error: null,
+          pending: true,
+          audio_path: `/sessions/${SESSION_ID}/speech/${turn}/${index}`,
+          ...(pauseMs != null ? { thinking_pause_ms: pauseMs } : {}),
+        },
+        created_at: '2026-07-01T00:00:02Z',
+      }
+    }
+
+    it('speaks pending sentences from the addresses the response names, in order', async () => {
+      const { created, spy } = spyOnAudio()
+      mockApi.startSession.mockResolvedValue({
+        ok: true,
+        data: {
+          ...startResponse,
+          events: [...startResponse.events, pendingChunk(10, 0, 0, 2), pendingChunk(11, 0, 1, 2)],
+        },
+      })
+
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(created).toHaveLength(1))
+
+      // The opening line is on screen before a single sentence has played.
+      expect(screen.getByText('Thanks for coming in. Tell me about yourself.')).toBeInTheDocument()
+      expect(created[0].url).toBe(`/api/sessions/${SESSION_ID}/speech/0/0`)
+      act(() => created[0].el.onended?.())
+      expect(created.map((c) => c.url)).toEqual([
+        `/api/sessions/${SESSION_ID}/speech/0/0`,
+        `/api/sessions/${SESSION_ID}/speech/0/1`,
+      ])
+      spy.mockRestore()
+    })
+
+    it('moves on when a pending sentence turns out to have no audio', async () => {
+      const { created, spy } = spyOnAudio()
+      mockApi.startSession.mockResolvedValue({
+        ok: true,
+        data: {
+          ...startResponse,
+          events: [...startResponse.events, pendingChunk(10, 0, 0, 2), pendingChunk(11, 0, 1, 2)],
+        },
+      })
+
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(created).toHaveLength(1))
+      // The engine answered 404 for the first sentence: its synthesis failed.
+      act(() => (created[0].el as unknown as { onerror: () => void }).onerror())
+
+      expect(created.map((c) => c.url)).toEqual([
+        `/api/sessions/${SESSION_ID}/speech/0/0`,
+        `/api/sessions/${SESSION_ID}/speech/0/1`,
+      ])
+      spy.mockRestore()
+    })
+
+    // ── Spoken while it streams (issue #544) ─────────────────────────────────
+    // The core announces each sentence on the socket as it is released, long
+    // before the turn commits; the turn's response then lists the same
+    // sentences at the same addresses.
+
+    function streamedSentence(index: number, pauseMs?: number): WsEvent {
+      return {
+        type: 'tts.audio_chunk',
+        seq: 10 + index,
+        session_id: SESSION_ID,
+        ts: '2026-07-01T00:00:01Z',
+        payload: {
+          chunk_index: index,
+          turn_number: 1,
+          text: `Sentence ${index + 1}.`,
+          voice_id: 'af_heart',
+          cache_path: null,
+          error: null,
+          pending: true,
+          audio_path: `/sessions/${SESSION_ID}/speech/1/${index}`,
+          ...(pauseMs != null ? { thinking_pause_ms: pauseMs } : {}),
+        },
+      }
+    }
+
+    it('starts speaking a sentence as soon as the socket announces it', async () => {
+      const { created, spy } = spyOnAudio()
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
+
+      act(() => wsCallback?.(streamedSentence(0, 0)))
+
+      expect(created.map((c) => c.url)).toEqual([`/api/sessions/${SESSION_ID}/speech/1/0`])
+      expect(created[0].el.play).toHaveBeenCalled()
+      spy.mockRestore()
+    })
+
+    it('plays a streamed sentence once when the turn response lists it again', async () => {
+      const { created, spy } = spyOnAudio()
+      let answer: (value: unknown) => void = () => {}
+      mockApi.submitTurn.mockImplementation(
+        () => new Promise((resolve) => { answer = resolve }) as never,
+      )
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'I have five years of experience.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      // Both sentences are announced while the turn is still being written.
+      act(() => {
+        wsCallback?.(streamedSentence(0, 0))
+        wsCallback?.(streamedSentence(1))
+      })
+      expect(created).toHaveLength(1)
+
+      // Then the turn commits and its response lists them both, plus a third.
+      await act(async () => {
+        answer({
+          ok: true,
+          data: {
+            ...turnResponse,
+            events: [
+              ...turnResponse.events,
+              pendingChunk(20, 1, 0, 3),
+              pendingChunk(21, 1, 1, 3),
+              pendingChunk(22, 1, 2, 3),
+            ],
+          },
+        })
+        await Promise.resolve()
+      })
+      act(() => created[0].el.onended?.())
+      act(() => created[1].el.onended?.())
+
+      expect(created.map((c) => c.url)).toEqual([
+        `/api/sessions/${SESSION_ID}/speech/1/0`,
+        `/api/sessions/${SESSION_ID}/speech/1/1`,
+        `/api/sessions/${SESSION_ID}/speech/1/2`,
+      ])
+      spy.mockRestore()
+    })
+
+    async function sendTurnAnsweredAfter(ms: number, pauseMs: number) {
+      mockApi.submitTurn.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, ms))
+        return {
+          ok: true as const,
+          data: { ...turnResponse, events: [...turnResponse.events, pendingChunk(20, 1, 0, 1, pauseMs)] },
+        }
+      })
+      renderConversation({ tts_enabled: true })
+      await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'I have five years of experience.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+      await waitFor(() =>
+        expect(screen.getByText('Hello there. I am a simulated NPC.')).toBeInTheDocument(),
+      )
+    }
+
+    it('holds the voice back for the thinking pause when the reply came quickly', async () => {
+      const { created, spy } = spyOnAudio()
+      await sendTurnAnsweredAfter(0, 400)
+
+      // The words are on screen; the character has not started speaking yet.
+      expect(created).toHaveLength(0)
+      await waitFor(() => expect(created).toHaveLength(1), { timeout: 2000 })
+      expect(created[0].url).toBe(`/api/sessions/${SESSION_ID}/speech/1/0`)
+      spy.mockRestore()
+    })
+
+    it('adds no pause when the player has already waited longer than it', async () => {
+      const { created, spy } = spyOnAudio()
+      // The reply took 120 ms; the pause asked for is 50 ms. Nothing is left of it.
+      await sendTurnAnsweredAfter(120, 50)
+
+      expect(created).toHaveLength(1)
+      spy.mockRestore()
+    })
+
+    // ── The closing line (issue #586) ─────────────────────────────────────
+    it('adds the closing line to a reply that was already shown from the socket', async () => {
+      const asks = 'Good. How would you approach a cross-region dependency like that?'
+      const closing = 'Thank you, that is all I needed today.'
+      let resolveTurn: (v: unknown) => void = () => {}
+      mockApi.submitTurn.mockImplementation(
+        () => new Promise((resolve) => { resolveTurn = resolve }) as never,
+      )
+      renderConversation({ tts_enabled: false })
+      await waitFor(() => expect(screen.getByRole('log')).toBeInTheDocument())
+      fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+        target: { value: 'I would split the release by region.' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+
+      // The line streams in and is committed from the socket first.
+      act(() => {
+        wsCallback?.({
+          type: 'npc.final', seq: 5, session_id: SESSION_ID, ts: '2026-07-01T00:00:00Z',
+          payload: { content: asks },
+        } as never)
+      })
+      await waitFor(() => expect(screen.getByText(asks)).toBeInTheDocument())
+
+      // The response then carries the whole line plus the closing line apart.
+      await act(async () => {
+        resolveTurn({
+          ok: true,
+          data: {
+            ...turnResponse,
+            state: 'Ended',
+            ending_type: 'success',
+            events: turnResponse.events.map((e) =>
+              e.event_type === 'npc_turn'
+                ? { ...e, payload: { ...e.payload, content: `${asks} ${closing}`, closing_line: closing, ending_type: 'success' } }
+                : e,
+            ),
+          },
+        })
+      })
+
+      await waitFor(() => expect(screen.getByText(`${asks} ${closing}`)).toBeInTheDocument())
+      expect(screen.queryByText(asks, { exact: true })).not.toBeInTheDocument()
+    })
+
     it('constructs audio URL from the filename of the cache path', async () => {
       const urls: string[] = []
       const AudioSpy = vi.spyOn(window, 'Audio').mockImplementation(
@@ -1443,7 +2776,33 @@ describe('Conversation screen', () => {
       await waitFor(() =>
         expect(screen.getByRole('button', { name: /generate debrief/i })).toBeInTheDocument(),
       )
+      expect(screen.getByText('Session ended. Outcome: time ran out.')).toBeInTheDocument()
     })
+
+    // A turn that lands after the player ended the session (from the
+    // in-progress banner in another window, or after this screen gave up
+    // waiting) reports the state the session kept, which can be a debrief
+    // state. The screen must read it as over, not offer a composer that
+    // answers 409.
+    it.each(['DebriefGenerating', 'DebriefReady', 'Error'] as const)(
+      'treats a turn response with state=%s as a finished conversation',
+      async (finishedState) => {
+        const lateTurnResponse: TurnResponse = { ...turnResponse, state: finishedState }
+        mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
+        mockApi.submitTurn.mockResolvedValue({ ok: true, data: lateTurnResponse })
+        renderConversation()
+        await waitFor(() =>
+          expect(screen.getByRole('textbox', { name: /your response/i })).toBeInTheDocument(),
+        )
+        fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+          target: { value: 'One more thing.' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+        await waitFor(() =>
+          expect(screen.getByRole('button', { name: /generate debrief/i })).toBeInTheDocument(),
+        )
+      },
+    )
   })
 
   // A local model on CPU-only hardware legitimately spends a minute or more on
@@ -1515,15 +2874,70 @@ describe('Conversation screen', () => {
         await submitAndWait(6_000)
         // The clock runs from the first second of the turn (issue #488) …
         expect(screen.getByTestId('npc-turn-progress-clock')).toHaveTextContent('6s')
-        // … and the hardware hint arrives at five seconds, without a second clock.
+        // … and no second notice repeats it in other words: issue #539 folded
+        // the fixed 5 s "taking longer than usual" row into the panel, whose
+        // heading already says who the player is waiting on. What the panel
+        // adds at five seconds is the reply-speed footnote from issue #501, and
+        // only that.
+        expect(screen.queryByText(/taking longer than usual/i)).not.toBeInTheDocument()
         expect(screen.getByTestId('slow-response-indicator')).toBeInTheDocument()
-        expect(screen.queryByTestId('slow-response-reassurance')).not.toBeInTheDocument()
 
         await vi.advanceTimersByTimeAsync(60_000)
         expect(screen.getByTestId('npc-turn-progress-clock')).toHaveTextContent('1m 06s')
-        expect(screen.getByTestId('slow-response-reassurance')).toHaveTextContent(/not lost/i)
+        // The "not lost" reassurance is the panel's half-minute announcement
+        // now; the old second-stage row under the notice went with the notice.
+        expect(screen.getByTestId('npc-turn-progress-announcement')).toHaveTextContent(/not lost/i)
+        expect(screen.queryByTestId('slow-response-reassurance')).not.toBeInTheDocument()
       } finally {
         vi.useRealTimers()
+      }
+    })
+
+    // Issue #501 §1: the playtester hit a slow turn, went to Settings to speed
+    // the model up, "was a little unclear on how to do that", and lost the
+    // session. The slow-state footnote is where that detour starts, so it names
+    // the setting instead of saying "you can adjust settings" — but as text,
+    // not a link: the footnote only exists while a turn is in flight, and
+    // leaving then loses the pending message on resume and puts the turn
+    // numbering one behind the server (issue #501 §4). Since issue #539 it is
+    // part of the turn panel rather than a notice of its own.
+    it('names the reply-speed setting without a link away from the in-flight turn', async () => {
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        await submitAndWait(6_000)
+        const notice = screen.getByTestId('slow-response-indicator')
+        const hint = screen.getByTestId('slow-response-speed-hint')
+        expect(hint).toHaveTextContent(/reply speed/i)
+        expect(hint).toHaveTextContent(/settings/i)
+        // Honest about the timing: changing it now does not shorten this reply.
+        expect(hint).toHaveTextContent(/once this reply arrives/i)
+        expect(within(notice).queryByRole('link', { hidden: true })).not.toBeInTheDocument()
+        expect(screen.queryByText(/you can adjust settings/i)).not.toBeInTheDocument()
+        // It reads with the panel, not beside it.
+        expect(within(screen.getByTestId('npc-turn-progress')).getByTestId('slow-response-indicator')).toBe(notice)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('names the setting in the demo edition too, where reply speed is the only speed lever', async () => {
+      // The demo's curated model is fixed and its Settings has no engine panel,
+      // so a demo player on modest hardware had "closing other apps usually
+      // helps" and nothing else — the exact #501 dead end, in the edition
+      // being shipped.
+      vi.stubEnv('VITE_CONVSIM_EDITION', 'demo')
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        await submitAndWait(6_000)
+        const notice = screen.getByTestId('slow-response-indicator')
+        expect(notice).toHaveTextContent(/closing other apps usually helps/i)
+        expect(screen.getByTestId('slow-response-speed-hint')).toHaveTextContent(/reply speed/i)
+        expect(within(notice).queryByRole('link', { hidden: true })).not.toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+        vi.unstubAllEnvs()
       }
     })
 
@@ -1565,10 +2979,34 @@ describe('Conversation screen', () => {
           ).toBeInTheDocument(),
         )
         expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-        // Server copy is authoritative, so the player turn stays and keeps its number.
+        // Server copy is authoritative, so the player turn stays and keeps its
+        // number — and the server's turn_number is what the whole-turn labels
+        // are derived from, so a reconciled transcript numbers identically to
+        // one built turn by turn (issue #501 §4).
         expect(screen.getByText('My answer.')).toBeInTheDocument()
-        expect(screen.getByText('Turn 3')).toBeInTheDocument()
+        expect(screen.getByText('Opening')).toBeInTheDocument()
+        expect(screen.getAllByText('Turn 1')).toHaveLength(2)
         expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('counts an adopted reply as a landed turn: "Your turn." and fresh speeds', async () => {
+      // The adopted turn is not timed on the client (its wait measures the
+      // polling), but it did land and the core did record it. Skipping the
+      // count left a screen-reader player with no "Your turn." on the first
+      // turn of a screen, and the reply-start estimate on stale speeds.
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        await submitAndWait(DEADLINE_MS)
+        await waitFor(() =>
+          expect(screen.getByText('Committed by the server while the UI waited.')).toBeInTheDocument(),
+        )
+        await waitFor(() => expect(screen.getByTestId('npc-turn-progress-status')).toHaveTextContent('Your turn.'))
+        // Once on opening the screen, and again for the turn that landed.
+        await waitFor(() => expect(mockApi.getRollingSpeeds).toHaveBeenCalledTimes(2))
       } finally {
         vi.useRealTimers()
       }
@@ -1682,6 +3120,55 @@ describe('Conversation screen', () => {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument()
         expect(screen.getByText('Delivered over the stream.')).toBeInTheDocument()
         expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('sends a message queued behind a reply that was adopted at the deadline', async () => {
+      // The reply came over the socket and its request never answered. The
+      // deadline adopts the reply without the request, and nothing but the
+      // request used to send what the player had queued: it stayed under
+      // "Queued" for good, with the hands-free microphone off beside it.
+      let wsCallback: ((event: WsEvent) => void) | null = null
+      mockApi.connectSession.mockImplementation((_id, cb) => {
+        wsCallback = cb
+        return { close: vi.fn() }
+      })
+      mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        await submitAndWait(1_000)
+        act(() => {
+          wsCallback?.({
+            type: 'npc.final',
+            seq: 1,
+            session_id: SESSION_ID,
+            ts: '2026-07-01T00:01:01Z',
+            payload: {
+              content: 'Delivered over the stream.',
+              emotion: 'neutral',
+              state_delta: {},
+              event_flags: [],
+            },
+          })
+        })
+        await waitFor(() =>
+          expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled(),
+        )
+        fireEvent.change(screen.getByRole('textbox', { name: /your response/i }), {
+          target: { value: 'My follow-up.' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /submit/i }))
+        await waitFor(() => expect(screen.getByTestId('queued-message')).toHaveTextContent('My follow-up.'))
+        expect(mockApi.submitTurn).toHaveBeenCalledTimes(1)
+
+        await vi.advanceTimersByTimeAsync(DEADLINE_MS)
+
+        await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(2))
+        expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false)
+        expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument()
+        expect(screen.getByText('My follow-up.')).toBeInTheDocument()
       } finally {
         vi.useRealTimers()
       }
@@ -1968,7 +3455,7 @@ describe('Conversation screen', () => {
         renderConversation()
         await submit()
         await vi.advanceTimersByTimeAsync(20_000)
-        expect(screen.getByTestId('npc-turn-progress')).toHaveTextContent('NPC is thinking…')
+        expect(screen.getByTestId('npc-turn-progress')).toHaveTextContent('Thinking…')
 
         act(() => {
           wsCallback?.({
@@ -1982,8 +3469,8 @@ describe('Conversation screen', () => {
 
         // The words are visibly arriving; the clock still covers the round trip.
         const panel = screen.getByTestId('npc-turn-progress')
-        expect(panel).toHaveTextContent('NPC is replying…')
-        expect(panel).not.toHaveTextContent('NPC is thinking…')
+        expect(panel).toHaveTextContent('Replying…')
+        expect(panel).not.toHaveTextContent('Thinking…')
         expect(screen.getByTestId('npc-turn-progress-clock')).toHaveTextContent('20s / ~30s')
       } finally {
         vi.useRealTimers()
@@ -2006,7 +3493,6 @@ describe('Conversation screen', () => {
         await submit()
         await vi.advanceTimersByTimeAsync(40_000)
         expect(screen.getByTestId('npc-turn-progress')).toBeInTheDocument()
-        expect(screen.getByTestId('slow-response-indicator')).toBeInTheDocument()
 
         act(() => {
           wsCallback?.({
@@ -2025,12 +3511,11 @@ describe('Conversation screen', () => {
 
         expect(screen.getByText('Here is my answer.')).toBeInTheDocument()
         expect(screen.queryByTestId('npc-turn-progress')).not.toBeInTheDocument()
-        expect(screen.queryByTestId('slow-response-indicator')).not.toBeInTheDocument()
-        // The composer stays disabled until the request carrying the state delta
-        // answers, so the screen says what it is still doing — without claiming
-        // the NPC is working on a reply that is already there.
+        // Until the request carrying the state delta answers, the screen says
+        // what it is still doing — without claiming the NPC is working on a
+        // reply that is already there.
         expect(screen.getByTestId('turn-finishing-indicator')).toHaveTextContent(
-          'Finishing the turn…',
+          'Updating the scene…',
         )
       } finally {
         vi.useRealTimers()
@@ -2048,7 +3533,7 @@ describe('Conversation screen', () => {
         await vi.advanceTimersByTimeAsync(4_000)
 
         expect(screen.getByTestId('npc-turn-progress-status')).toHaveTextContent(
-          'NPC is thinking…',
+          'Thinking…',
         )
         expect(screen.queryByTestId('turn-finishing-indicator')).not.toBeInTheDocument()
       } finally {
@@ -2073,7 +3558,7 @@ describe('Conversation screen', () => {
 
       await submit()
       expect(screen.getByTestId('npc-turn-progress-status')).toBe(status)
-      expect(status).toHaveTextContent('NPC is thinking…')
+      expect(status).toHaveTextContent('Thinking…')
     })
 
     it('keeps the ticking panel out of the transcript live region', async () => {
@@ -2095,6 +3580,7 @@ describe('Conversation screen', () => {
         'npc-turn-progress-clock',
         'npc-turn-progress-status',
         'npc-turn-progress-announcement',
+        'npc-turn-progress-hint',
       ]) {
         expect(transcript).not.toContainElement(screen.getByTestId(testId))
       }
@@ -2208,6 +3694,27 @@ describe('Conversation — Steam achievement call sites', () => {
     }
   }
 
+  /**
+   * The server's copy of a conversation of `wholeTurns` turns, numbered as the
+   * core numbers its rows: the opening is 0, then player 2n-1 and NPC 2n.
+   */
+  function transcriptOf(wholeTurns: number) {
+    const turns: Array<{
+      turn_number: number
+      role: 'npc_opening' | 'player' | 'npc'
+      content: string
+      emotion?: string
+      flow_state_after: string
+    }> = [
+      { turn_number: 0, role: 'npc_opening', content: 'Thanks for coming in. Tell me about yourself.', flow_state_after: 'PlayerTurnListening' },
+    ]
+    for (let n = 1; n <= wholeTurns; n++) {
+      turns.push({ turn_number: 2 * n - 1, role: 'player', content: `earlier turn ${n}`, flow_state_after: 'NpcThinking' })
+      turns.push({ turn_number: 2 * n, role: 'npc', content: `reply ${n}`, emotion: 'neutral', flow_state_after: 'PlayerTurnListening' })
+    }
+    return { session_id: SESSION_ID, scenario_id: SCENARIO_ID, transcript_saved: true, turns }
+  }
+
   beforeEach(() => {
     mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
     mockApi.submitTurn.mockResolvedValue({ ok: true, data: turnResponse })
@@ -2296,25 +3803,13 @@ describe('Conversation — Steam achievement call sites', () => {
   it('counts rehydrated player turns toward the threshold after a reload', async () => {
     // Progress must survive a mid-session reload: the tally is seeded from the
     // rehydrated transcript, so the player is not sent back to turn one.
-    type RehydratedTurn = {
-      turn_number: number
-      role: 'npc_opening' | 'player' | 'npc'
-      content: string
-      flow_state_after: string
-    }
-    const turns: RehydratedTurn[] = [
-      { turn_number: 0, role: 'npc_opening', content: 'Thanks for coming in. Tell me about yourself.', flow_state_after: 'PlayerTurnListening' },
-    ]
-    for (let i = 1; i <= DEEP_CONVERSATION_TURNS - 1; i++) {
-      turns.push({ turn_number: i, role: 'player', content: `earlier turn ${i}`, flow_state_after: 'PlayerTurnListening' })
-    }
     mockApi.startSession.mockResolvedValue({
       ok: false,
       error: { kind: 'network', message: 'INVALID_TRANSITION' },
     })
     mockApi.getSessionTranscript.mockResolvedValue({
       ok: true,
-      data: { session_id: SESSION_ID, scenario_id: 'behavioral_interview', transcript_saved: true, turns },
+      data: transcriptOf(DEEP_CONVERSATION_TURNS - 1),
     })
     renderConversation({ input_mode: 'text-only' })
     await screen.findByRole('textbox', { name: /your response/i })
@@ -2323,23 +3818,6 @@ describe('Conversation — Steam achievement call sites', () => {
     await submitTurns(1)
     await waitFor(() => expect(mockUnlock).toHaveBeenCalledWith('ACH_DEEP_CONVERSATION'))
   })
-
-  /** A server transcript whose player turns already meet the threshold. */
-  function deepTranscript() {
-    const turns: Array<{
-      turn_number: number
-      role: 'npc_opening' | 'player' | 'npc'
-      content: string
-      emotion?: string
-      flow_state_after: string
-    }> = [
-      { turn_number: 0, role: 'npc_opening', content: 'Thanks for coming in. Tell me about yourself.', flow_state_after: 'PlayerTurnListening' },
-    ]
-    for (let i = 1; i <= DEEP_CONVERSATION_TURNS; i++) {
-      turns.push({ turn_number: i, role: 'player', content: `earlier turn ${i}`, flow_state_after: 'PlayerTurnListening' })
-    }
-    return { session_id: SESSION_ID, scenario_id: SCENARIO_ID, transcript_saved: true, turns }
-  }
 
   it('unlocks it from the resumed transcript alone when it already meets the threshold', async () => {
     // The tally is replaced wholesale from the server's copy on resume, so the
@@ -2350,28 +3828,36 @@ describe('Conversation — Steam achievement call sites', () => {
       ok: false,
       error: { kind: 'network', message: 'INVALID_TRANSITION' },
     })
-    mockApi.getSessionTranscript.mockResolvedValue({ ok: true, data: deepTranscript() })
+    mockApi.getSessionTranscript.mockResolvedValue({ ok: true, data: transcriptOf(DEEP_CONVERSATION_TURNS) })
     renderConversation({ input_mode: 'text-only' })
     await waitFor(() =>
       expect(mockUnlock).toHaveBeenCalledWith('ACH_DEEP_CONVERSATION'),
     )
   })
 
-  it('unlocks it for the threshold turn adopted from the server after the reply deadline', async () => {
-    // The issue #489 slow-reply path never reaches the per-turn counter: when
-    // the deadline expires the screen adopts the server's transcript and the
-    // submit handler returns early. A twelfth turn landing that way granted
-    // nothing until the threshold check moved to every tally write — and the
-    // unlock was lost outright when the adopted turn was the session's last,
-    // which is the likely case on the hardware that trips the deadline.
-    const adopted = deepTranscript()
-    adopted.turns.push({
-      turn_number: DEEP_CONVERSATION_TURNS + 1,
-      role: 'npc',
-      content: 'Committed by the server while the UI waited.',
-      emotion: 'neutral',
-      flow_state_after: 'PlayerTurnListening',
+  it('unlocks it on resume from the turn count alone when transcripts are not saved', async () => {
+    mockApi.startSession.mockResolvedValue({
+      ok: false,
+      error: { kind: 'network', message: 'INVALID_TRANSITION' },
     })
+    mockApi.getSessionTranscript.mockResolvedValue({
+      ok: true,
+      data: { ...transcriptOf(0), transcript_saved: false, turns: [] },
+    })
+    mockApi.getSession.mockResolvedValue({
+      ok: true,
+      data: { turn_count: DEEP_CONVERSATION_TURNS } as never,
+    })
+    renderConversation({ input_mode: 'text-only' })
+    await waitFor(() => expect(mockUnlock).toHaveBeenCalledWith('ACH_DEEP_CONVERSATION'))
+  })
+
+  it('unlocks it for the threshold turn adopted from the server after the reply deadline', async () => {
+    // The issue #489 slow-reply path: when the deadline expires the screen
+    // adopts the server's transcript and the submit handler returns early, so
+    // that path has to check the threshold itself.
+    const adopted = transcriptOf(DEEP_CONVERSATION_TURNS)
+    adopted.turns[adopted.turns.length - 1].content = 'Committed by the server while the UI waited.'
     mockApi.getSessionTranscript.mockResolvedValue({ ok: true, data: adopted })
     // The request never resolves, so the deadline is the only thing that
     // reconciles this turn.
@@ -2403,12 +3889,10 @@ describe('Conversation — Steam achievement call sites', () => {
   })
 
   it('unlocks it for the threshold turn the stream delivered before the deadline', async () => {
-    // The second post-deadline exit, and the one neither tally writer covers: a
-    // WebSocket npc.final has already put the reply on screen, so the reconcile
-    // loop returns on `npcTurnCommittedRef` without ever asking the transcript
-    // — `_hydrateTurnsFromServer` is not reached — and the submit handler
-    // returns on `adopted` before `notePlayerTurnKept`. The turn is in the
-    // transcript the player is reading, so it has to be in the tally too.
+    // The second post-deadline exit: a WebSocket npc.final has already put the
+    // reply on screen, so the reconcile loop returns without ever asking the
+    // transcript, and the submit handler returns on `adopted`. The turn is in
+    // the transcript the player is reading, so it has to count.
     let wsCallback: ((event: WsEvent) => void) | null = null
     mockApi.connectSession.mockImplementation((_id, cb) => {
       wsCallback = cb
@@ -2416,8 +3900,7 @@ describe('Conversation — Steam achievement call sites', () => {
     })
     // Resume at one turn short of the threshold, so the turn submitted below is
     // the one that must grant it.
-    const seeded = deepTranscript()
-    seeded.turns = seeded.turns.slice(0, DEEP_CONVERSATION_TURNS)
+    const seeded = transcriptOf(DEEP_CONVERSATION_TURNS - 1)
     mockApi.startSession.mockResolvedValue({
       ok: false,
       error: { kind: 'network', message: 'INVALID_TRANSITION' },

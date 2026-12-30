@@ -9,6 +9,11 @@ Conversation Simulator is designed so that **nothing leaves your computer
 during play**. This document explains exactly what data exists, where it is
 stored, and how to delete it.
 
+This page is about the app, which sends nothing anywhere. The websites
+conversationsimulator.com and docs.conversationsimulator.com are published
+separately by Outright Mental and have their own privacy notice at
+<https://conversationsimulator.com/privacy/>.
+
 For network-level enforcement of this guarantee, see
 [`network-security.md`](/trust/network-security/).  
 For content safety policy, see [`safety-policy.md`](/trust/safety-policy/).
@@ -30,7 +35,7 @@ This is backed by the code, not just by policy:
   (LLM, TTS, STT) is required to clear before opening a connection. Setting
   `LOCAL_MODE = True` makes any play-mode attempt raise `NetworkBlockedError`.
   This contract is enforced by the unit tests in
-  [`services/convsim-core/tests/test_network_policy.py`](https://github.com/outrightmental/ConversationSimulator/blob/main/services/convsim-core/tests/test_network_policy.py), which run in CI.
+  [`services/convsim-core/tests/test_network_policy.py`](https://github.com/ConversationSimulator/ConversationSimulator/blob/main/services/convsim-core/tests/test_network_policy.py), which run in CI.
 - The offline smoke test (see [Verifying local-only operation](#verifying-local-only-operation))
   is the end-to-end check. It installs a socket-level network guard that blocks
   any non-localhost connection during a scripted session and records a violation
@@ -59,6 +64,28 @@ Whether saving is on or off, transcripts are never transmitted anywhere:
 
 To clear all saved transcripts: use **Clear all local data** in **Settings**,
 or call `POST /api/privacy/clear` on the local API.
+
+### Turn timing
+
+**Default:** recorded locally with the session; deleted with it.
+
+Beside each NPC turn the app keeps one record of what that turn cost: how long
+the engine spent reading the prompt and writing the reply, when the first
+token arrived, token counts (prompt, reused from cache, written), the engine's
+reading and writing speeds, whether a repair call was made, how long speech
+synthesis took when voice is on, and which runtime and model produced it. The
+model is named by the id the engine was asked for and, when the selected model
+served the turn, by the registry id of a model the app installed or the file
+name of a model file you supplied yourself. A file path is never stored, so
+the record does not say where on your computer a model lives. It contains
+**no text** — no prompt, no reply, no player input — only durations and
+counts.
+
+The record is stored as a `turn_timing` event in the same local database as
+the transcript, so it is deleted with the session, by **Clear all local
+data**, and is included in a session export. `GET /api/performance/rolling`
+reads the recent records to say how fast replies have been on this machine.
+Nothing about it is transmitted anywhere.
 
 ### Raw audio
 
@@ -110,9 +137,9 @@ Log files are rotated and stored locally only. They are never transmitted.
 
 No usage analytics, session counts, feature-use events, or performance
 metrics are sent to any server. There are no background pings and no anonymous
-reporting. The settings model carries a `telemetry_enabled` flag that defaults
-to off (surfaced read-only under the `privacy` object of the `/api/health`
-response), but the MVP ships no telemetry subsystem to act on it — nothing is
+reporting from the app. The settings model carries a
+`telemetry_enabled` flag that defaults to off (surfaced read-only under the
+`privacy` object of the `/api/health` response), but the MVP ships no telemetry subsystem to act on it — nothing is
 transmitted regardless of the flag.
 
 If telemetry is ever added in a future release, it will:
@@ -146,6 +173,8 @@ The export contains:
 - Session metadata (scenario ID, start time, ending type, turn count).
 - Full turn-by-turn exchange (player input as transcribed text, NPC response).
 - Structured debrief results.
+- Every per-turn event, including each NPC turn's timing record (durations
+  and token counts only — see [Turn timing](#turn-timing)).
 
 Exports are written to wherever you choose to save them. The app does not
 transmit exports anywhere.
@@ -160,7 +189,7 @@ request a model.
 ### Pack files
 
 Installed packs are stored at `~/.convsim/packs/` (for user-installed packs)
-or in the repository's [`packs/official/`](https://github.com/outrightmental/ConversationSimulator/tree/main/packs/official/) directory. Pack files are never
+or in the repository's [`packs/official/`](https://github.com/ConversationSimulator/ConversationSimulator/tree/main/packs/official/) directory. Pack files are never
 uploaded or synchronized.
 
 ---
@@ -241,9 +270,9 @@ npx convsim offline-smoke-test --json packs/official/job-interview-basic
 The command exits nonzero on failure, making it suitable as a CI gate.
 
 The same end-to-end verification runs on every CI build in
-[`packages/convsim-cli/tests/offline-smoke-test.test.ts`](https://github.com/outrightmental/ConversationSimulator/blob/main/packages/convsim-cli/tests/offline-smoke-test.test.ts),
+[`packages/convsim-cli/tests/offline-smoke-test.test.ts`](https://github.com/ConversationSimulator/ConversationSimulator/blob/main/packages/convsim-cli/tests/offline-smoke-test.test.ts),
 and the underlying network-policy guard is unit-tested in
-[`services/convsim-core/tests/test_network_policy.py`](https://github.com/outrightmental/ConversationSimulator/blob/main/services/convsim-core/tests/test_network_policy.py).
+[`services/convsim-core/tests/test_network_policy.py`](https://github.com/ConversationSimulator/ConversationSimulator/blob/main/services/convsim-core/tests/test_network_policy.py).
 
 ---
 
@@ -265,6 +294,6 @@ the `convsim.privacy.*` namespace. They are never transmitted.
 ## Questions and concerns
 
 If you have a privacy question or believe a data boundary has been violated,
-open a GitHub issue with the `privacy` label. If you believe you have found
+open a GitHub issue with the `area:safety` label. If you believe you have found
 a security vulnerability, follow the responsible disclosure process described
 in [`SECURITY.md`](/project/security/).

@@ -16,9 +16,9 @@ there is of it.
 """
 from __future__ import annotations
 
-import re
 from typing import Collection, List, Pattern
 
+from . import patterns as re
 from .amounts import BARE, MONEY, PERCENT, find_amounts
 from .reading import _names_said  # who the line is said to: "Hi, Dana."
 from .text import fold, is_question, split_sentences, straighten

@@ -11,9 +11,9 @@ only a nod.
 """
 from __future__ import annotations
 
-import re
 from typing import Collection, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
+from . import patterns as re
 from .bill_asked import items_in, names_side_thing, says_none_left
 from .bill_families import families, with_families
 from .bill_kana import KANA_COUNT, KANA_SOME, compact, is_japanese, value

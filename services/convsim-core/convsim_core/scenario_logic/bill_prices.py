@@ -10,9 +10,9 @@ plain is left alone: a price wrongly refused costs the player a good line.
 """
 from __future__ import annotations
 
-import re
 from typing import Collection, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
+from . import patterns as re
 from .amounts import format_amount, same
 from .bill_asked import joined_on
 from .bill_families import families, with_families

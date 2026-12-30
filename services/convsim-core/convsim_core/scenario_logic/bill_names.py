@@ -9,10 +9,10 @@ they are said, and ``bill.py`` keeps the bill by them.
 from __future__ import annotations
 
 import functools
-import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple, Union
 
+from . import patterns as re
 from .model import Order, OrderItem
 from .text import fold, phrase_pattern
 

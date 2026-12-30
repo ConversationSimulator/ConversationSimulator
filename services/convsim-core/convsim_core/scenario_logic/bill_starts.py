@@ -7,9 +7,9 @@ that stands alone would be a yes to one of those.
 """
 from __future__ import annotations
 
-import re
 from typing import Match, Optional
 
+from . import patterns as re
 from .bill_families import with_families
 from .bill_kana import is_japanese
 from .bill_names import QUANTITIES

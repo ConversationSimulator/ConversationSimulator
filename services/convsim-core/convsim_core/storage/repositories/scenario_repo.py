@@ -6,8 +6,6 @@ import sqlite3
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
-import yaml
-
 from convsim_core.packs.models import (
     DifficultyConfigInfo,
     DurationInfo,
@@ -16,6 +14,7 @@ from convsim_core.packs.models import (
     ScenarioDetail,
 )
 from convsim_core.scenario_logic import LogicError, parse_logic, public_view
+from convsim_core.yaml_reader import safe_load
 
 _SCENARIO_COLS = """
     s.slug          AS scenario_id,
@@ -334,7 +333,7 @@ def _load_pack_yaml(pack_source_path: Optional[str], rel_path: Optional[str]) ->
         cached = _YAML_CACHE.get(key)
         if cached is not None and cached[0] == mtime:
             return cached[1]
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = safe_load(path.read_text(encoding="utf-8"))
         data = raw if isinstance(raw, dict) else {}
         _YAML_CACHE[key] = (mtime, data)
         return data

@@ -33,6 +33,7 @@ from convsim_core.packs.models import (
 from convsim_core.scenario_logic import LogicError, lint_lines, parse_logic
 from convsim_core.schema_paths import get_schema
 from convsim_core.tts.voices import APPROVED_VOICES
+from convsim_core.yaml_reader import safe_load
 
 # ---------------------------------------------------------------------------
 # Schema validators — compiled once at import time (schemas are immutable).
@@ -106,8 +107,9 @@ class _PackValidator:
     YAML/JSON parsing and JSON Schema validation.
     """
 
-    def __init__(self, pack_dir: Path) -> None:
+    def __init__(self, pack_dir: Path, *, check_lines: bool = True) -> None:
         self._pack_dir = pack_dir.resolve()
+        self._check_lines = check_lines
         self._issues: list[ValidationIssue] = []
         # Track resolved paths whose content has already been validated so that
         # _check_scenario_ref does not re-emit errors for files already covered
@@ -190,7 +192,7 @@ class _PackValidator:
             )
             return None
         try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+            raw = safe_load(path.read_text(encoding="utf-8"))
         except yaml.YAMLError as exc:
             self._error(
                 "INVALID_YAML",
@@ -596,7 +598,7 @@ class _PackValidator:
                 "See docs/scenario-logic.md.",
             )
             return
-        if logic is None:
+        if logic is None or not self._check_lines:
             return
         # The engine's own lines are held to the same check as the model's
         # replies. One that fails it could never be spoken: the character
@@ -829,7 +831,7 @@ class _PackValidator:
 # Public API
 # ---------------------------------------------------------------------------
 
-def validate_pack_dir(pack_dir: Path) -> ValidationResult:
+def validate_pack_dir(pack_dir: Path, *, check_lines: bool = True) -> ValidationResult:
     """Validate *pack_dir* and return a :class:`ValidationResult`.
 
     Supports both ``manifest.yaml`` (YAML format) and ``pack.json`` (JSON
@@ -837,13 +839,18 @@ def validate_pack_dir(pack_dir: Path) -> ValidationResult:
     never short-circuits on the first error and never executes any content from
     the pack.
 
+    ``check_lines=False`` leaves out one check, of the lines a scenario gives
+    the engine against that scenario's own rules. It is the longest one, and
+    only the author of a pack can act on what it finds. It is for the packs the
+    app ships, which had it when the app was built.
+
     Returns:
         A :class:`ValidationResult` whose ``valid`` flag is ``True`` when there
         are no errors (warnings are permitted).  The ``manifest`` field is
         populated whenever the manifest could be parsed, regardless of other
         validation failures.
     """
-    return _PackValidator(pack_dir).validate()
+    return _PackValidator(pack_dir, check_lines=check_lines).validate()
 
 
 def errors_to_rule_ids(errors: list[str]) -> list[str]:
@@ -927,7 +934,7 @@ def _read_version(pack_dir: Path) -> str:
     json_path = pack_dir / "pack.json"
     try:
         if yaml_path.exists():
-            raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+            raw = safe_load(yaml_path.read_text(encoding="utf-8")) or {}
             return str(raw.get("version", ""))
         if json_path.exists():
             raw = json.loads(json_path.read_text(encoding="utf-8"))

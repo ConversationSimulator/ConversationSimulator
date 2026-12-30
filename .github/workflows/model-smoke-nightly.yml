@@ -7,7 +7,7 @@
 # that the model cannot satisfy, a grammar the adapter mis-serialises, a
 # debrief that never scores — is invisible until this job runs.
 #
-# What it does: download the smallest registry model (role `starter`, Qwen3 4B
+# What it does: download the model first run installs (role `starter`, Qwen3 4B
 # Q4_K_M, ~2.5 GB) with SHA-256 verification, start llama-cpp-python's
 # OpenAI-compatible server on it, start convsim-core wired to that server
 # (CONVSIM_RUNTIME_ID=llama_cpp), play a scripted multi-turn conversation

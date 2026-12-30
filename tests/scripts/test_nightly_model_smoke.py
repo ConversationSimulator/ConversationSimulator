@@ -402,21 +402,11 @@ class TestRegistryResolution:
         assert len(model["sha256"]) == 64
         assert model["sha256"] == model["sha256"].lower()
 
-    def test_starter_is_the_smallest_registry_model(self) -> None:
-        # #457 asks for the smallest registry model; guard against a future
-        # registry edit that makes "starter" no longer the smallest.
-        import yaml
-
-        registry = yaml.safe_load(
-            (REPO_ROOT / "model-registry" / "registry.yaml").read_text(encoding="utf-8")
-        )
-        # The user-supplied placeholder has no size and nothing to download.
-        sizes = {
-            m["id"]: m["size_gb"] for m in registry["models"]
-            if m.get("size_gb") is not None
-        }
-        starter = smoke.resolve_registry_model("starter")
-        assert sizes[starter["id"]] == min(sizes.values())
+    def test_the_nightly_plays_the_model_first_run_installs(self) -> None:
+        # The starter, not whichever entry is smallest: a smaller tier may be
+        # added below it, and it is the starter that players get.
+        step = _step_running("--print-registry-model")
+        assert "--print-registry-model starter" in step["run"]
 
     def test_unknown_role_is_not_a_download_failure(self, tmp_path: Path) -> None:
         # `download`'s remedy ends "Nothing about the app changed — re-run the

@@ -8,7 +8,7 @@ triageable from the job summary alone.
 
 What a full run does
 --------------------
-1. **download** — fetch the smallest registry model (role ``starter``:
+1. **download** — fetch the registry model first run installs (role ``starter``:
    Qwen3 4B Instruct 2507 Q4_K_M) unless the CI cache already holds it.
 2. **checksum** — hash the on-disk file and compare it to the registry
    ``sha256``.  This runs on cache hits too, so a drifted or truncated cached

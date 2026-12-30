@@ -109,6 +109,37 @@ jobs:
           }
           Write-Host "No error-level findings."
 
+      # Players and contributors run these with the PowerShell that comes with
+      # Windows, 5.1, while every other step here uses 7. 5.1 reads a script
+      # with no byte-order mark in the machine's old code page, so one dash can
+      # end a string early. A script that says it needs 7 only has to say so
+      # legibly.
+      - name: Parse the scripts with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          Write-Host "Local: run this step's script with powershell.exe (not pwsh)"
+          Write-Host "Windows PowerShell $($PSVersionTable.PSVersion)"
+          $bad = 0
+          foreach ($file in (git ls-files '*.ps1' '*.psm1')) {
+            $path = Join-Path $PWD $file
+            $bytes = [IO.File]::ReadAllBytes($path)
+            $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+            if (-not $bom) {
+              Write-Host "::error file=$file::Save this file as UTF-8 with a byte-order mark."
+              $bad++
+            }
+            $tokens = $null; $errors = $null
+            $ast = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+            $needs = $ast.ScriptRequirements.RequiredPSVersion
+            if ($needs -and $needs.Major -ge 7) { continue }
+            foreach ($e in $errors) {
+              Write-Host "::error file=$file,line=$($e.Extent.StartLineNumber)::$($e.Message)"
+              $bad++
+            }
+          }
+          if ($bad) { throw "$bad problem(s) for Windows PowerShell 5.1." }
+          Write-Host "Every script parses."
+
       - name: Run PowerShell unit tests
         shell: pwsh
         run: |
@@ -119,9 +150,22 @@ jobs:
           $cfg.Output.Verbosity = 'Detailed'
           Invoke-Pester -Configuration $cfg
 
+  # ── Backend tests, side by side ─────────────────────────────────────────────
+  # The convsim-core suite takes 12 to 20 minutes in one process, depending on
+  # the machine, so each part runs a share of its test files on a machine of its
+  # own. services/convsim-core/tests/parts.py works the shares out from the
+  # folder: a new test file needs no change here. To add a part, add the next
+  # number to the list; the total follows from it.
   backend:
-    name: Backend tests
+    name: Backend tests (${{ matrix.part }} of ${{ strategy.job-total }})
     runs-on: ubuntu-latest
+    strategy:
+      # One failing part must not hide what the others would have reported.
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    env:
+      PART: ${{ matrix.part }}/${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -133,7 +177,9 @@ jobs:
             packages/prompt-composer/pyproject.toml
       - name: Install prompt-composer
         run: pip install -e "packages/prompt-composer[dev]"
+      # Takes seconds, so one part runs all of it.
       - name: Test prompt-composer
+        if: matrix.part == 1
         working-directory: packages/prompt-composer
         run: |
           echo "Local: cd packages/prompt-composer && python -m pytest"
@@ -144,7 +190,8 @@ jobs:
         working-directory: services/convsim-core
         run: |
           echo "Local: cd services/convsim-core && python -m pytest"
-          python -m pytest
+          echo "Local, this part only: cd services/convsim-core && python -m pytest --part=$PART"
+          python -m pytest "--part=$PART"
 
   frontend:
     name: Frontend typecheck and tests

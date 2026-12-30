@@ -13,8 +13,8 @@ on what it says, and on what the character had just asked:
 """
 from __future__ import annotations
 
-import re
 
+from . import patterns as re
 from .bill_kana import CJK
 from .bill_spaced import CHANGED_MIND, SAID_WRONG, flat
 from .text import fold, is_question, split_sentences, straighten

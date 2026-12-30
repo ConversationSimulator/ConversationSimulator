@@ -33,6 +33,7 @@ from convsim_core.scenario_state import (
     build_variable_defs,
     played_variable_names,
 )
+from convsim_core.yaml_reader import safe_load
 
 logger = logging.getLogger(__name__)
 
@@ -770,7 +771,7 @@ def _load_rubric(pack_dir: Path, scenario_file: Path, raw: Dict[str, Any]) -> Op
         logger.warning("Rubric ref %r of %s points outside its pack; ignored", ref, scenario_file.name)
         return None
     try:
-        rubric_raw = yaml.safe_load(rubric_file.read_text(encoding="utf-8"))
+        rubric_raw = safe_load(rubric_file.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         logger.warning("Rubric %r of %s could not be read: %s", ref, scenario_file.name, exc)
         return None
@@ -795,10 +796,8 @@ def load_scenario_info_from_pack(
     scenario or NPC files cannot be read or parsed; a rubric that cannot be
     read leaves the scenario without one instead (``_load_rubric``).
     """
-    import yaml  # local import — only needed off the hot path
-
     scenario_file = (pack_dir / scenario_rel_path).resolve()
-    raw: Dict[str, Any] = yaml.safe_load(scenario_file.read_text(encoding="utf-8")) or {}
+    raw: Dict[str, Any] = safe_load(scenario_file.read_text(encoding="utf-8")) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"Scenario YAML is not a mapping: {scenario_rel_path}")
 
@@ -807,7 +806,7 @@ def load_scenario_info_from_pack(
     npc_ref: Optional[str] = npc_section.get("ref") if isinstance(npc_section, dict) else None
     if npc_ref:
         npc_file = (scenario_file.parent / npc_ref).resolve()
-        npc_raw: Dict[str, Any] = yaml.safe_load(npc_file.read_text(encoding="utf-8")) or {}
+        npc_raw: Dict[str, Any] = safe_load(npc_file.read_text(encoding="utf-8")) or {}
         if not isinstance(npc_raw, dict):
             npc_raw = {}
     else:

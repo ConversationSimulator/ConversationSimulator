@@ -58,7 +58,7 @@ from convsim_core.scenario_state import (
 )
 from convsim_core.scenarios import resolve_scenario_info
 from convsim_core.services.branch_service import fork_session
-from convsim_core.services.debrief_engine import generate_debrief
+from convsim_core.services.debrief_engine import generate_debrief, session_has_player_turn
 from convsim_core.services.model_manager_service import get_active_config, recorded_model_id
 from convsim_core.services.relationship_memory import update_relationship_memory
 from convsim_core.services.session_events import SessionEventBus, SessionTurnStreamer
@@ -1933,7 +1933,8 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
 
     scenario_data = info.get_scenario_data(difficulty)
     runtime = _resolve_runtime(request, setup)
-    if getattr(runtime, "id", None) == "llama_cpp" and engine_is_down(request.app):
+    player_spoke = session_has_player_turn(conn, session_id)
+    if player_spoke and getattr(runtime, "id", None) == "llama_cpp" and engine_is_down(request.app):
         await bring_engine_up(request.app, runtime)
 
     try:
@@ -1952,17 +1953,19 @@ async def create_debrief(session_id: str, request: Request) -> DebriefResponse:
 
     # Update the NPC relationship recap with this session's debrief data.
     # pack_id falls back to scenario_id for built-in scenarios that have no pack.
-    npc_id = scenario_data.npc.npc_id
-    pack_id = result.pack_id or scenario_id
-    update_relationship_memory(
-        conn,
-        npc_id=npc_id,
-        pack_id=pack_id,
-        outcome=result.outcome,
-        scores=result.scores,
-        improvements=result.improvements,
-        generated_at=result.generated_at,
-    )
+    # A session the player said nothing in is not one the character remembers.
+    if player_spoke:
+        npc_id = scenario_data.npc.npc_id
+        pack_id = result.pack_id or scenario_id
+        update_relationship_memory(
+            conn,
+            npc_id=npc_id,
+            pack_id=pack_id,
+            outcome=result.outcome,
+            scores=result.scores,
+            improvements=result.improvements,
+            generated_at=result.generated_at,
+        )
 
     return DebriefResponse(
         session_id=result.session_id,

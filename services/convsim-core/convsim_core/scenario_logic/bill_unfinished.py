@@ -10,8 +10,8 @@ something else that is wanted, a moment, something wrong with the bill, or a
 """
 from __future__ import annotations
 
-import re
 
+from . import patterns as re
 from .bill_kana import compact, is_japanese
 from .bill_spaced import flat
 from .model import Order

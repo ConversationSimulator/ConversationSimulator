@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # build-core.ps1 — Build the convsim-core standalone binary using PyInstaller (Windows).
 #
 # Creates a self-contained executable that ships inside the Tauri app bundle and

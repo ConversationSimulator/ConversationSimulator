@@ -15,8 +15,9 @@ to close a deal on: ``reading.py`` decides that, from a shorter list.
 """
 from __future__ import annotations
 
-import re
 from typing import Optional
+
+from . import patterns as re
 
 #: How plainly a figure is put forward: it is offered, or it is floated for
 #: the listener's opinion, which offers it only when it is better for the

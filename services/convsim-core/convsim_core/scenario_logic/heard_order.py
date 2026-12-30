@@ -16,9 +16,9 @@ and the character asks.
 """
 from __future__ import annotations
 
-import re
 from typing import Collection, FrozenSet, Match, Optional
 
+from . import patterns as re
 from .model import Order, ScenarioLogic
 from .text import fold, split_sentences
 

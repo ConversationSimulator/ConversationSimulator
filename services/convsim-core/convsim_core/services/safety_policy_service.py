@@ -28,6 +28,7 @@ from convsim_core.input_router import (
     SafetyPolicyConfig,
 )
 from convsim_core.schema_paths import get_schema
+from convsim_core.yaml_reader import safe_load
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +58,7 @@ def load_safety_policy_yaml(path: Path) -> Dict[str, Any]:
     """
     try:
         with open(path, encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
+            data = safe_load(fh)
     except FileNotFoundError as exc:
         raise SafetyPolicyValidationError(
             f"Safety policy file not found: {path}"

@@ -339,6 +339,9 @@ debrief…**, then the **Session Debrief** shows:
 - The **Transcript**, numbered as on the conversation screen: **Opening**, then
   **Turn N**, with the character's mood under each reply.
 
+If you end a conversation before saying anything, the debrief says there is
+nothing to score or review, and gives no score.
+
 If the debrief came from a template rather than the model, a notice at the top
 says so.
 

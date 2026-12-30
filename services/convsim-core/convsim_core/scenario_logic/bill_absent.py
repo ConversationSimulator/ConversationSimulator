@@ -10,11 +10,11 @@ it as it is for any other item. ``bill_sells.py`` holds the reply to it.
 from __future__ import annotations
 
 import functools
-import re
 import unicodedata
 from dataclasses import replace
 from typing import TYPE_CHECKING, Callable, Collection, Dict, List, Pattern, Sequence, Tuple
 
+from . import patterns as re
 from .bill_families import with_families
 from .bill_kana import ITEM_MARK, compact, is_japanese, longer_name
 from .bill_names import ABSENT, WHICH, Named, is_absent, items_named, name_pattern

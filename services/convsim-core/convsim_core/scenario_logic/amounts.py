@@ -35,9 +35,10 @@ side's price, a comparable listing). That is ``reading.py``.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, replace
 from typing import Dict, Iterable, List, Optional, Tuple
+
+from . import patterns as re
 
 #: ``kind`` values.
 MONEY = "money"

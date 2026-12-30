@@ -39,10 +39,10 @@ that names a move nobody defined does not import.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from . import patterns as re
 from .amounts import SCALE_HUNDREDS, SCALE_NONE, SCALE_THOUSANDS, find_amounts
 from .text import CJK, phrase_pattern
 

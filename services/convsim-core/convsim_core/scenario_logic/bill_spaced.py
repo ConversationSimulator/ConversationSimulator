@@ -14,10 +14,10 @@ cruasán, ¿cuánto cuesta?", "un zumo de manzana".
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Collection, List, Mapping, Match, Optional, Sequence, Tuple
 
+from . import patterns as re
 from .bill_families import PUT_BACK, WHAT_IS_LEFT, SoFar, put_back, takes_milk, with_families
 from .bill_names import (
     BACK, CLEAR, DECLINE, DROP, HOW_MANY, INSTEAD_OF_IT, KEEP, LESS, MORE, MOST_OF_ONE, NAME, NO, NOT_SOLD, NUMBER,

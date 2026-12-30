@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # Verify that the Tauri desktop crate compiles without errors.
 # Requires: Rust toolchain (rustup) and Tauri system dependencies for Windows.
 # See apps/desktop/README.md for the full prerequisite list.

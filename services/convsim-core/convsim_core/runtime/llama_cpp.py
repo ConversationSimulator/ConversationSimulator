@@ -238,29 +238,28 @@ class LlamaCppRuntime(ChatRuntime):
         return self._stream(request)
 
     async def prewarm(self, request: ChatRequest) -> bool:
-        """Read the prompt into llama-server's cache and generate nothing (issue #525).
+        """Read the prompt into llama-server's cache; the one token it writes is dropped (issue #525).
 
-        ``max_tokens: 0`` evaluates the prompt and returns; the server keeps
-        what it read in the slot's cache, so the turn that follows with the
-        same prefix reads only what differs. (The pinned build still samples
-        one token; nothing reads it.) A server that rejects 0 is asked for
-        one token instead. With one slot (#523) a turn sent meanwhile queues
-        behind this and then finds the cache warm. Never raises.
+        The server evaluates the prompt and keeps what it read in the slot's
+        cache, so the turn that follows with the same prefix reads only what
+        differs. One token, never ``max_tokens: 0``: the pinned llama-server
+        samples one for 0 anyway, and llama-cpp-python's server, which the
+        nightly smoke runs, reads 0 as *no limit* and writes a whole reply
+        nobody asked for while the player's turn waits behind it. With one
+        slot (#523) a turn sent meanwhile queues behind this and then finds
+        the cache warm. Never raises.
         """
         model_id = request.model_id or self._model_id or "default"
         payload: dict = {
             "model": model_id,
             "messages": [{"role": m.role, "content": m.content} for m in request.messages],
             "stream": False,
-            "max_tokens": 0,
+            "max_tokens": 1,
         }
         timeout = httpx.Timeout(self._chat_timeout, connect=_CONNECT_TIMEOUT)
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 resp = await client.post(f"{self._base_url}/v1/chat/completions", json=payload)
-                if resp.status_code == 400:
-                    payload["max_tokens"] = 1
-                    resp = await client.post(f"{self._base_url}/v1/chat/completions", json=payload)
             return resp.is_success
         except httpx.HTTPError as exc:
             logger.debug("prewarm did not reach llama-server: %s", exc)

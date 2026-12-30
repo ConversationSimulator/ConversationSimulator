@@ -32,11 +32,12 @@ check_os_arch() {
             local ver
             ver="$(sw_vers -productVersion 2>/dev/null || echo 'unknown')"
             status_pass "OS: macOS $ver ($arch)"
-            # macOS 12 Monterey is the minimum supported version.
+            # The bundled llama-server is built for macOS 14 and does not start
+            # on anything older (runtimes/llama_cpp/download-runtime.sh).
             local major
             major="$(echo "$ver" | cut -d. -f1)"
-            if [[ "$major" =~ ^[0-9]+$ ]] && [[ "$major" -lt 12 ]]; then
-                status_fail "macOS 12 Monterey or newer required (found $ver)"
+            if [[ "$major" =~ ^[0-9]+$ ]] && [[ "$major" -lt 14 ]]; then
+                status_fail "macOS 14 Sonoma or newer required (found $ver): the AI engine does not start on older versions"
             fi
             ;;
         Linux)

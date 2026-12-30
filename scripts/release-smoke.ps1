@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # release-smoke.ps1 — Cross-platform release smoke runner (Windows PowerShell).
 #
 # Runs the automated CI subset by default. Pass -Full to include subsystems
@@ -28,7 +28,7 @@
 param(
     [switch]$Full,
     [switch]$Help,
-    [string]$CoreUrl = $env:CONVSIM_CORE_URL ?? "http://127.0.0.1:7355"
+    [string]$CoreUrl = $(if ($env:CONVSIM_CORE_URL) { $env:CONVSIM_CORE_URL } else { "http://127.0.0.1:7355" })
 )
 
 if ($Help) {
@@ -64,7 +64,7 @@ function Initialize-Artifacts {
 platform: Windows
 arch: $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)
 mode: $Mode
-date: $(Get-Date -Format 'yyyy-MM-ddTHH:mm:ssZ' -AsUTC)
+date: $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))
 "@ | Set-Content (Join-Path $ArtifactDir "smoke-meta.txt")
 }
 

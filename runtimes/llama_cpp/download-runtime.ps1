@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # download-runtime.ps1 — Download the pinned llama-server build for Windows.
 #
 # Usage:

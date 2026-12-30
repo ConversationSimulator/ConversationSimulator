@@ -1908,3 +1908,181 @@ describe('VoiceInput — text-only fallback (voice-to-text switch)', () => {
     expect(startRecording).not.toHaveBeenCalled()
   })
 })
+
+// ── Steam achievement call sites (issue #494) ─────────────────────────────────
+//
+// VoiceInput owns the unlocks for the microphone pipeline: a spoken turn, the
+// hands-free variant, an edited transcript, and a typed turn. The real hook runs
+// here (no mock), with the Tauri bridge stubbed, so these assert the names that
+// actually reach `steam_unlock_achievement`.
+
+describe('VoiceInput — Steam achievement call sites', () => {
+  /** Achievement names passed to `steam_unlock_achievement`, in order. */
+  function unlockedNames(invoke: ReturnType<typeof vi.fn>): string[] {
+    return invoke.mock.calls
+      .filter(([cmd]) => cmd === 'steam_unlock_achievement')
+      .map(([, args]) => (args as { name: string }).name)
+  }
+
+  function stubSteam() {
+    const invoke = vi.fn((cmd: string) =>
+      cmd === 'steam_unlocked_achievements'
+        ? Promise.resolve([])
+        : Promise.resolve(true),
+    )
+    ;(window as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } }
+    return invoke
+  }
+
+  /** Records a push-to-talk line and lets speech-to-text answer. */
+  async function speak(transcript: string, props: { disabled?: boolean } = {}) {
+    let capturedOnAudioReady: ((blob: Blob) => void) | undefined
+    vi.mocked(useMicCapture).mockImplementation((cb) => {
+      capturedOnAudioReady = cb
+      return makeMicState()
+    })
+    vi.mocked(apiClient.uploadAudio).mockResolvedValueOnce({
+      ok: true,
+      data: { transcript, status: 'ok' },
+    })
+    const view = render(<VoiceInput onSubmit={vi.fn()} {...props} />)
+    await act(async () => {
+      capturedOnAudioReady?.(new Blob(['audio'], { type: 'audio/webm' }))
+    })
+    return view
+  }
+
+  function count(invoke: ReturnType<typeof vi.fn>, name: string) {
+    return unlockedNames(invoke).filter((n) => n === name).length
+  }
+
+  function voiceTurnsCounted(invoke: ReturnType<typeof vi.fn>) {
+    return invoke.mock.calls.filter(
+      ([cmd, args]) =>
+        cmd === 'steam_increment_stat' && (args as { name: string }).name === 'STAT_VOICE_TURNS',
+    ).length
+  }
+
+  beforeEach(() => {
+    // VoiceInput reads the voice preferences from localStorage, which
+    // setupTests backs with one in-memory store for the whole file.
+    localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    localStorage.clear()
+    delete (window as { __TAURI__?: unknown }).__TAURI__
+  })
+
+  it('counts a push-to-talk line once, when it is sent without a review', async () => {
+    const invoke = stubSteam()
+    await speak('  hello world  ')
+
+    // The padding some speech engines add is not an edit, nobody typed, and
+    // push-to-talk is not hands-free.
+    expect(unlockedNames(invoke)).toEqual(['ACH_VOICE_TURN'])
+    expect(voiceTurnsCounted(invoke)).toBe(1)
+  })
+
+  it('counts a reviewed line when the player confirms it, not before', async () => {
+    localStorage.setItem('convsim.voice.reviewBeforeSend', 'true')
+    const invoke = stubSteam()
+    await speak('  hello world  ')
+    expect(unlockedNames(invoke)).toEqual([])
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /submit transcript/i }))
+    })
+
+    expect(unlockedNames(invoke)).toEqual(['ACH_VOICE_TURN'])
+    expect(voiceTurnsCounted(invoke)).toBe(1)
+  })
+
+  it('unlocks the edited-transcript achievement when the text really changed', async () => {
+    localStorage.setItem('convsim.voice.reviewBeforeSend', 'true')
+    const invoke = stubSteam()
+    await speak('hello world')
+
+    const textarea = screen.getByRole('textbox', { name: /edit transcript/i })
+    fireEvent.change(textarea, { target: { value: 'hello there' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /submit transcript/i }))
+    })
+
+    expect(unlockedNames(invoke)).toContain('ACH_TRANSCRIPT_EDITED')
+  })
+
+  it('credits a spoken line left in the text box as spoken, and only once sent', async () => {
+    const invoke = stubSteam()
+    const { rerender } = await speak('hello world', { disabled: true })
+    expect(unlockedNames(invoke)).toEqual([])
+
+    rerender(<VoiceInput onSubmit={vi.fn()} />)
+    const input = screen.getByRole('textbox', { name: /your response/i })
+    expect(input).toHaveValue('hello world')
+    await act(async () => {
+      fireEvent.submit(input.closest('form')!)
+    })
+
+    expect(unlockedNames(invoke)).toEqual(['ACH_VOICE_TURN'])
+    expect(voiceTurnsCounted(invoke)).toBe(1)
+  })
+
+  it('unlocks hands-free, and the spoken turn, for a line the loop sends', async () => {
+    vi.useFakeTimers()
+    const invoke = stubSteam()
+    const { advance, speak: talk, quiet, deliverAudio } = setupHandsFree()
+    vi.mocked(apiClient.uploadAudio).mockResolvedValue({
+      ok: true,
+      data: { transcript: 'I can do fourteen thousand.', status: 'ok' },
+    })
+    render(<VoiceInput inputMode="hands-free" onSubmit={vi.fn()} />)
+    await advance(400)
+    await talk(800)
+    expect(unlockedNames(invoke)).toEqual([])
+    await quiet(3_200)
+    await deliverAudio()
+
+    expect(count(invoke, 'ACH_HANDS_FREE')).toBe(1)
+    expect(count(invoke, 'ACH_VOICE_TURN')).toBe(1)
+    expect(voiceTurnsCounted(invoke)).toBe(1)
+    expect(unlockedNames(invoke)).not.toContain('ACH_TRANSCRIPT_EDITED')
+    expect(unlockedNames(invoke)).not.toContain('ACH_TEXT_TURN')
+  })
+
+  it('grants nothing for hands-free words that a failed turn handed back unsent', async () => {
+    vi.useFakeTimers()
+    const invoke = stubSteam()
+    const { advance, speak: talk, quiet, deliverAudio } = setupHandsFree()
+    vi.mocked(apiClient.uploadAudio).mockResolvedValue({
+      ok: true,
+      data: { transcript: 'One more thing.', status: 'ok' },
+    })
+    const props = { inputMode: 'hands-free' as const, onSubmit: vi.fn() }
+    const { rerender } = render(<VoiceInput {...props} canSend={false} turnFailures={0} />)
+    await advance(400)
+    await talk(800)
+    await quiet(3_200)
+    await deliverAudio()
+    rerender(<VoiceInput {...props} canSend turnFailures={1} />)
+    await advance(100)
+
+    expect(screen.getByRole('textbox', { name: /your response/i })).toHaveValue('One more thing.')
+    expect(unlockedNames(invoke)).toEqual([])
+  })
+
+  it('unlocks the typed-turn achievement from the text input', async () => {
+    const invoke = stubSteam()
+    render(<VoiceInput onSubmit={vi.fn()} inputMode="text-only" />)
+
+    const input = screen.getByRole('textbox', { name: /your response/i })
+    fireEvent.change(input, { target: { value: 'typed answer' } })
+    await act(async () => {
+      fireEvent.submit(input.closest('form')!)
+    })
+
+    expect(unlockedNames(invoke)).toEqual(['ACH_TEXT_TURN'])
+    expect(voiceTurnsCounted(invoke)).toBe(0)
+  })
+})

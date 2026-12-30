@@ -5,6 +5,7 @@ import { api } from '../api/client'
 import { SETUP_KEYS } from '../privacyPrefs'
 import { useSetupInstall } from './useSetupInstall'
 import { useIsDemo } from '../edition'
+import { useSteamAchievements, SteamAchievement } from '../hooks/useSteamAchievements'
 import type {
   ModelsResponse,
   ModelRegistryEntry,
@@ -129,6 +130,7 @@ export function useSetupFlow(
   // model/preflight pipelines against one `intentRef`.
   const isDemoRef = useRef(isDemo)
   isDemoRef.current = isDemo
+  const { unlock } = useSteamAchievements()
   const [step, setStep] = useState<SetupFlowStep>(initialStep)
   const [modelsData, setModelsData] = useState<ModelsResponse | null>(null)
   const [loadError, setLoadError] = useState<ApiError | null>(null)
@@ -308,10 +310,12 @@ export function useSetupFlow(
     setBenchmarkResult(null)
     setBenchmarkError(null)
     void api.benchmarkModel({}).then((r) => {
-      if (r.ok) setBenchmarkResult(r.data)
-      else setBenchmarkError(r.error)
+      if (r.ok) {
+        setBenchmarkResult(r.data)
+        void unlock(SteamAchievement.BENCHMARKED)
+      } else setBenchmarkError(r.error)
     }).finally(() => { setBenchmarkRunning(false) })
-  }, [step])
+  }, [step, unlock])
 
   const recommendedModel = modelsData ? pickRecommendedModel(modelsData, isDemo) : null
 
@@ -367,6 +371,7 @@ export function useSetupFlow(
     setActionError(null)
     const r = await api.useModel({ runtime_id: 'ollama', model_id: m.id })
     if (!r.ok) { setActionError(r.error); setActionLoading(false); return }
+    void unlock(SteamAchievement.BYO_MODEL)
     benchmarkStartedRef.current = false
     setStep('benchmark')
     setActionLoading(false)
@@ -391,6 +396,7 @@ export function useSetupFlow(
       setActionLoading(false)
       return
     }
+    void unlock(SteamAchievement.BYO_MODEL)
     benchmarkStartedRef.current = false
     setStep('benchmark')
     setActionLoading(false)

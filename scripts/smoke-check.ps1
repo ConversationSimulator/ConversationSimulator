@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # Verify that all expected monorepo paths exist after a fresh clone (Windows PowerShell).
 # Exit 0 when every path is present; exit 1 and list what is missing otherwise.
 

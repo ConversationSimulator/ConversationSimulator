@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # first-run-check.ps1 — Report system readiness for Conversation Simulator (Windows).
 #
 # Checks: OS version, CPU architecture, RAM, disk space, audio devices,

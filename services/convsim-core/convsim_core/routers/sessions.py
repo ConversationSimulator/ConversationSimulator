@@ -1803,6 +1803,10 @@ async def _run_turn(
             config=config,
             logic=info.logic,
             turn_id=body.turn_id,
+            # A turn that was asked to stop writes nothing, whether or not
+            # the cancellation reached it: one can be lost on the way, and
+            # the stop has already been promised to whoever asked (issue #540).
+            still_wanted=lambda: turn.stop_reason is None,
         )
         # The turn's rows are written: from here it is a turn of the
         # conversation and is past stopping (issue #540). Nothing awaits
@@ -1844,6 +1848,9 @@ async def _run_turn(
         # Stopped: by the player, by the session ending, or because everyone
         # left (issue #540). The model call was cancelled where it waited,
         # which closed the engine's stream, and nothing was committed.
+        # The stop has taken: what follows is tidying up, and is not to be
+        # cancelled again by a stop that is still insisting.
+        turn.unwinding = True
         logger.info("Turn for session %s stopped (%s)", session_id, turn.stop_reason)
         await _record_stopped_turn(
             request, session_id, turn, timing, conn, int(row["turn_count"] or 0) + 1

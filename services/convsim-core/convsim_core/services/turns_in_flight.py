@@ -21,6 +21,18 @@ own or a repair's (issue #527), and so closes the engine's stream.
 In memory only, like the session locks: nothing is persisted as "in flight",
 so a crash can never leave a session unable to accept a turn.
 
+A stop that does not take
+-------------------------
+Cancelling a task is a request, and a request can be lost. On Python 3.10 and
+3.11 ``asyncio.wait_for`` drops a cancellation that arrives just as the call
+it wraps finishes, and a turn makes such calls for its model calls. The turn
+then carries on as if nobody had asked. Two things make a stop stick anyway:
+
+  - **A turn asked to stop never commits.** ``stop_reason`` is set the moment
+    the stop is asked for, and the pipeline asks before it writes a row.
+  - **The turn is cancelled again until it takes.** Otherwise the engine would
+    write the whole reply for a turn that can no longer be saved.
+
 Leaving is stopping
 -------------------
 A turn nobody is waiting for is cancelled. "Nobody" means no request attached
@@ -60,6 +72,10 @@ _WATCH_INTERVAL_S = 0.25
 #: few turns of the event loop: the model call is cancelled where it waits.
 _STOP_SETTLE_S = 5.0
 
+#: How soon a turn that was asked to stop, and is still at work, is cancelled
+#: again. Long enough that a turn which took the first one has unwound.
+_STOP_INSIST_S = 0.1
+
 
 def orphan_grace_s() -> float:
     """The grace period, from ``CONVSIM_TURN_ORPHAN_GRACE_S`` when it is set."""
@@ -88,6 +104,10 @@ class TurnInFlight:
     #: True from the moment the turn's rows are written. A committed turn is
     #: past stopping: it is a turn of the conversation.
     committed: bool = False
+    #: True once the turn's task has taken the stop and is closing its books
+    #: (the stopped attempt's record, the word to the sockets). It is not
+    #: cancelled again from here: that would interrupt the tidying up.
+    unwinding: bool = False
     #: When somebody last asked after this turn by id (monotonic seconds).
     asked_after_at: Optional[float] = None
     #: Since when nobody has been waiting (monotonic seconds), or None.
@@ -151,7 +171,11 @@ class TurnsInFlight:
         grace = orphan_grace_s()
         while turn.running:
             await asyncio.sleep(_WATCH_INTERVAL_S)
-            if not turn.running or turn.stop_reason is not None or turn.committed:
+            if not turn.running or turn.committed:
+                continue
+            if turn.stop_reason is not None:
+                # Asked to stop, by this watcher or by anyone, and still here.
+                self._insist(turn)
                 continue
             now = time.monotonic()
             asked = turn.asked_after_at is not None and now - turn.asked_after_at < ASKED_AFTER_PRESENCE_S
@@ -181,15 +205,28 @@ class TurnsInFlight:
             turn.task.cancel()
         return True
 
+    @staticmethod
+    def _insist(turn: TurnInFlight) -> None:
+        """Cancel again a turn that was asked to stop and is still at work.
+
+        The first cancellation may have been lost (see the module's note). A
+        turn that has taken it is left to finish unwinding.
+        """
+        if not turn.running or turn.stop_reason is None or turn.committed or turn.unwinding:
+            return
+        assert turn.task is not None
+        turn.task.cancel()
+
     async def stop(
         self, session_id: str, reason: StopReason, *, turn_id: Optional[str] = None
     ) -> bool:
-        """Stop the session's turn in flight; True when there was one to stop.
+        """Stop the session's turn in flight; True when it was stopped.
 
         With ``turn_id``, only when it is that turn. A turn that has committed
         is not stopped. Returns once the cancelled turn has unwound, so by
         then the model call is cancelled, the engine's stream is closed and
-        nothing of the turn will be committed.
+        nothing of the turn will be committed. A turn that does not take the
+        cancellation is cancelled again until it does.
         """
         turn = self.get(session_id)
         if turn is None or (turn_id is not None and turn.turn_id != turn_id):
@@ -197,8 +234,22 @@ class TurnsInFlight:
         if not self._cancel(turn, reason):
             return False
         assert turn.task is not None
-        await asyncio.wait({turn.task}, timeout=_STOP_SETTLE_S)
-        return True
+        deadline = time.monotonic() + _STOP_SETTLE_S
+        while turn.running:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                logger.warning(
+                    "Turn for session %s was asked to stop %.0f s ago and is still running",
+                    session_id, _STOP_SETTLE_S,
+                )
+                break
+            await asyncio.wait({turn.task}, timeout=min(_STOP_INSIST_S, left))
+            self._insist(turn)
+        # True only for a turn that left nothing behind. ``_cancel`` refuses a
+        # committed turn and the pipeline refuses to commit a stopped one, so
+        # this is not expected to be False here; it is what the caller tells
+        # the player, and it must not be a guess.
+        return not turn.committed
 
     def asked_after(self, session_id: str, turn_id: str) -> Optional[TurnInFlight]:
         """The turn in flight when it is ``turn_id``, noting that somebody asked."""

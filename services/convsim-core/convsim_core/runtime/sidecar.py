@@ -286,6 +286,8 @@ class LlamaCppSidecar(SidecarProcess):
         #: Held by whoever is deciding which build to start (engine_variant.
         #: start_engine), so two start requests cannot both launch one.
         self.start_lock = asyncio.Lock()
+        #: Processes killed by an abandoned start, while they are collected.
+        self._reaping: "set[asyncio.Future[int]]" = set()
 
     @property
     def variant(self) -> str | None:
@@ -427,31 +429,65 @@ class LlamaCppSidecar(SidecarProcess):
         cwd = str(exe_dir) if exe_dir.is_absolute() and exe_dir.is_dir() else None
 
         try:
-            self._process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                creationflags=CREATE_NO_WINDOW,
-                env=env,
-                cwd=cwd,
-            )
-        except OSError as exc:
-            self._state = SidecarState.CRASHED
-            self._error = f"Failed to start llama-server: {exc}"
-            self._close_log()
-            raise RuntimeError(self._error) from exc
+            try:
+                self._process = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    creationflags=CREATE_NO_WINDOW,
+                    env=env,
+                    cwd=cwd,
+                )
+            except OSError as exc:
+                self._state = SidecarState.CRASHED
+                self._error = f"Failed to start llama-server: {exc}"
+                self._close_log()
+                raise RuntimeError(self._error) from exc
 
-        health_url = f"http://{host}:{port}/health"
-        try:
-            await _wait_for_ready(self._process, health_url, startup_timeout, self._log_path)
-        except Exception as exc:
-            self._state = SidecarState.CRASHED
-            self._error = str(exc)
-            await self._terminate_process()
-            self._close_log()
+            health_url = f"http://{host}:{port}/health"
+            try:
+                await _wait_for_ready(self._process, health_url, startup_timeout, self._log_path)
+            except Exception as exc:
+                self._state = SidecarState.CRASHED
+                self._error = str(exc)
+                await self._terminate_process()
+                self._close_log()
+                raise
+        except asyncio.CancelledError:
+            # Whoever was waiting for the engine has gone: a turn that was
+            # stopped while it started the engine (issue #540), or a
+            # read-ahead cancelled by the session ending. Left as it was, the
+            # state would say "starting" for good, with a process nobody is
+            # waiting for, and nothing would ever start the engine again.
+            self._abandon_start()
             raise
 
         self._state = SidecarState.RUNNING
+
+    def _abandon_start(self) -> None:
+        """Give up a start whose caller was cancelled while the engine loaded.
+
+        The process is killed and the state says stopped, so the next caller
+        starts the engine afresh. Nothing here awaits: the caller is being
+        cancelled and may be cancelled again, and a tidy-up that can be
+        interrupted half-way is how the state got stuck in the first place.
+        """
+        process, self._process = self._process, None
+        if process is not None and process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            # Collected in the background, so the dead process does not linger.
+            reaper = asyncio.ensure_future(process.wait())
+            self._reaping.add(reaper)
+            reaper.add_done_callback(self._reaping.discard)
+        self._close_log()
+        self._state = SidecarState.STOPPED
+        self._error = None
+        self._model_path = None
+        self._started_at = None
+        self._variant = None
 
     async def stop(self) -> None:
         """Terminate the managed process and release resources."""

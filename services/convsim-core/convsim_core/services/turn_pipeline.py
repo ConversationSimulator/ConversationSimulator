@@ -702,7 +702,6 @@ async def _collect_runtime_output_timed(
     structured: Optional[Dict[str, Any]] = None
     final: Optional[ChatFinal] = None
     stream = runtime.chat_stream(request)
-    stopped = False
     try:
         async for chunk in stream:
             if isinstance(chunk, ChatFinal):
@@ -722,16 +721,19 @@ async def _collect_runtime_output_timed(
                 if observation is not None:
                     observation.saw_progress(chunk, time.perf_counter())
             if on_chunk is not None and await on_chunk(chunk):
-                stopped = True
                 break
     finally:
-        if stopped:
-            aclose = getattr(stream, "aclose", None)
-            if aclose is not None:
-                try:
-                    await aclose()
-                except Exception:  # noqa: BLE001 — closing a stopped stream is best effort
-                    pass
+        # Closed on every way out, not only when the consumer said stop. A
+        # cancellation that surfaces in ``on_chunk`` (a socket send, say)
+        # never reaches the generator, which would then hold the engine's
+        # connection open, and the engine writing, until it was collected
+        # (issue #540). Closing a stream that was read to its end does nothing.
+        aclose = getattr(stream, "aclose", None)
+        if aclose is not None:
+            try:
+                await aclose()
+            except Exception:  # noqa: BLE001 — closing a stream is best effort
+                pass
     return raw_text, structured, final
 
 
@@ -2200,6 +2202,15 @@ async def prewarm_next_turn(
     return await runtime.prewarm(request)
 
 
+def _stop_here_if_unwanted(still_wanted: Optional[Callable[[], bool]]) -> None:
+    """Refuse to commit a turn its caller has stopped.
+
+    The last thing before a turn's rows are written. See ``process_turn``.
+    """
+    if still_wanted is not None and not still_wanted():
+        raise asyncio.CancelledError()
+
+
 async def process_turn(
     session_row: sqlite3.Row,
     player_text: str,
@@ -2220,6 +2231,7 @@ async def process_turn(
     config: Any = None,
     logic: Optional[ScenarioLogic] = None,
     turn_id: Optional[str] = None,
+    still_wanted: Optional[Callable[[], bool]] = None,
 ) -> TurnPipelineResult:
     """Execute the full player-turn pipeline and persist results.
 
@@ -2257,6 +2269,13 @@ async def process_turn(
     ``turn_id`` is the id the client gave this submit (issue #541). It is
     stored on both rows of the exchange, which is how a second submit with the
     same id is answered from what was committed and never run again.
+
+    ``still_wanted`` is asked just before the turn's rows are written. A turn
+    is stopped by cancelling its task (issue #540), and a cancellation can be
+    lost on the way; the caller knows whether a stop was asked for. When the
+    answer is False the turn writes nothing and raises
+    ``asyncio.CancelledError``, as if the cancellation had arrived. Nothing
+    awaits between the question and the commit.
 
     What it raises:
 
@@ -2306,6 +2325,7 @@ async def process_turn(
     if decision.action == RouteAction.REFUSE:
         raise TurnInputError(decision.message or "Input refused by safety policy")
     if decision.action in (RouteAction.STOP, RouteAction.STOP_WITH_RESOURCE):
+        _stop_here_if_unwanted(still_wanted)
         return _persist_input_safety_stop(
             session_row=session_row,
             normalized=normalized,
@@ -2889,6 +2909,7 @@ async def process_turn(
         except Exception:  # noqa: BLE001
             logger.exception("Could not build the logic view for session %s", session_id)
 
+    _stop_here_if_unwanted(still_wanted)
     persist_started = time.perf_counter()
     with conn:
         kept_state = _finished_state(conn, session_id)

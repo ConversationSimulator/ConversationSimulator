@@ -573,6 +573,58 @@ def test_turns_that_all_find_it_down_start_one(app):
     assert len(app.cpu.serves()) == before + 1
 
 
+# ── Whoever was starting it is cancelled ─────────────────────────────────────
+
+
+def test_a_turn_stopped_while_it_starts_the_engine_leaves_it_startable(app):
+    """Stop, pressed while the turn is the one starting the engine (issue
+    #540). The engine was left "starting" for good: readiness said ready,
+    every later turn failed once that process died, and the button to start
+    the engine did nothing."""
+    app.running()
+    session = app.session()
+    assert app.turn(session).status_code == 200
+    time.sleep(0.5)  # the read-ahead for the next turn, out of the way
+    app.die()
+    app.cpu.configure(load_seconds=2.0)
+
+    sent: dict = {}
+    sending = threading.Thread(target=lambda: sent.update(res=app.turn(session)))
+    sending.start()
+    _until(lambda: app.sidecar._state == SidecarState.STARTING and app.sidecar._process is not None)
+    process = app.sidecar._process
+    stop = app.client.post(f"/api/sessions/{session}/turn/cancel")
+    sending.join(15)
+
+    assert stop.status_code == 200 and stop.json()["cancelled"] is True
+    assert sent["res"].status_code == 409
+    assert sent["res"].json()["error"]["code"] == "TURN_STOPPED"
+    # The start was given up with the turn, and the process it had begun is gone.
+    assert app.sidecar.state == SidecarState.STOPPED
+    assert not app.sidecar.start_lock.locked()
+    _until(lambda: process.returncode is not None)
+    # The next message starts the engine and is answered.
+    assert app.turn(session).status_code == 200
+    assert app.loaded() == "first.gguf"
+    assert app.readiness()["llm_ready"] is True
+
+
+def test_a_session_ended_while_its_read_ahead_starts_the_engine_leaves_it_startable(app):
+    """The same fault by the older road: End session cancels the read-ahead,
+    and the read-ahead may be what is starting the engine."""
+    app.register("first.gguf")
+    app.cpu.configure(load_seconds=2.0)
+    session = app.session()
+    _until(lambda: app.sidecar._state == SidecarState.STARTING and app.sidecar._process is not None)
+
+    assert app.client.post(f"/api/sessions/{session}/end").status_code == 200
+    _until(lambda: app.sidecar.state == SidecarState.STOPPED)
+    assert not app.sidecar.start_lock.locked()
+
+    assert app.run(bring_engine_up, app.client.app) is True
+    assert app.loaded() == "first.gguf"
+
+
 @pytest.mark.asyncio
 async def test_without_a_managed_engine_there_is_nothing_to_bring_up():
     bare = SimpleNamespace(state=SimpleNamespace())

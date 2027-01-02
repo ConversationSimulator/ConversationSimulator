@@ -313,6 +313,13 @@ A stopped attempt is not a turn. It is absent from the transcript, the debrief
 and `turn_count`; what remains is a `turn_timing` event with `stopped: true`
 and no turn number, and the audio already made for its words is dropped.
 
+**A stop sticks.** `cancelled: true` is a promise. A turn that was asked to
+stop commits nothing, whether or not the cancellation reached its task: the
+pipeline asks before it writes the turn's rows, and a turn still at work after
+being asked is cancelled again until it stops. A turn stopped while it is the
+one starting the engine gives that start up with it. The engine is left
+stopped, not half-started, and the next message starts it.
+
 **Leaving is stopping.** A turn is also stopped when nobody is waiting for
 it: no request for it is still connected, no socket is listening on its
 session, and nobody has asked after it by id in the last 45 seconds. That has

@@ -7,12 +7,23 @@ Routes:
   GET    /api/sessions/{session_id}       — get session state
   POST   /api/sessions/{session_id}/start — start session (NPC opening)
   POST   /api/sessions/{session_id}/turn  — submit player turn (full pipeline)
+  GET    /api/sessions/{session_id}/turn/{turn_id} — what became of a turn
+  POST   /api/sessions/{session_id}/turn/cancel    — stop the turn in flight
   POST   /api/sessions/{session_id}/end   — end session
 
-NOTE: Turn processing is not idempotent. Clients should check session state
-(GET /api/sessions/{id}) before retrying after a network error to avoid
-duplicate turns. One turn runs at a time per session: a second POST /turn while
-one is in flight answers 409 TURN_IN_PROGRESS and starts no generation (#538).
+One turn runs at a time per session, as a task of its own
+(``services/turns_in_flight.py``). A submit that carries a ``turn_id`` is
+idempotent (issue #541): sent again while its turn is being written it waits
+for the same result, and sent again once the turn has committed it is answered
+from what was stored. Either way one generation runs and one turn is
+committed. Any other POST /turn while a turn is in flight answers 409
+TURN_IN_PROGRESS and starts no generation (#538). A submit with no ``turn_id``
+is not idempotent; the web client always sends one.
+
+A turn in flight can be stopped (issue #540): by POST /turn/cancel, by the
+session socket's ``turn.cancel``, by ending the session, and by everyone
+leaving. A stopped turn commits nothing, and the requests waiting on it answer
+409 TURN_STOPPED.
 """
 from __future__ import annotations
 
@@ -27,10 +38,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Union
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Path as PathParam, Request
 from starlette.requests import HTTPConnection
 from fastapi.responses import FileResponse, PlainTextResponse
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from convsim_core.edition import (
     DEMO_SCENARIO_IDS,
@@ -68,6 +79,7 @@ from convsim_core.services.speech_jobs import SpeechJob, SpeechRegistry
 from convsim_core.services.tts_queue import TtsChunkResult
 from convsim_core.tts.sentence_splitter import split_into_sentences
 from convsim_core.services.turn_timing import (
+    TURN_TIMING_EVENT_TYPE,
     TurnClock,
     TurnTimingBuilder,
     VoiceTiming,
@@ -76,9 +88,12 @@ from convsim_core.services.turn_timing import (
     update_turn_timing_voice,
 )
 from convsim_core.scenario_logic import ScenarioLogic, public_view, report as logic_report
+from convsim_core.services.turns_in_flight import TurnInFlight, TurnsInFlight, turns_in_flight
 from convsim_core.services.turn_pipeline import (
     MAX_TURN_CONTENT_CHARS,
+    TURN_RESULT_EVENT_TYPE,
     TurnInputError,
+    turn_result_record,
     prewarm_next_turn,
     process_turn,
     begun_without_logic,
@@ -306,9 +321,17 @@ class SessionStartResponse(BaseModel):
     events: List[SessionEventPayload]
 
 
+#: What a turn id may be: 8 to 64 characters a URL path takes as they are.
+TURN_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
+
+
 class TurnSubmitRequest(BaseModel):
     content: str
     barged_in: bool = False
+    # An id the client makes for this message, one per message the player
+    # sends (issue #541). The same id sent again never runs the turn again:
+    # it joins the turn in flight, or is answered from the committed one.
+    turn_id: Optional[str] = Field(default=None, pattern=TURN_ID_PATTERN)
 
     @field_validator("content")
     @classmethod
@@ -329,6 +352,35 @@ class TurnResponse(BaseModel):
     state: str
     events: List[SessionEventPayload]
     ending_type: Optional[str] = None
+    # The id the submit carried, if it carried one (issue #541).
+    turn_id: Optional[str] = None
+    # True when the turn had already committed and this is its stored result:
+    # no generation ran for this request.
+    replayed: bool = False
+
+
+class TurnStatusResponse(BaseModel):
+    """What became of the turn submitted under one id (issue #541)."""
+
+    session_id: str
+    turn_id: str
+    # in_flight: still being worked on. committed: ``response`` is its result.
+    # unknown: nothing is running under this id and nothing was committed
+    # under it: it failed, was stopped, or never arrived.
+    status: Literal["in_flight", "committed", "unknown"]
+    response: Optional[TurnResponse] = None
+
+
+class TurnCancelRequest(BaseModel):
+    # Cancel only if the turn in flight is this one. Omitted: whichever it is.
+    turn_id: Optional[str] = Field(default=None, pattern=TURN_ID_PATTERN)
+
+
+class TurnCancelResponse(BaseModel):
+    session_id: str
+    # False when there was no turn in flight to cancel.
+    cancelled: bool
+    state: str
 
 
 class SessionEndResponse(BaseModel):
@@ -402,6 +454,15 @@ class SessionDebugResponse(BaseModel):
     turns: List[TurnDebugDetail]
     # ``rejections`` summed over every turn of the session (#526).
     rejection_totals: Dict[str, int] = {}
+    # What the session's turns cost beyond one model call each (#527), from
+    # their timing records: the extra model calls by kind, how many turns were
+    # salvaged from a cut reply, and how many fell back to the canned line.
+    extra_call_totals: Dict[str, int] = {}
+    salvaged_turns: int = 0
+    fallback_turns: int = 0
+    # Attempts stopped before they committed (#540). They are no turn of the
+    # conversation, so ``turns`` does not list them.
+    stopped_attempts: int = 0
 
 
 class DebriefTurningPoint(BaseModel):
@@ -1390,6 +1451,65 @@ def engine_unreachable_message(app: Any, runtime: Any) -> str:
     )
 
 
+def _turn_in_progress() -> ConvsimError:
+    # A second submit used to start a second generation and fail on the
+    # turn-number uniqueness constraint as a 500 (issue #538).
+    return ConvsimError(
+        code="TURN_IN_PROGRESS",
+        message=(
+            "A reply is already being written for this conversation. "
+            "Wait for it to arrive before sending another message."
+        ),
+        status_code=409,
+    )
+
+
+def _turn_stopped() -> ConvsimError:
+    """What a request waiting on a stopped turn is answered with (issue #540)."""
+    return ConvsimError(
+        code="TURN_STOPPED",
+        message="The reply was stopped. Nothing was recorded.",
+        status_code=409,
+    )
+
+
+#: How often a request waiting on a turn checks that its client is still there.
+_DISCONNECT_POLL_S = 0.25
+
+
+async def _await_turn(request: Request, turn: TurnInFlight) -> TurnResponse:
+    """Wait for a turn in flight and answer with what it answers.
+
+    Every request for the turn waits here, the one that started it and any
+    that joined it by its id (issue #541): each gets the same response, or
+    the same error. The request is counted as attached while its client is
+    connected; the server does not cancel a handler when a client goes, so
+    the connection is asked. A turn with nobody left is stopped by the
+    registry's watcher after its grace period (issue #540).
+    """
+    assert turn.task is not None
+    turn.attached += 1
+    try:
+        while True:
+            done, _ = await asyncio.wait({turn.task}, timeout=_DISCONNECT_POLL_S)
+            if done:
+                break
+            if await request.is_disconnected():
+                # Nobody will read this answer. The turn is left to whoever
+                # else waits for it, or to the watcher.
+                raise ConvsimError(
+                    code="CLIENT_DISCONNECTED",
+                    message="The client closed the request before the reply arrived.",
+                    status_code=499,
+                )
+    finally:
+        turn.attached -= 1
+    if turn.task.cancelled():
+        # Cancelled before it could say so itself.
+        raise _turn_stopped()
+    return turn.task.result()
+
+
 @router.post("/{session_id}/turn", response_model=TurnResponse)
 async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request) -> TurnResponse:
     # The turn's clock starts the moment the request arrives: every figure in
@@ -1404,20 +1524,188 @@ async def submit_turn(session_id: str, body: TurnSubmitRequest, request: Request
         raise HTTPException(status_code=404, detail=f"Session {session_id!r} not found")
     _refuse_flyting(row)
 
-    lock = _turn_lock(request, session_id)
-    if lock.locked():
-        # A second submit used to start a second generation and fail on the
-        # turn-number uniqueness constraint as a 500 (issue #538).
-        raise ConvsimError(
-            code="TURN_IN_PROGRESS",
-            message=(
-                "A reply is already being written for this conversation. "
-                "Wait for it to arrive before sending another message."
+    # Nothing between here and ``turns.start`` awaits, so two submits cannot
+    # both find the session free.
+    turns = turns_in_flight(request.app)
+    current = turns.get(session_id)
+    if current is not None:
+        if body.turn_id is not None and current.turn_id == body.turn_id:
+            # The same message again, while its turn is being written: it
+            # waits for that turn. One generation, one commit (issue #541).
+            return await _await_turn(request, current)
+        raise _turn_in_progress()
+    if body.turn_id is not None:
+        stored = stored_turn_response(conn, session_id, body.turn_id)
+        if stored is not None:
+            # The same message again, after its turn committed: a client that
+            # gave up waiting and tried again gets the turn it already has.
+            return stored
+    if _turn_lock(request, session_id).locked():
+        raise _turn_in_progress()
+
+    bus = _session_bus(request)
+    turn = turns.start(
+        session_id,
+        body.turn_id,
+        lambda in_flight: _drive_turn(session_id, body, request, row, conn, clock, in_flight),
+        has_listeners=lambda: bus is not None and bus.has_listeners(session_id),
+    )
+    return await _await_turn(request, turn)
+
+
+async def _drive_turn(
+    session_id: str,
+    body: TurnSubmitRequest,
+    request: Request,
+    row: Any,
+    conn: Any,
+    clock: TurnClock,
+    turn: TurnInFlight,
+) -> TurnResponse:
+    """The turn's task: hold the session's lock and run the turn."""
+    async with _turn_lock(request, session_id):
+        return await _run_turn(session_id, body, request, row, conn, clock, turn)
+
+
+def _npc_turn_payload(
+    record: Dict[str, Any], *, content: str, closing_line: Optional[str]
+) -> Dict[str, Any]:
+    """The ``npc_turn`` event's payload, from a turn's result record and its line.
+
+    ``record`` is ``turn_result_record``'s, fresh from the pipeline or as it
+    was stored with the turn, so a turn answered again by its id (issue #541)
+    reads as it did the first time.
+    """
+    return {
+        "content": content,
+        # The line added to close the conversation (issue #586); already in
+        # `content`. A client that showed the streamed line adds this.
+        "closing_line": closing_line,
+        "emotion": record.get("emotion") or "neutral",
+        "state_delta": record.get("state_delta") or {},
+        "visible_state": record.get("visible_state") or {},
+        # Where the scenario's logic stands after this turn, as the player
+        # may see it. None without logic.
+        "logic": record.get("logic"),
+        "event_flags": record.get("event_flags") or [],
+        "triggered_scenario_events": record.get("triggered_scenario_events") or [],
+        "scenario_event_labels": record.get("scenario_event_labels") or {},
+        "rubric_observations": record.get("rubric_observations") or [],
+        "safety": record.get("safety") or {"status": "ok", "reason": None},
+        "ending_type": record.get("ending_type"),
+    }
+
+
+def stored_turn_response(conn: Any, session_id: str, turn_id: str) -> Optional[TurnResponse]:
+    """The response of the committed turn that was submitted as ``turn_id``, or None.
+
+    Built from what the turn stored (issue #541): its two rows hold the
+    words, its ``turn_result`` event the rest of what it answered, its
+    ``turn_timing`` event what it cost, and its ``tts_audio_chunk`` events
+    where its audio is. ``closing_line`` is None: the line is already in the
+    content, and a client reading a stored turn shows the content whole.
+    """
+    rows = conn.execute(
+        "SELECT id, turn_number, role, content, flow_state_after, created_at "
+        "FROM turn_session_turns WHERE session_id = ? AND turn_id = ? ORDER BY turn_number ASC",
+        (session_id, turn_id),
+    ).fetchall()
+    player = next((r for r in rows if r["role"] == "player"), None)
+    npc = next((r for r in rows if r["role"] == "npc"), None)
+    if player is None or npc is None:
+        return None
+    game_turn = int(npc["turn_number"]) // 2
+
+    record: Dict[str, Any] = {}
+    timing: Optional[Dict[str, Any]] = None
+    tts_events: List[SessionEventPayload] = []
+    for event in conn.execute(
+        "SELECT id, event_type, payload_json, occurred_at FROM turn_session_events "
+        "WHERE session_id = ? AND turn_number = ? AND event_type IN (?, ?, 'tts_audio_chunk') "
+        "ORDER BY id ASC",
+        (session_id, game_turn, TURN_RESULT_EVENT_TYPE, TURN_TIMING_EVENT_TYPE),
+    ).fetchall():
+        try:
+            payload = json.loads(event["payload_json"])
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if event["event_type"] == TURN_RESULT_EVENT_TYPE:
+            record = payload
+        elif event["event_type"] == TURN_TIMING_EVENT_TYPE:
+            timing = payload
+        else:
+            tts_events.append(SessionEventPayload(
+                event_id=event["id"],
+                session_id=session_id,
+                event_type="tts_audio_chunk",
+                payload=payload,
+                created_at=event["occurred_at"],
+            ))
+
+    created_at = npc["created_at"]
+    npc_payload = _npc_turn_payload(record, content=npc["content"], closing_line=None)
+    if timing is not None:
+        npc_payload["timing"] = timing
+        npc_payload["salvaged"] = bool(record.get("salvaged", False))
+    return TurnResponse(
+        session_id=session_id,
+        state=record.get("state") or npc["flow_state_after"],
+        events=[
+            SessionEventPayload(
+                event_id=player["id"],
+                session_id=session_id,
+                event_type="player_turn",
+                payload={
+                    "content": player["content"],
+                    "barged_in": bool(record.get("barged_in", False)),
+                },
+                created_at=created_at,
             ),
-            status_code=409,
-        )
-    async with lock:
-        return await _run_turn(session_id, body, request, row, conn, clock)
+            SessionEventPayload(
+                event_id=npc["id"],
+                session_id=session_id,
+                event_type="npc_turn",
+                payload=npc_payload,
+                created_at=created_at,
+            ),
+            *tts_events,
+        ],
+        ending_type=record.get("ending_type"),
+        turn_id=turn_id,
+        replayed=True,
+    )
+
+
+async def _record_stopped_turn(
+    request: Request,
+    session_id: str,
+    turn: TurnInFlight,
+    timing: TurnTimingBuilder,
+    conn: Any,
+    turn_number: int,
+) -> None:
+    """Close the books on a turn that was stopped before it committed (issue #540).
+
+    Nothing of it is in the transcript. What is left to do: record the
+    attempt's timing with ``stopped`` set and no turn number, so no estimate
+    or turn record is skewed by it; drop the audio being made for words the
+    player will not keep; and tell whoever is listening that the session is
+    back at the player's turn.
+    """
+    try:
+        timing.stopped = True
+        persist_turn_timing(conn, session_id, None, timing.build(), _now_iso())
+    except Exception:  # noqa: BLE001 — the stop itself must not fail on its bookkeeping
+        logger.exception("Could not record the stopped turn for session %s", session_id)
+    _speech_registry(request).discard(session_id, turn_number)
+    bus = _session_bus(request)
+    if bus is not None:
+        await bus.broadcast(session_id, "turn.stopped", {
+            "turn_id": turn.turn_id,
+            "reason": turn.stop_reason,
+        })
 
 
 async def _run_turn(
@@ -1427,6 +1715,7 @@ async def _run_turn(
     row: Any,
     conn: Any,
     clock: TurnClock,
+    turn: TurnInFlight,
 ) -> TurnResponse:
     # Re-read under the lock: the row fetched before acquiring it may predate a
     # turn that was committing at the time.
@@ -1495,15 +1784,8 @@ async def _run_turn(
 
     watched = _ReleaseWatchingStreamer(streamer) if streamer is not None else None
 
-    if getattr(runtime, "id", None) == "llama_cpp" and engine_is_down(request.app):
-        # The app has only just opened, and the model is still being read; or
-        # the engine could not start, or has died, and is started again here.
-        if watched is not None:
-            await watched.progress("waiting")
-        await bring_engine_up(request.app, runtime)
-
     async def _process() -> Any:
-        return await process_turn(
+        result = await process_turn(
             session_row=row,
             player_text=body.content,
             scenario_data=scenario_data,
@@ -1520,9 +1802,21 @@ async def _run_turn(
             streamer=watched,
             config=config,
             logic=info.logic,
+            turn_id=body.turn_id,
         )
+        # The turn's rows are written: from here it is a turn of the
+        # conversation and is past stopping (issue #540). Nothing awaits
+        # between the pipeline's commit and this line.
+        turn.committed = True
+        return result
 
     try:
+        if getattr(runtime, "id", None) == "llama_cpp" and engine_is_down(request.app):
+            # The app has only just opened, and the model is still being read; or
+            # the engine could not start, or has died, and is started again here.
+            if watched is not None:
+                await watched.progress("waiting")
+            await bring_engine_up(request.app, runtime)
         try:
             result = await _process()
         except (ConnectionError, httpx.TransportError) as exc:
@@ -1544,6 +1838,17 @@ async def _run_turn(
                 session_id, exc,
             )
             result = await _process()
+    except asyncio.CancelledError:
+        if turn.stop_reason is None or turn.committed:
+            raise
+        # Stopped: by the player, by the session ending, or because everyone
+        # left (issue #540). The model call was cancelled where it waited,
+        # which closed the engine's stream, and nothing was committed.
+        logger.info("Turn for session %s stopped (%s)", session_id, turn.stop_reason)
+        await _record_stopped_turn(
+            request, session_id, turn, timing, conn, int(row["turn_count"] or 0) + 1
+        )
+        raise _turn_stopped() from None
     except TurnInputError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except TimeoutError as exc:
@@ -1584,27 +1889,11 @@ async def _run_turn(
         event_id=result.npc_event_id,
         session_id=session_id,
         event_type="npc_turn",
-        payload={
-            "content": result.npc_utterance,
-            # The line added to close the conversation (issue #586); already in
-            # `content`. A client that showed the streamed line adds this.
-            "closing_line": result.closing_line,
-            "emotion": result.npc_emotion,
-            "state_delta": result.state_delta,
-            "visible_state": result.visible_state,
-            # Where the scenario's logic stands after this turn, as the player
-            # may see it. None without logic.
-            "logic": result.logic_view,
-            "event_flags": result.event_flags,
-            "triggered_scenario_events": result.triggered_scenario_events,
-            "scenario_event_labels": result.scenario_event_labels,
-            "rubric_observations": result.rubric_observations,
-            "safety": {
-                "status": result.safety_status,
-                "reason": result.safety_reason,
-            },
-            "ending_type": result.ending_type,
-        },
+        payload=_npc_turn_payload(
+            turn_result_record(result, barged_in=body.barged_in),
+            content=result.npc_utterance,
+            closing_line=result.closing_line,
+        ),
         created_at=now,
     )
 
@@ -1692,6 +1981,74 @@ async def _run_turn(
         state=result.new_flow_state,
         events=[player_event, npc_event] + tts_events,
         ending_type=result.ending_type,
+        turn_id=body.turn_id,
+    )
+
+
+@router.get("/{session_id}/turn/{turn_id}", response_model=TurnStatusResponse)
+async def get_turn_status(
+    session_id: str,
+    request: Request,
+    turn_id: str = PathParam(pattern=TURN_ID_PATTERN),
+) -> TurnStatusResponse:
+    """What became of the turn submitted under ``turn_id`` (issue #541).
+
+    A client that gave up waiting on its request asks here, by the id it
+    sent, and no longer guesses from the transcript. ``committed`` comes with
+    the turn's response, the same one a second submit would get. Asking after
+    a turn in flight also counts as waiting for it: it is not taken to be
+    abandoned while its client keeps asking.
+    """
+    conn = request.app.state.db.connection()
+    row = conn.execute(
+        "SELECT session_id FROM turn_sessions WHERE session_id = ?", (session_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Session {session_id!r} not found")
+    in_flight = turns_in_flight(request.app).asked_after(session_id, turn_id)
+    if in_flight is not None and not in_flight.committed:
+        return TurnStatusResponse(session_id=session_id, turn_id=turn_id, status="in_flight")
+    stored = stored_turn_response(conn, session_id, turn_id)
+    if stored is not None:
+        return TurnStatusResponse(
+            session_id=session_id, turn_id=turn_id, status="committed", response=stored
+        )
+    return TurnStatusResponse(
+        session_id=session_id,
+        turn_id=turn_id,
+        status="in_flight" if in_flight is not None else "unknown",
+    )
+
+
+@router.post("/{session_id}/turn/cancel", response_model=TurnCancelResponse)
+async def cancel_turn(
+    session_id: str, request: Request, body: Optional[TurnCancelRequest] = None
+) -> TurnCancelResponse:
+    """Stop the reply being written (issue #540).
+
+    Nothing of a stopped turn is committed: the session is back at the
+    player's turn, as if the message had not been sent. By the time this
+    answers, the model call has been cancelled and the engine's stream is
+    closed. The request that submitted the turn answers 409 TURN_STOPPED.
+    ``cancelled`` is false when there was nothing to stop, which includes a
+    turn that had already committed.
+    """
+    conn = request.app.state.db.connection()
+    row = conn.execute(
+        "SELECT session_id FROM turn_sessions WHERE session_id = ?", (session_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Session {session_id!r} not found")
+    cancelled = await turns_in_flight(request.app).stop(
+        session_id, "player", turn_id=body.turn_id if body is not None else None
+    )
+    row = conn.execute(
+        "SELECT flow_state FROM turn_sessions WHERE session_id = ?", (session_id,)
+    ).fetchone()
+    return TurnCancelResponse(
+        session_id=session_id,
+        cancelled=cancelled,
+        state=row["flow_state"] if row is not None else "Ended",
     )
 
 
@@ -1758,7 +2115,11 @@ async def get_speech(
         raise HTTPException(status_code=404, detail="No audio for this sentence")
     if resolved_cache not in resolved.parents or not resolved.is_file():
         raise HTTPException(status_code=404, detail="No audio for this sentence")
-    return FileResponse(str(resolved), media_type="audio/wav")
+    # Never cached: a turn that was stopped and sent again speaks other words
+    # from the same address (issue #540).
+    return FileResponse(
+        str(resolved), media_type="audio/wav", headers={"Cache-Control": "no-store"}
+    )
 
 
 @router.post("/{session_id}/end", response_model=SessionEndResponse)
@@ -1771,6 +2132,15 @@ async def end_session(session_id: str, request: Request) -> SessionEndResponse:
     if row is None:
         raise HTTPException(status_code=404, detail=f"Session {session_id!r} not found")
     _refuse_flyting(row)
+
+    # A reply being written is stopped first (issue #540): nothing of it is
+    # committed, and the engine is free before the debrief asks for it.
+    if await turns_in_flight(request.app).stop(session_id, "session_ended"):
+        row = conn.execute(
+            "SELECT * FROM turn_sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Session {session_id!r} not found")
 
     current_state = row["flow_state"]
     if current_state == "Ended":
@@ -1848,11 +2218,21 @@ async def get_session_debug(session_id: str, request: Request) -> SessionDebugRe
     all_game_turns = sorted(set(raw_by_game_turn) | set(debug_by_turn))
     turns: List[TurnDebugDetail] = []
     totals: Dict[str, int] = {}
+    extra_calls: Dict[str, int] = {}
+    salvaged_turns = 0
+    fallback_turns = 0
     for game_turn in all_game_turns:
         debug = debug_by_turn.get(game_turn, {})
         rejections = _turn_rejections(debug)
         for category, count in rejections.items():
             totals[category] = totals.get(category, 0) + count
+        record = timings_by_turn.get(game_turn) or {}
+        for call in record.get("extra_calls") or []:
+            kind = call.get("kind") if isinstance(call, dict) else None
+            if isinstance(kind, str) and kind:
+                extra_calls[kind] = extra_calls.get(kind, 0) + 1
+        salvaged_turns += 1 if record.get("salvaged") else 0
+        fallback_turns += 1 if record.get("fallback") else 0
         turns.append(TurnDebugDetail(
             turn_number=game_turn,
             raw_npc_output=raw_by_game_turn.get(game_turn),
@@ -1864,8 +2244,21 @@ async def get_session_debug(session_id: str, request: Request) -> SessionDebugRe
             rejections=rejections,
         ))
 
+    stopped_attempts = conn.execute(
+        "SELECT COUNT(*) FROM turn_session_events "
+        "WHERE session_id = ? AND event_type = ? AND turn_number IS NULL "
+        "AND COALESCE(json_extract(payload_json, '$.stopped'), 0) = 1",
+        (session_id, TURN_TIMING_EVENT_TYPE),
+    ).fetchone()[0]
+
     return SessionDebugResponse(
-        session_id=session_id, turns=turns, rejection_totals=dict(sorted(totals.items())),
+        session_id=session_id,
+        turns=turns,
+        rejection_totals=dict(sorted(totals.items())),
+        extra_call_totals=dict(sorted(extra_calls.items())),
+        salvaged_turns=salvaged_turns,
+        fallback_turns=fallback_turns,
+        stopped_attempts=int(stopped_attempts),
     )
 
 
@@ -2027,6 +2420,9 @@ async def delete_session(session_id: str, request: Request) -> None:
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail=f"Session {session_id!r} not found")
+
+    # A turn in flight would commit into a session that is gone.
+    await turns_in_flight(request.app).stop(session_id, "session_ended")
 
     with conn:
         # FTS shadow tables have no foreign-key cascade, so delete entries explicitly.

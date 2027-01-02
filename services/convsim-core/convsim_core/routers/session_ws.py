@@ -12,18 +12,30 @@ origins and the dev server's may connect from a browser. A request with no
 the handshake is accepted, so a rejected origin gets an HTTP 403, not a socket.
 
 On connect the server sends the current ``session.state`` so a reconnecting
-client can resync. Client-to-server messages are read and ignored until #540
-adds the cancel message.
+client can resync.
+
+One client-to-server message is acted on (issue #540):
+``{"type": "turn.cancel", "turn_id"?: string}`` stops the reply being written,
+as ``POST /api/sessions/{id}/turn/cancel`` does. With ``turn_id``, only when
+the turn in flight is that one. Every listener is then sent ``turn.stopped``.
+Anything else a client sends is read and ignored.
+
+A socket also counts as somebody waiting for the turn in flight: a turn whose
+requests and sockets have all gone is stopped after a grace period
+(``services/turns_in_flight.py``).
 """
 from __future__ import annotations
 
+import json
 import logging
+from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from convsim_core.origins import websocket_origin_allowed
 from convsim_core.routers.sessions import session_logic_view, session_visible_state
 from convsim_core.services.session_events import SessionEventBus
+from convsim_core.services.turns_in_flight import turns_in_flight
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +51,20 @@ def _bus(websocket: WebSocket) -> SessionEventBus:
         bus = SessionEventBus()
         websocket.app.state.session_bus = bus
     return bus
+
+
+async def _act_on(websocket: WebSocket, session_id: str, text: str) -> None:
+    """Act on one client message; anything but a well-formed cancel is ignored."""
+    try:
+        message: Any = json.loads(text)
+    except ValueError:
+        return
+    if not isinstance(message, dict) or message.get("type") != "turn.cancel":
+        return
+    turn_id = message.get("turn_id")
+    if turn_id is not None and not isinstance(turn_id, str):
+        return
+    await turns_in_flight(websocket.app).stop(session_id, "player", turn_id=turn_id)
 
 
 @router.websocket("/ws/session/{session_id}")
@@ -81,9 +107,9 @@ async def session_socket(websocket: WebSocket, session_id: str) -> None:
             "logic": session_logic_view(websocket, row),
         }))
         while True:
-            # Nothing is acted on yet (#540 adds cancel); reading keeps the
-            # connection's close frames flowing so a dropped tab is noticed.
-            await websocket.receive_text()
+            # Reading also keeps the connection's close frames flowing, so a
+            # dropped tab is noticed.
+            await _act_on(websocket, session_id, await websocket.receive_text())
     except WebSocketDisconnect:
         pass
     except Exception as exc:  # noqa: BLE001 — a socket failure must never surface as a 500

@@ -67,6 +67,8 @@ class SpeechJob:
     slots: Optional["asyncio.Semaphore"] = None
     # True once the turn committed and no sentence will be added.
     finished: bool = False
+    # The synthesis task of each sentence, so a stopped turn can cancel them.
+    tasks: list["asyncio.Task[None]"] = field(default_factory=list)
 
     def matches(self, sentences: list[str], voice_id: str) -> bool:
         """Whether this job spoke the start of ``sentences``, in ``voice_id``.
@@ -147,6 +149,7 @@ class SpeechRegistry:
         task = asyncio.create_task(_run())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        job.tasks.append(task)
         return index
 
     def finish(
@@ -251,6 +254,27 @@ class SpeechRegistry:
         if job is None or not 0 <= index < len(job.sentences):
             return None
         return job.sentences[index]
+
+    def discard(self, session_id: str, turn_number: int) -> bool:
+        """Drop one reply's job and stop making its audio (issue #540).
+
+        For a turn that was stopped before it committed: the words it spoke
+        while it streamed are not kept, so neither is their audio. Sentences
+        waiting their turn are never synthesised; one being synthesised is
+        abandoned. Whoever waits on a sentence is answered that there is no
+        audio. True when there was a job to drop.
+        """
+        job = self._jobs.pop((session_id, turn_number), None)
+        if job is None:
+            return False
+        job.finished = True
+        for task in job.tasks:
+            if not task.done():
+                task.cancel()
+        for future in job.sentences:
+            if not future.done():
+                future.set_result(None)
+        return True
 
     def forget_session(self, session_id: str) -> None:
         """Drop a session's jobs (it ended or was deleted)."""

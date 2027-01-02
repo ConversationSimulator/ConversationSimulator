@@ -32,6 +32,9 @@ from convsim_prompt import (
     filter_rubric_observations,
     normalize_dimension_id,
     parse_turn_output,
+    read_turn_output,
+    rule_on_line,
+    settle_line,
     rubric_ids_in_schema,
     turn_output_schema_for,
 )
@@ -281,16 +284,6 @@ class TestRubricIdMatcher:
 # ---------------------------------------------------------------------------
 
 
-class _RecordingRuntime:
-    def __init__(self, reply: str) -> None:
-        self.reply = reply
-        self.prompts = []
-
-    def call_llm(self, prompt: str) -> str:
-        self.prompts.append(prompt)
-        return self.reply
-
-
 _SCHEMA = build_npc_turn_output_schema(rubric_ids=["specificity", "self_awareness"])
 
 
@@ -329,28 +322,31 @@ class TestParseTurnOutputFiltersRubricIds:
             assert [o.rubric_id for o in out.rubric_observations] == ["experience_gap"]
             assert not [e for e in events if e.event_type == "rubric_observation_dropped"]
 
-    def test_the_repair_quotes_and_obeys_the_session_schema(self):
-        runtime = _RecordingRuntime(_turn(rubric_observations=[
+    def test_a_repaired_turn_is_read_under_the_session_schema(self):
+        """The repair's reply is read like any other (issue #527: the call is
+        the turn pipeline's, which asks for it under the same schema)."""
+        repaired = read_turn_output(_turn(rubric_observations=[
             {"rubric_id": "made_up", "observation": "x"},
             {"rubric_id": "specificity", "observation": "y"},
-        ]))
-        out = parse_turn_output("not json", runtime=runtime, output_schema=_SCHEMA)
-        assert [o.rubric_id for o in out.rubric_observations] == ["specificity"]
-        assert json.dumps(_SCHEMA, indent=2) in runtime.prompts[0]
+        ]), output_schema=_SCHEMA)
+        assert [o.rubric_id for o in repaired.rubric_observations] == ["specificity"]
 
-    def test_the_safety_retry_quotes_and_obeys_the_session_schema(self):
-        runtime = _RecordingRuntime(_turn(rubric_observations=[
-            {"rubric_id": "made_up", "observation": "x"},
-        ]))
-        out = parse_turn_output(
-            _turn(npc_utterance="My hidden agenda says I want evidence."),
-            runtime=runtime,
-            hidden_agenda=["Wants evidence that the candidate can communicate."],
-            output_schema=_SCHEMA,
+    def test_a_retried_line_keeps_the_observations_the_first_turn_was_read_with(self):
+        first = read_turn_output(_turn(
+            npc_utterance="My hidden agenda says I want evidence.",
+            rubric_observations=[
+                {"rubric_id": "made_up", "observation": "x"},
+                {"rubric_id": "specificity", "observation": "y", "score_delta": 1},
+            ],
+        ), output_schema=_SCHEMA)
+        agenda = ["Wants evidence that the candidate can communicate."]
+        ruling = rule_on_line(first, hidden_agenda=agenda)
+        assert ruling.retry_for is not None, "expected a content-safety retry"
+        out = settle_line(
+            ruling.first, ruling.retry_for, retry_line="Walk me through it.", hidden_agenda=agenda,
         )
-        assert runtime.prompts, "expected a content-safety retry"
-        assert json.dumps(_SCHEMA, indent=2) in runtime.prompts[-1]
-        assert out.rubric_observations == []
+        assert out.npc_utterance == "Walk me through it."
+        assert [(o.rubric_id, o.score_delta) for o in out.rubric_observations] == [("specificity", 1)]
 
     def test_filter_rubric_observations(self):
         observations = [

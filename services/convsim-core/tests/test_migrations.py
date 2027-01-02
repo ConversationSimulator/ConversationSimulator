@@ -452,3 +452,65 @@ def test_0020_gives_an_existing_session_room_for_its_logic_state(tmp_path):
         assert (state.position, state.steps) == (40, 1)
     finally:
         db.close()
+
+
+def test_0022_gives_existing_turns_room_for_an_id_and_the_committed_output(tmp_path):
+    """Migration 0022 applies to a database that already holds a conversation:
+    its turns survive and gain a ``turn_id`` (issue #541) and an
+    ``output_json`` (issue #527), both NULL. An old turn has no id, so no
+    submit is ever answered from it; its debrief reads the observations from
+    the raw output, as it did before the column existed."""
+    import json
+    import sqlite3
+
+    from convsim_core.routers.sessions import stored_turn_response
+    from convsim_core.services import debrief_engine
+    from convsim_core.storage.database import _DB_FILENAME
+
+    db_dir = tmp_path / "db"
+    db_dir.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_dir / _DB_FILENAME))
+    conn.row_factory = sqlite3.Row
+
+    _apply_migrations_before(conn, "0022_turn_id_and_output")
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(turn_session_turns)")}
+    assert not {"turn_id", "output_json"} & columns
+
+    observation = {"rubric_id": "clarity", "observation": "Direct.", "score_delta": 2}
+    raw = json.dumps({"npc_utterance": "Go on.", "rubric_observations": [observation]})
+    conn.execute(
+        "INSERT INTO turn_sessions (session_id, scenario_id, flow_state, state_vars_json, "
+        "fired_events_json, turn_count, setup_json) "
+        "VALUES ('old', 'behavioral_interview', 'PlayerTurnListening', '{}', '[]', 1, '{}')"
+    )
+    conn.execute(
+        "INSERT INTO turn_session_turns (session_id, turn_number, role, content) "
+        "VALUES ('old', 1, 'player', 'I led the migration.')"
+    )
+    conn.execute(
+        "INSERT INTO turn_session_turns (session_id, turn_number, role, content, raw_output_json) "
+        "VALUES ('old', 2, 'npc', 'Go on.', ?)",
+        (raw,),
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database.open(str(db_dir))
+    try:
+        assert db.migrations_applied == len(MIGRATIONS)
+        conn = db.connection()
+        rows = conn.execute(
+            "SELECT * FROM turn_session_turns WHERE session_id = 'old' ORDER BY turn_number"
+        ).fetchall()
+        assert [r["content"] for r in rows] == ["I led the migration.", "Go on."]
+        assert all(r["turn_id"] is None and r["output_json"] is None for r in rows)
+
+        assert stored_turn_response(conn, "old", "any-turn-id-at-all") is None
+        tallies = debrief_engine._tally_observations([rows[1]])
+        assert (tallies["clarity"].notes, tallies["clarity"].net) == (1, 2)
+
+        # Looked up by (session, turn id) on every submit that carries one.
+        indexes = {row["name"] for row in conn.execute("PRAGMA index_list(turn_session_turns)")}
+        assert "turn_session_turns_turn_id_idx" in indexes
+    finally:
+        db.close()

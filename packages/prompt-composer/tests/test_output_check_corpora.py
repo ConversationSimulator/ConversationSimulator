@@ -26,7 +26,8 @@ from convsim_prompt import (
     SAFE_STOP_UTTERANCE,
     TurnEvent,
     count_rejections,
-    parse_turn_output,
+    read_turn_output,
+    rule_on_line,
     validate_npc_output,
 )
 
@@ -118,15 +119,6 @@ def test_an_agenda_leak_passes_without_its_agenda(key, category, text):
 # ── The three lines of the issue, through the parser ─────────────────────────
 
 
-class _CountingRuntime:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def call_llm(self, prompt: str) -> str:
-        self.calls += 1
-        return "{}"
-
-
 def _turn(utterance: str) -> str:
     return json.dumps({
         "npc_utterance": utterance,
@@ -146,10 +138,11 @@ def _turn(utterance: str) -> str:
     "I actually want to know what you gave up to get that outcome.",
 ])
 def test_an_ordinary_line_costs_no_retry_and_ends_no_session(line):
-    runtime = _CountingRuntime()
     events: List[TurnEvent] = []
-    output = parse_turn_output(_turn(line), runtime=runtime, turn_events=events)
-    assert runtime.calls == 0
+    first = read_turn_output(_turn(line), turn_events=events)
+    ruling = rule_on_line(first, turn_events=events)
+    assert ruling.retry_for is None, "the check asked for the line again"
+    output = ruling.output
     assert output.npc_utterance == line
     assert output.npc_utterance not in (SAFE_REDIRECT_UTTERANCE, SAFE_STOP_UTTERANCE)
     assert output.session_control.continue_session is True

@@ -31,6 +31,7 @@ from .debrief_output import (
 )
 from .flyting_judge import (
     AttackSurfaceTrait,
+    RuntimeProtocol,
     DEFAULT_HOOK_BONUS,
     DEFAULT_JUDGE_ANCHORS,
     DEFAULT_JUDGE_WEIGHTS,
@@ -87,8 +88,9 @@ from .repetition import (
 )
 from .turn_output import (
     extract_json_object,
+    LINE_ONLY_SCHEMA,
+    LineRuling,
     RubricObservation,
-    RuntimeProtocol,
     SAFE_FALLBACK_UTTERANCE,
     SAFE_REDIRECT_UTTERANCE,
     SAFE_STOP_UTTERANCE,
@@ -99,8 +101,16 @@ from .turn_output import (
     ValidationError,
     count_rejections,
     filter_rubric_observations,
+    line_retry_messages,
     parse_turn_output,
     read_player_moves,
+    read_retry_line,
+    read_turn_output,
+    repair_messages,
+    rule_on_line,
+    settle_line,
+    turn_output_record,
+    use_safe_fallback,
 )
 from .types import (
     DifficultySettings,
@@ -191,6 +201,17 @@ __all__ = [
     "ValidationError",
     "RuntimeProtocol",
     "extract_json_object",
+    # The turn parser's pure steps, and the words its repair calls add (#527)
+    "read_turn_output",
+    "rule_on_line",
+    "settle_line",
+    "use_safe_fallback",
+    "LineRuling",
+    "LINE_ONLY_SCHEMA",
+    "repair_messages",
+    "line_retry_messages",
+    "read_retry_line",
+    "turn_output_record",
     # Flyting judge (per-volley scoring, Stage 3)
     "compose_volley_judge_prompt",
     "parse_volley_judgment",

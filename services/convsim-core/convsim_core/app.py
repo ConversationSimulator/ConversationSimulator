@@ -27,6 +27,7 @@ from convsim_core.runtime.supervisor import ProcessSupervisor
 from convsim_core.scenario_logic import compile_in_background
 from convsim_core.services.session_events import SessionEventBus
 from convsim_core.services.speech_jobs import SpeechRegistry
+from convsim_core.services.turns_in_flight import TurnsInFlight
 from convsim_core.storage.database import Database
 from convsim_core.storage.repositories.settings_repo import load_settings
 from convsim_core.stt import build_stt_worker
@@ -100,6 +101,9 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         # crash can never leave a session unable to accept a turn.
         app.state.session_bus = SessionEventBus()
         app.state.turn_locks = {}                    # session_id → asyncio.Lock
+        # The turn each session has in flight (issues #541 and #540): a second
+        # submit with the same turn id joins it, and Stop cancels it.
+        app.state.turns_in_flight = TurnsInFlight()
         # Replies whose audio is still being synthesised (issue #533): the
         # turn answers with the words, and each sentence's audio is collected
         # from here as it becomes ready.
@@ -183,6 +187,7 @@ def create_app(config: ServiceConfig | None = None) -> FastAPI:
         # first, so that neither its window nor the first reply waits for them.
         compile_in_background()
         yield
+        await app.state.turns_in_flight.shutdown()
         await app.state.speech.shutdown()
         await app.state.voice_install.shutdown()
         await supervisor.stop_all()

@@ -10,8 +10,9 @@ or malformed fields take the same defaults the parser's safe fallback uses:
 no state change, no observations, the session continues. Such a turn is marked
 ``salvaged``. No model call is made.
 
-This is the slice of #527 that streaming cannot do without; the rest of #527
-(repair on the event loop, contextual regeneration) stays there.
+A reply nobody has seen is salvaged the same way before the model is asked
+again (issue #527): ``salvage_unseen_reply`` keeps the line when it closed, or
+up to its last complete sentence when the cut fell inside it.
 """
 from __future__ import annotations
 
@@ -31,6 +32,9 @@ from convsim_prompt.turn_output import (
     _validate,
     read_player_moves,
 )
+
+from convsim_core.services.utterance_stream import UtteranceStreamExtractor
+from convsim_core.tts.sentence_splitter import sentence_boundaries
 
 logger = logging.getLogger(__name__)
 
@@ -250,3 +254,61 @@ def salvage_turn_output(
         kept.append("player_moves")
     _enforce_safety_consistency(output)
     return SalvageResult(output=output, salvaged=True, kept_fields=kept, defaulted=defaulted)
+
+
+def _line_written_so_far(raw_text: str) -> tuple[str, bool]:
+    """The spoken line in a reply that was cut off, and whether it had closed.
+
+    Decoded the way the stream decodes it (``UtteranceStreamExtractor``), so a
+    cut inside an escape sequence leaves no stray backslash in the line. Empty
+    when the reply does not open with ``npc_utterance``.
+    """
+    extractor = UtteranceStreamExtractor()
+    extractor.feed(raw_text)
+    if extractor.abandoned:
+        return "", False
+    return extractor.text, extractor.done
+
+
+def salvage_unseen_reply(
+    raw_text: str, structured: Optional[Dict[str, Any]] = None
+) -> Optional[SalvageResult]:
+    """A turn from a reply the parser could not read and nobody has seen (issue #527).
+
+    The reply is usually one the token cap cut off: invalid JSON with a whole
+    line inside it. What closed before the cut is kept and the rest takes the
+    fallback's defaults, as for a streamed line (``salvage_turn_output``):
+
+      - The line closed: it is kept whole, with every field that closed after
+        it. A cut inside ``rubric_observations`` keeps each observation that
+        was complete.
+      - The cut is inside the line: the line is kept up to its last complete
+        sentence, and nothing after it exists to keep.
+      - No line, or not one complete sentence of it: None. There is nothing to
+        say, and the caller asks the model again.
+
+    The line has not been through the output check; the caller holds it to the
+    check like any other. No model call is made.
+    """
+    data, _ = _complete_dict(raw_text, structured)
+    line = data.get("npc_utterance") if data is not None else None
+    if isinstance(line, str) and line.strip():
+        return salvage_turn_output(raw_text, structured, line.strip())
+    if structured is not None:
+        return None
+    written, closed = _line_written_so_far(raw_text)
+    if closed or not written.strip():
+        # A line that closed was in the object above; an empty one says nothing.
+        return None
+    ends = sentence_boundaries(written)
+    if not ends:
+        return None
+    kept = written[: ends[-1]].strip()
+    if not kept:
+        return None
+    result = salvage_turn_output(raw_text, None, kept)
+    result.salvaged = True
+    result.defaulted.setdefault(
+        "npc_utterance", "the reply was cut off inside the line; kept to its last complete sentence"
+    )
+    return result

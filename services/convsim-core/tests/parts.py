@@ -30,6 +30,7 @@ SECONDS = {
     "test_model_download.py": 35,
     "test_engine_on_demand.py": 33,
     "test_scenario_logic.py": 29,
+    "test_turn_stop.py": 27,
     "test_rubric_scoring.py": 24,
     "test_scenario_state_wiring.py": 22,
     "test_character_voices.py": 21,

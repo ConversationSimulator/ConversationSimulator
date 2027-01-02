@@ -487,6 +487,26 @@ CREATE INDEX scenarios_mode_idx ON scenarios(mode);
 """
 
 
+# Turn ids and the validated turn (issues #541 and #527).
+#
+# turn_id is the id the client gave the submit that made an exchange, stored on
+# both of its rows, the player's and the NPC's. A second submit with the same
+# id is answered from these rows and never run again. NULL for a turn made
+# before this column existed, by a client that sends no id, and for an opening
+# line, which no submit made. The index is not unique for those reasons.
+#
+# output_json is the turn as it was validated and committed: its emotion, state
+# change, flags, observations, safety and session control, without the spoken
+# line (the row's content). raw_output_json stays what the model wrote, which
+# for a repaired, retried or salvaged turn is the output that was turned down;
+# the debrief scores from output_json and falls back to the raw text only for
+# rows written before this column existed.
+_TURN_ID_AND_OUTPUT_SQL = """
+ALTER TABLE turn_session_turns ADD COLUMN turn_id TEXT;
+ALTER TABLE turn_session_turns ADD COLUMN output_json TEXT;
+CREATE INDEX turn_session_turns_turn_id_idx ON turn_session_turns(session_id, turn_id);
+"""
+
 MIGRATIONS: list[tuple[str, str]] = [
     ("0001_initial_schema", _INITIAL_SCHEMA_SQL),
     ("0002_model_registry_v2", _MODEL_REGISTRY_V2_SQL),
@@ -509,6 +529,7 @@ MIGRATIONS: list[tuple[str, str]] = [
     ("0019_install_error_code", _INSTALL_ERROR_CODE_SQL),
     ("0020_scenario_logic_state", _SCENARIO_LOGIC_STATE_SQL),
     ("0021_flyting", _FLYTING_SQL),
+    ("0022_turn_id_and_output", _TURN_ID_AND_OUTPUT_SQL),
 ]
 
 

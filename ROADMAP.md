@@ -70,10 +70,8 @@ player:
   "Set me up" (#464), and voice is confirmed in the packaged builds on all
   three platforms (#534)
 - **Believable characters:** the D-05 gate played on reference hardware
-  (#580), an ending that agrees with what the character said (#586), and an
-  output check that stops rejecting innocent lines (#526)
-- **On the store:** the demo's Steam artwork (#551), then the demo set live
-  (#495)
+  (#580), and an ending that agrees with what the character said (#586)
+- **On the store:** the demo set live (#495)
 
 ### Next — v1.0 Paid launch (milestone due Nov 28, 2026)
 
@@ -81,7 +79,6 @@ The $9.99 Steam edition goes live. Grouped by what it changes for the player:
 
 - **Replies start sooner:** one honest speed definition replaces the conflicting targets (#522, #520)
 - **The engine fits the machine:** settings take effect (#529), the engine tunes itself (#521, #535, #536), and Ollama gets the selected model (#528)
-- **Turns never go wrong twice:** a turn never runs twice and keeps the player's words on failure (#541), a reply can be stopped (#540), output repair is non-blocking (#527)
 - **Reply speed is the player's choice:** one control with plain presets, changeable mid-conversation and shown before the start (#546, #547, #548)
 - **A real-model gate in CI:** the nightly conversation runs the engine players run and gates turn-speed regressions (#457, #542)
 - **Store and business:** the $9.99 registration and premium DLC (#361, #364, #366), the real store URL on the download page (#362), the full achievement set (#494), and copy that calls them simulated characters (#595)
@@ -91,6 +88,24 @@ The $9.99 Steam edition goes live. Grouped by what it changes for the player:
 ### Then — v1.1 Post-launch (milestone due Jan 16, 2027)
 
 Off the demo's path, deliberately: auto-update (#461), the accessibility audit (#462), performance targets on reference hardware (#463), the community pack browser and pack signing (#465, #466), Flyting (#454), NPCs that escalate and eject a saboteur (#552), an Intel build of the macOS depot (#575), short model names (#555), what this computer can run (#537), per-reply speed (#549), the debrief as a continuation of the conversation (#545), the turn-speed epic (#518), the whole conversation kept as chat turns (#596), and small setup inconsistencies (#566).
+
+### Done — shipped in v0.5.1
+
+Turns never go wrong twice:
+
+- [x] A turn never runs twice: each message carries an id, a second send of it joins the turn or is answered from what was stored, and a failed turn puts the player's words back in the box with **Try again** (#541)
+- [x] A reply can be stopped, by the player, by End session, or by leaving; nothing of it is recorded and the engine stops writing at once (#540)
+- [x] A reply that went wrong is salvaged before it is asked for again, repaired in the conversation's own context without holding up the service, and the debrief scores the turn that was committed (#527)
+
+### Done — shipped in v0.4.11 to v0.5.0
+
+- [x] Hands-free voice: the microphone opens on the player's turn and sends after a pause, with no button to press (#629)
+- [x] Prices, orders and stages are decided by written rules the player can read, and every reply is checked against them (#629)
+- [x] Flyting School, a scored insult contest with five opponents, in the full version (#510)
+- [x] A microphone test in Settings (#514)
+- [x] Every store build comes with its AI model (#623, #625), and on Steam and the Microsoft Store with voice (#627)
+- [x] The Microsoft Store and the Mac App Store, alongside Steam (v0.4.11, #609)
+- [x] The output check no longer stops ordinary lines (#526, #600), and the demo's Steam artwork is in place (#551)
 
 ### Done — shipped in v0.4.1 to v0.4.10
 

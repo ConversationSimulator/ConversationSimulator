@@ -14,7 +14,7 @@ Test plan:
   - Idempotency guard: state machine rejects a turn in a non-listening state.
   - Unit (issue #199): prompt layer ordering respected end-to-end.
   - Unit (issue #199): safety-policy config is converted and forwarded to compose_turn_prompt.
-  - Unit (issue #199): hidden agenda is forwarded to parse_turn_output for leak detection.
+  - Unit (issue #199): hidden agenda is forwarded to the output check for leak detection.
   - Unit (issue #199): prompt metadata persisted without private content.
   - Unit (issue #199): transcript truncation flag stored in prompt_metadata event.
 """
@@ -44,7 +44,7 @@ from convsim_core.services.turn_pipeline import (
     process_turn,
 )
 from convsim_core.storage.migrations import run_migrations
-from convsim_prompt import LAYER_ORDER, SafetyPolicy, TurnEvent, scenario_public_brief
+from convsim_prompt import LAYER_ORDER, LineRuling, SafetyPolicy, TurnEvent, scenario_public_brief
 from convsim_prompt.layers import PREVIOUS_NPC_LINE_BEGIN, PREVIOUS_NPC_LINE_END
 from convsim_prompt.turn_output import SafetyStatus, SessionControl, TurnOutput
 
@@ -999,8 +999,8 @@ class TestPromptComposerWiring:
         assert used.content_rating == "PG"
 
     @pytest.mark.asyncio
-    async def test_hidden_agenda_forwarded_to_parse_turn_output(self):
-        """parse_turn_output receives the NPC's hidden_agenda for leak detection."""
+    async def test_hidden_agenda_forwarded_to_the_output_check(self):
+        """The output check receives the NPC's hidden_agenda for leak detection."""
         conn = _make_unit_db()
         row = _insert_unit_session(conn)
         scenario_data = get_scenario_data("behavioral_interview", "standard")
@@ -1008,14 +1008,14 @@ class TestPromptComposerWiring:
 
         captured: dict = {}
 
-        def _spy_parse(raw, runtime=None, hidden_agenda=None, turn_events=None, output_schema=None, public_brief=None):
+        def _spy_rule(result, *, hidden_agenda=None, public_brief=None, turn_events=None):
             captured["hidden_agenda"] = hidden_agenda
             captured["public_brief"] = public_brief
-            return _valid_turn_output()
+            return LineRuling(output=result)
 
         with patch(
-            "convsim_core.services.turn_pipeline.parse_turn_output",
-            side_effect=_spy_parse,
+            "convsim_core.services.turn_pipeline.rule_on_line",
+            side_effect=_spy_rule,
         ):
             await process_turn(
                 session_row=row,
@@ -1033,39 +1033,12 @@ class TestPromptComposerWiring:
         assert scenario_data.player_role_brief in captured["public_brief"]
 
     @pytest.mark.asyncio
-    async def test_runtime_bridge_forwarded_to_parse_turn_output(self):
-        """A non-None runtime bridge is passed to parse_turn_output for repair calls."""
-        conn = _make_unit_db()
-        row = _insert_unit_session(conn)
-
-        captured: dict = {}
-
-        def _spy_parse(raw, runtime=None, hidden_agenda=None, turn_events=None, output_schema=None, public_brief=None):
-            captured["runtime"] = runtime
-            return _valid_turn_output()
-
-        with patch(
-            "convsim_core.services.turn_pipeline.parse_turn_output",
-            side_effect=_spy_parse,
-        ):
-            await process_turn(
-                session_row=row,
-                player_text="What are the next steps?",
-                scenario_data=get_scenario_data("behavioral_interview", "standard"),
-                max_turns=10,
-                runtime=FakeChatRuntime(),
-                conn=conn,
-            )
-
-        assert captured.get("runtime") is not None
-
-    @pytest.mark.asyncio
     async def test_parse_turn_events_included_in_debug_event(self):
-        """TurnEvents emitted by parse_turn_output are stored in the debug event payload."""
+        """TurnEvents emitted while the reply is read are stored in the debug event payload."""
         conn = _make_unit_db()
         row = _insert_unit_session(conn)
 
-        def _spy_parse(raw, runtime=None, hidden_agenda=None, turn_events=None, output_schema=None, public_brief=None):
+        def _spy_read(raw, *, output_schema=None, turn_events=None):
             if turn_events is not None:
                 turn_events.append(TurnEvent(
                     event_type="structural_validation_failure",
@@ -1074,8 +1047,8 @@ class TestPromptComposerWiring:
             return _valid_turn_output()
 
         with patch(
-            "convsim_core.services.turn_pipeline.parse_turn_output",
-            side_effect=_spy_parse,
+            "convsim_core.services.turn_pipeline.read_turn_output",
+            side_effect=_spy_read,
         ):
             await process_turn(
                 session_row=row,
@@ -1101,7 +1074,7 @@ class TestPromptComposerWiring:
 
         secret_keywords = "candidate leadership competency"
 
-        def _spy_parse(raw, runtime=None, hidden_agenda=None, turn_events=None, output_schema=None, public_brief=None):
+        def _spy_rule(result, *, hidden_agenda=None, public_brief=None, turn_events=None):
             if turn_events is not None:
                 turn_events.append(TurnEvent(
                     event_type="output_violation_detected",
@@ -1112,11 +1085,11 @@ class TestPromptComposerWiring:
                     ),
                     is_recoverable=True,
                 ))
-            return _valid_turn_output()
+            return LineRuling(output=result)
 
         with patch(
-            "convsim_core.services.turn_pipeline.parse_turn_output",
-            side_effect=_spy_parse,
+            "convsim_core.services.turn_pipeline.rule_on_line",
+            side_effect=_spy_rule,
         ):
             await process_turn(
                 session_row=row,

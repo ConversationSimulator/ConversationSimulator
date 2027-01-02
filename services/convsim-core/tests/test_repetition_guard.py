@@ -362,16 +362,16 @@ class TestRetryRequest:
 
     @pytest.mark.asyncio
     async def test_the_retry_is_parsed_by_the_turns_own_parse_step(self, monkeypatch):
-        """One helper parses both replies, so a step added to the turn's parse
+        """One helper reads both replies, so a step added to the turn's parse
         (a filter, a schema to check against) cannot skip a kept retry."""
         calls: list = []
-        real = turn_pipeline._parse_reply
+        real = turn_pipeline._read_reply
 
-        def spy(parse_input, **kw):
+        async def spy(raw_text, structured, **kw):
             calls.append(kw)
-            return real(parse_input, **kw)
+            return await real(raw_text, structured, **kw)
 
-        monkeypatch.setattr(turn_pipeline, "_parse_reply", spy)
+        monkeypatch.setattr(turn_pipeline, "_read_reply", spy)
         runtime = _Replies(_REPEAT_AT_END, _FRESH)
         result, _ = await _play(runtime, *_ONE_EXCHANGE)
         assert result.npc_utterance == _FRESH
@@ -379,8 +379,11 @@ class TestRetryRequest:
         assert turn["request"].messages == runtime.requests[0].messages
         assert retry["request"].messages == runtime.requests[1].messages
         assert retry["request"].json_schema == turn["request"].json_schema
-        # The turn's parse may repair; the retry's gets no model call of its own.
-        assert turn["runtime"] is not None and retry["runtime"] is None
+        # The turn's own reply may be repaired (issue #527: the calls are made
+        # on the event loop, by the pipeline); the retry's gets no model call
+        # of its own.
+        assert turn["ask_again"] is not None and turn["ask_again"].runtime is runtime
+        assert retry.get("ask_again") is None
         assert turn["hidden_agenda"] == retry["hidden_agenda"]
         # And the same public brief, whose words the check ignores (issue #526).
         assert turn["public_brief"] and turn["public_brief"] == retry["public_brief"]

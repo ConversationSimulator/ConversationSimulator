@@ -519,27 +519,32 @@ available VRAM.
 
 ## Error messages {#error-messages}
 
-An error during a conversation appears on the conversation screen as a
-**Request failed** card that shows the engine's message after its code, with a
-**Copy diagnostics** button. The message you sent is taken off the transcript
-so you can send it again; the session is not ended.
+A turn that fails appears on the conversation screen as a card that says what
+happened, with the engine's own sentence under it, a **Try again** button and a
+**Copy diagnostics** button. Nothing of the turn is recorded, and the message
+you sent is put back in the reply box; the session is not ended. **Try again**
+sends the same message as the same turn, so it is never recorded twice, even
+when the first attempt did get through after all.
 
-- **TURN_TIMEOUT: The AI engine stopped responding partway through its reply.
-  Your turn was not recorded, so try again. If this keeps happening, choose
-  Quick replies under Reply speed in Settings, or try a smaller model.** The
-  engine sent nothing for 180 seconds while it was reading or writing. Send
-  the message again. If it keeps happening, follow the message: see
-  [Low VRAM or slow inference](#low-vram-or-slow-inference). The demo's
-  message stops after Reply speed, because its model is fixed.
-- **Request timed out** (*The service did not respond in time. It may be busy
-  starting up — wait a moment and try again.*). The screen heard nothing from
-  the engine for 5 minutes, checked every 15 seconds whether the reply had been
-  saved anyway, and gave up 10 minutes after you sent the message. Send it
-  again; if this repeats, the engine is stuck, so restart the app.
-- **RUNTIME_UNAVAILABLE**. The conversation engine could not reach the AI
-  model, and the turn was not recorded. For the built-in engine
-  (`llama-server`) the message says what happened, and sending your message
-  again starts the engine again:
+- **The reply took too long**, with *The AI engine stopped responding partway
+  through its reply. Your turn was not recorded, so try again. If this keeps
+  happening, choose Quick replies under Reply speed in Settings, or try a
+  smaller model.* (`TURN_TIMEOUT`) The engine sent nothing for 180 seconds
+  while it was reading or writing. Press **Try again**. If it keeps happening,
+  follow the message: see
+  [Low VRAM or slow inference](#low-vram-or-slow-inference). The demo's message
+  stops after Reply speed, because its model is fixed.
+- **The reply took too long**, with *The model did not finish the reply in
+  time. Nothing was recorded.* The screen heard nothing from the engine for 5
+  minutes, then asked it every 15 seconds what had become of your message. You
+  see this when the engine answers that it holds no such turn, or 10 minutes
+  after you sent the message. Press **Try again**: if the reply was saved after
+  all, you get that reply, and nothing is written twice. If this repeats, the
+  engine is stuck, so restart the app.
+- **The model is not running** (`RUNTIME_UNAVAILABLE`). The conversation engine
+  could not reach the AI model, and the turn was not recorded. For the built-in
+  engine (`llama-server`) the message says what happened, and sending your
+  message again starts the engine again:
   - *The AI engine stopped.* Send the message again; it can take a minute,
     because the model is loaded first.
   - *The AI engine could not start. It may be short of memory.* Close other
@@ -554,12 +559,17 @@ so you can send it again; the session is not ended.
   A message sent while the engine is still loading the model, just after the
   app has opened or because the engine had stopped, is not refused: it waits,
   and is answered once the model is loaded.
-- **TURN_IN_PROGRESS: A reply is already being written for this conversation.
-  Wait for it to arrive before sending another message.** The engine writes one
-  reply at a time per conversation and is still writing the last one, for
-  example because the same conversation is open in a second window. Wait for
-  that reply, then send. A message you type on this screen while the reply is
-  being saved is not refused: it waits and is sent when the turn is saved.
+- **Another reply is still being written**, with *Wait for it to finish, then
+  send your message again.* (`TURN_IN_PROGRESS`) The engine writes one reply at
+  a time per conversation and is still writing the last one, for example
+  because the same conversation is open in a second window. Wait for that
+  reply, then send. A message you type on this screen while the reply is being
+  saved is not refused: it waits and is sent when the turn is saved.
+- **Reply cancelled. Your message is back in the box.** This is not an error.
+  You pressed **Stop** (or **Esc**) while the reply was being written, or the
+  conversation was left with a reply still on its way. The reply was thrown
+  away, nothing of the turn was recorded, and the AI model stopped writing.
+  Change the message or send it as it is.
 
 On any screen, a **Request failed** card that reads **VALIDATION_ERROR: Request
 validation failed —** followed by a field name and a reason (for example

@@ -407,6 +407,14 @@ for running the UI without any LLM installed.
   `safety`, and `session_control`.
 - Streams tokens word-by-word with `asyncio.sleep(0)` between each
   (yields control, no actual delay).
+- **Paced mode.** With `CONVSIM_FAKE_PACE_MS` set (or `pace_ms` on an
+  instance), it waits that many milliseconds before each chunk, while
+  reading and while writing, so a reply lasts long enough to be stopped: by
+  a test, or by hand in the app (`CONVSIM_FAKE_PACE_MS=150` gives a reply of
+  a few seconds). It counts the streams it opened, the ones closed before
+  their reply was whole (`streams_cut_short`) and the chunks it wrote, which
+  is how the tests of Stop assert that a cancelled turn closed the engine's
+  stream and generated nothing more.
 - Reports deterministic timings: two `reading` progress chunks before the
   first token, and a `ChatTimings` block of one millisecond per prompt token
   read and two per token written (1 000 and 500 tokens/s), nothing cached,
@@ -587,9 +595,11 @@ schema in a backend-specific way:
 - **Fake:** returns a hard-coded valid JSON string regardless of schema.
 
 When `json_schema` is `False` (a future plain-text runtime, for example),
-the pipeline relies entirely on `convsim_prompt.parse_turn_output` to
-extract structured fields from free text, with the safe fallback utterance
-as the error case.
+the pipeline relies entirely on `convsim_prompt.read_turn_output` to
+extract structured fields from free text. A reply it cannot read is
+salvaged, then repaired, and only then replaced by the safe fallback
+utterance (see *Reading a reply that went wrong* in the architecture
+overview).
 
 ---
 

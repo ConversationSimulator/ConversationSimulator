@@ -114,9 +114,13 @@ Player text (HTTP POST /api/sessions/{id}/turn)
         ▼ 4. Call ChatRuntime  (runtime.chat_stream)
         │     streams ChatToken chunks, receives ChatFinal
         │
-        ▼ 5. Validate / repair / fallback  (convsim_prompt.parse_turn_output)
-        │     JSON schema validation; fallback utterance on parse failure:
+        ▼ 5. Read the reply  (turn_pipeline._read_reply, over the pure steps
+        │     in convsim_prompt.turn_output)
+        │     JSON schema validation, then the output check on the line.
+        │     A reply that cannot be read is salvaged, then repaired, and only
+        │     then replaced by the fallback utterance:
         │     "I'm not sure what to say right now. Could you repeat that?"
+        │     See "Reading a reply that went wrong" below.
         │
         ▼ 6. Apply bounded state deltas  (scenario_state.apply_state_delta)
         │     reject unknown keys and any the session's schema does not name,
@@ -136,9 +140,59 @@ Player text (HTTP POST /api/sessions/{id}/turn)
               → HTTP response with events array
 ```
 
-**Error policy.** `TurnInputError` (raised in step 1) surfaces as HTTP 400.
-Model errors (step 4) are absorbed; the safe fallback utterance is used
-instead and `used_fallback=true` is set in the result.
+**Error policy.** What `process_turn` raises, and what the turn route answers
+(issue #527):
+
+| What happened | `process_turn` | `POST /turn` answers | Committed |
+|---|---|---|---|
+| The player's text is empty or too long (step 1) | raises `TurnInputError` | 400 | nothing |
+| The engine cannot be reached on the turn's own call (step 4) | raises the runtime's error | 503 `RUNTIME_UNAVAILABLE` | nothing |
+| The engine goes quiet on the turn's own call (step 4) | raises `TimeoutError` | 504 `TURN_TIMEOUT` | nothing |
+| The turn is stopped (Stop, End session, or everyone left) | raises `asyncio.CancelledError` | 409 `TURN_STOPPED` | nothing; the attempt's timing is recorded |
+| The reply cannot be read, or its line is rejected (step 5) | returns normally | 200 | the turn, salvaged, repaired, or as the fallback utterance (`used_fallback=true`) |
+| A second call (repair, line retry, repetition retry, closing line) fails or times out | returns normally | 200 | the turn, with what the first call gave |
+
+So a failure of the model call itself is never papered over with the fallback
+utterance: the player's words are not recorded, the client keeps them in the
+composer, and sending them again is safe (see *Turn ids* below). Only a reply
+that arrived and could not be used ends in the fallback.
+
+### Reading a reply that went wrong
+
+A reply that failed validation used to be the slowest and least correct path
+in the pipeline. It is now three steps, cheapest first, all on the event loop
+(issue #527):
+
+1. **Salvage.** Whatever closed before the reply was cut off is kept, with no
+   model call: the line, and each field after it that finished (emotion,
+   state delta, event flags, each complete rubric observation). A reply cut
+   inside the line keeps it to its last complete sentence. The rest is
+   defaulted and the turn is marked `salvaged`. A reply whose object is whole
+   but has an invalid field loses that field, not the turn.
+2. **Repair.** A reply with no usable line is asked for once more. The request
+   is the turn's own messages (system prompt, scenario, transcript) with the
+   rejected reply and the reason appended, the turn's schema and the turn's
+   token cap, so the engine reuses its cache and answers in the conversation.
+3. **Line retry.** A line the output check rejects for a recoverable reason is
+   asked for again alone, under a schema of one field (`npc_utterance`) and a
+   token cap sized for a line. The first reply's bookkeeping is kept.
+
+The player sees the `checking` stage while a second call runs. Each second
+call has its own timeout, the service goes on answering other requests while
+it runs, and stopping the turn cancels it.
+
+Every turn's `timing` record lists its `extra_calls` (`repair`,
+`safety_retry`, `repetition_retry`, `logic_retry`, `closing_line`) and says
+whether the turn was `salvaged` or a `fallback`; `GET /api/sessions/{id}/debug`
+totals them for the session (`extra_call_totals`, `salvaged_turns`,
+`fallback_turns`, `stopped_attempts`).
+
+**The debrief scores the turn that was committed.** The NPC row stores the
+validated output (`output_json`: emotion, state delta, flags, observations,
+safety, session control) beside the raw model text (`raw_output_json`, kept
+for the debug view). The debrief reads `output_json`, so the observations of
+a salvaged turn are counted and those written for a reply the player never
+got are not. Rows from before migration `0022` are read from the raw output.
 
 ---
 
@@ -230,6 +284,8 @@ Base URL: `http://127.0.0.1:7355`
 | GET    | `/api/sessions/{id}`              | Get current state                        |
 | POST   | `/api/sessions/{id}/start`        | Deliver NPC opening; → `PlayerTurnListening` |
 | POST   | `/api/sessions/{id}/turn`         | Submit player turn; runs full pipeline   |
+| GET    | `/api/sessions/{id}/turn/{turn_id}` | What became of a turn: `in_flight`, `committed` (with its response) or `unknown` |
+| POST   | `/api/sessions/{id}/turn/cancel`  | Stop the reply being written; nothing of it is committed |
 | POST   | `/api/sessions/{id}/end`          | End session; → `Ended`                   |
 | POST   | `/api/sessions/{id}/debrief`      | Generate debrief; → `DebriefReady`       |
 | GET    | `/api/sessions/{id}/transcript`   | Retrieve full transcript                 |
@@ -237,9 +293,47 @@ Base URL: `http://127.0.0.1:7355`
 | DELETE | `/api/sessions/{id}`              | Delete session and transcript            |
 | GET    | `/api/performance/rolling`        | This machine's recent turn speeds (medians over `turn_timing` records) |
 
-**Idempotency note.** `POST /turn` is not idempotent. Before retrying after
-a network failure, call `GET /api/sessions/{id}` to check whether the turn
-was already recorded.
+**Turn ids.** `POST /turn` is idempotent for a submit that carries a
+`turn_id` (issue #541): 8 to 64 characters of `A-Z a-z 0-9 _ -`, made by the
+client, one per message (the web client uses a UUID). Anything else is 422.
+The id is stored on both rows of the exchange.
+
+| The same `turn_id` arrives again | Answer |
+|---|---|
+| while its turn is being written | waits for that turn and gets its result: one generation, one commit |
+| after its turn committed | the stored result, with `replayed: true`; nothing is generated |
+| after its turn failed or was stopped | runs as a new turn: nothing was committed under the id |
+
+Any other submit while a turn is running, with another id or none, answers
+409 `TURN_IN_PROGRESS`. Every 200 carries `turn_id` (null when none was sent)
+and `replayed`. A submit with no `turn_id` behaves as before and is not
+idempotent.
+
+`GET /api/sessions/{id}/turn/{turn_id}` answers
+`{session_id, turn_id, status, response}`. `in_flight` means keep waiting;
+`committed` comes with the same `response` the submit would have returned;
+`unknown` means nothing is coming, so the message can be sent again. A client
+that has given up on its request asks here by id, and does not guess from the
+transcript.
+
+**Stopping a turn.** `POST /api/sessions/{id}/turn/cancel` (body
+`{turn_id?}`) answers `{session_id, cancelled, state}` (issue #540). When it
+answers, the model call has been cancelled, the engine's stream is closed and
+the session is back at `PlayerTurnListening`. `cancelled` is false when there
+was nothing to stop, which includes a turn that has already committed: a
+committed turn is a turn of the conversation. The request that submitted the
+stopped turn answers 409 `TURN_STOPPED`. `POST /end` and `DELETE` stop a turn
+in flight the same way before they act.
+
+A stopped attempt is not a turn. It is absent from the transcript, the debrief
+and `turn_count`; what remains is a `turn_timing` event with `stopped: true`
+and no turn number, and the audio already made for its words is dropped.
+
+**Leaving is stopping.** A turn is also stopped when nobody is waiting for
+it: no request for it is still connected, no socket is listening on its
+session, and nobody has asked after it by id in the last 45 seconds. That has
+to last a grace period, 10 seconds by default (`CONVSIM_TURN_ORPHAN_GRACE_S`),
+so a page reload or a dropped socket is not taken for leaving.
 
 **Listing sessions.** `GET /api/sessions` takes two optional query parameters:
 
@@ -317,10 +411,22 @@ webview's `tauri://localhost`, `http://tauri.localhost`,
 handshake. A request with no `Origin` header is not a browser page and is
 accepted.
 
-**One turn at a time.** `POST /api/sessions/{id}/turn` holds an in-memory lock
-per session; a second submit while one is running answers 409
-`TURN_IN_PROGRESS` and starts no generation. Nothing is persisted as "in
-flight", so a crash can never leave a session unable to accept a turn.
+**One turn at a time.** Each session has at most one turn in flight, held in
+memory as a task (`services/turns_in_flight.py`); a second submit while one
+is running answers 409 `TURN_IN_PROGRESS` and starts no generation, unless it
+carries the running turn's own `turn_id`, in which case it waits for that
+turn (see *Turn ids* above). Nothing is persisted as "in flight", so a crash
+can never leave a session unable to accept a turn.
+
+**Client messages.** The socket reads one message from the client:
+
+```json
+{ "type": "turn.cancel", "turn_id": "3f0c6a52-8d1e-4f57-9a3b-0c2d4e6f8a10" }
+```
+
+It stops the reply being written, exactly as `POST /turn/cancel` does;
+`turn_id` is optional and, when given, must be the running turn's. Anything
+else the client sends is ignored.
 
 Every message is a JSON object with these base fields:
 
@@ -347,6 +453,7 @@ re-fetch state via `GET /api/sessions/{id}`.
 | `npc.token`             | Each sentence of the NPC's line, once the line so far has passed the output check | `text` — an exact slice of the line; concatenating every `npc.token` of a turn reproduces the committed line |
 | `npc.final`             | The spoken line is complete (the bookkeeping is still being written) | `content` only. `emotion`, `state_delta` and `event_flags` are not known yet; they arrive on `scenario.state_delta`. |
 | `scenario.state_delta`  | The turn committed                                  | `delta`, `state_vars`, `turn_number`, `emotion`, `event_flags`, `triggered_scenario_events`, `scenario_event_labels` (what each of those changed, in the scenario's own words, by event id), `ending_type`, `salvaged`, `timing` |
+| `turn.stopped`          | A turn was stopped before it committed (issue #540) | `turn_id` (null when the submit carried none), `reason` (`player` · `left` · `session_ended`). Everything streamed for that turn is to be discarded: none of it was committed. |
 | `scenario.event`        | A scenario narrative event fired                    | `flags`                                          |
 | `safety.redirect`       | The model's output was redirected for safety        | `reason`                                         |
 | `error`                 | Processing error (may or may not be fatal)          | `code`, `message`, `details?`                    |

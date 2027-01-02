@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Set
+from typing import Any, Awaitable, Dict, Optional, Set
 
 from fastapi import WebSocket
 
@@ -29,6 +30,24 @@ logger = logging.getLogger(__name__)
 #: How long one socket may stall a send before it is dropped. The engine's
 #: stream must never wait on a slow or dead browser tab.
 _SEND_TIMEOUT_S = 1.0
+
+
+if sys.version_info >= (3, 11):
+
+    async def _within(awaitable: Awaitable[Any], seconds: float) -> Any:
+        """Await ``awaitable`` for at most ``seconds``; ``TimeoutError`` past that.
+
+        Not ``asyncio.wait_for``. Before Python 3.12 that runs the call in a
+        task of its own, and drops a cancellation that arrives just as the
+        call finishes: the caller carries on as if nobody had cancelled it. A
+        turn sends to the socket for every stage and every sentence, so each
+        send was a moment at which a Stop could be lost (issue #540).
+        """
+        async with asyncio.timeout(seconds):
+            return await awaitable
+
+else:  # pragma: no cover — Python 3.10 has no asyncio.timeout
+    _within = asyncio.wait_for
 
 
 class SessionEventBus:
@@ -76,7 +95,7 @@ class SessionEventBus:
 
     async def send_to(self, websocket: WebSocket, message: Dict[str, Any]) -> bool:
         try:
-            await asyncio.wait_for(websocket.send_json(message), timeout=_SEND_TIMEOUT_S)
+            await _within(websocket.send_json(message), _SEND_TIMEOUT_S)
             return True
         except Exception as exc:  # noqa: BLE001 — a dead socket must never fail the turn
             logger.debug("session socket send failed: %s", exc)

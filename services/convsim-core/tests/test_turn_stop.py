@@ -24,6 +24,9 @@ A turn now runs as a task the core holds (``services/turns_in_flight``), so:
     connections really close.
   * **The audio goes with it**: sentences spoken while the stopped reply
     streamed are not served afterwards.
+  * **A stop sticks.** Cancelling a task is a request, and it can be lost on
+    the way. A turn that was asked to stop commits nothing whether or not the
+    cancellation reached it, and is cancelled again until it takes.
 
 The fake runtime's paced mode makes a reply last long enough to stop. What
 "the engine's stream is closed" means for the two real engines is tested at
@@ -46,6 +49,7 @@ import httpx
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocket
 
 from convsim_core.app import create_app
 from convsim_core.runtime.fake import FAKE_PACE_ENV, FakeChatRuntime
@@ -643,6 +647,308 @@ class TestTheWatcher:
         await asyncio.sleep(0)
         await turns.shutdown()
         assert turn.task.cancelled()
+
+
+# ---------------------------------------------------------------------------
+# A stop that is lost on the way
+# ---------------------------------------------------------------------------
+
+
+class _HardOfHearing(FakeChatRuntime):
+    """A fake that loses cancellations.
+
+    Cancelling a task is a request, and it can be lost: before Python 3.12
+    ``asyncio.wait_for`` drops one that arrives just as the call it wraps
+    finishes. This runtime loses the first ``loses`` of them where it waits
+    between chunks, and writes on as if nobody had asked.
+    """
+
+    def __init__(self, pace_ms: float, loses: int) -> None:
+        super().__init__()
+        self._between_s = pace_ms / 1000.0
+        self.loses = loses
+        self.lost = 0
+        self.written = 0
+        self.closed_early = 0
+
+    async def chat_stream(self, request):  # type: ignore[override]
+        whole_reply = super().chat_stream(request)
+        chunks = [chunk async for chunk in whole_reply]
+        finished = False
+        try:
+            for chunk in chunks:
+                try:
+                    await asyncio.sleep(self._between_s)
+                except asyncio.CancelledError:
+                    if self.lost >= self.loses:
+                        raise
+                    self.lost += 1
+                self.written += 1
+                finished = chunk is chunks[-1]
+                yield chunk
+        finally:
+            if not finished:
+                self.closed_early += 1
+
+
+class TestAStopThatIsLost:
+    """A stop is promised to whoever asked for it the moment it is asked for.
+    It holds even when the cancellation does not reach the turn."""
+
+    def test_a_turn_that_loses_the_cancellation_is_cancelled_again(self, tmp_config):
+        app = create_app(tmp_config)
+        runtime = _HardOfHearing(pace_ms=60, loses=1)
+        with TestClient(app) as client:
+            sid = _session_on(app, client, runtime)
+            thread, sent = _in_thread(lambda: _submit(client, sid))
+            _wait_for(lambda: runtime.written >= 3, what="the reply never started")
+
+            stop, took = _stop_and_time(client, sid)
+            # By the time Stop answers the turn has stopped, at the second asking.
+            written = runtime.written
+            time.sleep(0.3)
+            assert runtime.written == written, "the engine went on generating after the stop"
+            thread.join(10.0)
+            detail = client.get(f"/api/sessions/{sid}").json()
+            exchanges = _exchanges(client, sid)
+            timings = _timing_events(app, sid)
+
+        assert runtime.lost == 1
+        assert runtime.closed_early == 1
+        assert stop.json() == {"session_id": sid, "cancelled": True, "state": "PlayerTurnListening"}
+        assert took < 1.0
+        assert sent["res"].status_code == 409
+        assert sent["res"].json()["error"]["code"] == "TURN_STOPPED"
+        assert exchanges == []
+        assert detail["turn_count"] == 0
+        assert [(n, t["stopped"]) for n, t in timings] == [(None, True)]
+
+    def test_a_turn_that_never_hears_the_cancellation_commits_nothing(self, tmp_config):
+        """The engine writes the reply to its end, deaf to every asking. The
+        turn is then refused at the one place that matters: it is not written
+        down. "Stopped" was the answer given, and it stays true."""
+        app = create_app(tmp_config)
+        runtime = _HardOfHearing(pace_ms=20, loses=10**6)
+        with TestClient(app) as client:
+            sid = _session_on(app, client, runtime)
+            thread, sent = _in_thread(lambda: _submit(client, sid))
+            _wait_for(lambda: runtime.written >= 3, what="the reply never started")
+
+            stop, took = _stop_and_time(client, sid)
+            thread.join(10.0)
+            detail = client.get(f"/api/sessions/{sid}").json()
+            exchanges = _exchanges(client, sid)
+            status = client.get(f"/api/sessions/{sid}/turn/{_TURN_ID}").json()
+            timings = _timing_events(app, sid)
+            # The message is not in the conversation, so it can be sent again.
+            again = _submit(client, sid, turn_id="7c1f0e2a-55d3-4b61-9a0e-8d2c4f6b1a39")
+            after = _exchanges(client, sid)
+
+        assert runtime.lost >= 1
+        assert runtime.closed_early == 0, "this reply was written to its end"
+        assert stop.json()["cancelled"] is True
+        assert took < 5.0
+        assert sent["res"].status_code == 409
+        assert sent["res"].json()["error"]["code"] == "TURN_STOPPED"
+        assert exchanges == []
+        assert detail["turn_count"] == 0
+        assert status["status"] == "unknown"
+        assert [(n, t["stopped"]) for n, t in timings] == [(None, True)]
+        assert again.status_code == 200, again.text
+        assert [t["role"] for t in after] == ["player", "npc"]
+
+    def test_end_session_holds_when_the_cancellation_is_lost(self, tmp_config):
+        """End session used to answer with the turn still running, and the
+        turn then wrote itself into a conversation that had ended."""
+        app = create_app(tmp_config)
+        runtime = _HardOfHearing(pace_ms=60, loses=1)
+        with TestClient(app) as client:
+            sid = _session_on(app, client, runtime)
+            thread, sent = _in_thread(lambda: _submit(client, sid))
+            _wait_for(lambda: runtime.written >= 3, what="the reply never started")
+
+            ended = client.post(f"/api/sessions/{sid}/end")
+            still_running = tif.turns_in_flight(app).get(sid) is not None
+            thread.join(10.0)
+            detail = client.get(f"/api/sessions/{sid}").json()
+            exchanges = _exchanges(client, sid)
+
+        assert ended.status_code == 200, ended.text
+        assert not still_running
+        assert runtime.lost == 1
+        assert sent["res"].status_code == 409
+        assert sent["res"].json()["error"]["code"] == "TURN_STOPPED"
+        assert detail["state"] == "Ended"
+        assert detail["turn_count"] == 0
+        assert exchanges == []
+
+    @pytest.mark.parametrize("during", ["turn.progress", "npc.token"])
+    def test_a_stop_that_lands_during_a_socket_send_is_not_lost(self, tmp_config, monkeypatch, during):
+        """Where it was lost for real: every socket send was wrapped in
+        ``asyncio.wait_for``, and a stop asked for while a send was on its
+        way was dropped. The core answered "stopped" and saved the turn."""
+        app = create_app(tmp_config)
+        runtime = _paced(40)
+        seen: dict = {}
+        out: dict = {}
+        real_send_json = WebSocket.send_json
+
+        async def send_json(self, data, mode="text"):
+            # The turn's task is inside this send. A stop asked for now is
+            # what a Stop, or an End session, arriving at this moment is.
+            if "sid" in seen and not out and data.get("type") == during:
+                out["during"] = data.get("type")
+
+                async def _stop() -> None:
+                    out["stopped"] = await tif.turns_in_flight(app).stop(seen["sid"], "player")
+
+                out["task"] = asyncio.get_running_loop().create_task(_stop())
+            return await real_send_json(self, data, mode)
+
+        monkeypatch.setattr(WebSocket, "send_json", send_json)
+        with TestClient(app) as client:
+            sid = _session_on(app, client, runtime)
+            with client.websocket_connect(f"/ws/session/{sid}") as ws:
+                assert ws.receive_json()["type"] == "session.state"
+                seen["sid"] = sid
+                sent = _submit(client, sid)
+                _wait_for(lambda: "stopped" in out, what="the stop never answered")
+            detail = client.get(f"/api/sessions/{sid}").json()
+            exchanges = _exchanges(client, sid)
+            timings = _timing_events(app, sid)
+
+        assert out["during"] == during
+        assert out["stopped"] is True
+        assert sent.status_code == 409, sent.text
+        assert sent.json()["error"]["code"] == "TURN_STOPPED"
+        assert exchanges == []
+        assert detail["turn_count"] == 0
+        assert [(n, t["stopped"]) for n, t in timings] == [(None, True)]
+
+    def test_the_stream_is_closed_when_the_stop_lands_in_a_slow_socket_send(self, tmp_config, monkeypatch):
+        """The cancellation surfaces in the turn, not in the engine's stream,
+        when the turn is waiting on a slow browser tab. The stream is closed
+        all the same, by the time the stop answers, and not whenever the
+        abandoned stream happens to be collected."""
+        app = create_app(tmp_config)
+        runtime = _paced(40)
+        seen: dict = {}
+        out: dict = {}
+        real_send_json = WebSocket.send_json
+
+        async def send_json(self, data, mode="text"):
+            if "sid" in seen and not out and data.get("type") == "npc.token":
+                out["fired"] = True
+
+                async def _stop() -> None:
+                    out["stopped"] = await tif.turns_in_flight(app).stop(seen["sid"], "player")
+                    out["cut_short_when_stopped"] = runtime.streams_cut_short
+
+                out["task"] = asyncio.get_running_loop().create_task(_stop())
+                await asyncio.sleep(0.5)  # a slow tab, inside the bus's own limit
+            return await real_send_json(self, data, mode)
+
+        monkeypatch.setattr(WebSocket, "send_json", send_json)
+        with TestClient(app) as client:
+            sid = _session_on(app, client, runtime)
+            with client.websocket_connect(f"/ws/session/{sid}") as ws:
+                assert ws.receive_json()["type"] == "session.state"
+                seen["sid"] = sid
+                sent = _submit(client, sid)
+                _wait_for(lambda: "stopped" in out, what="the stop never answered")
+            exchanges = _exchanges(client, sid)
+
+        assert out["stopped"] is True
+        assert out["cut_short_when_stopped"] == 1
+        assert sent.status_code == 409, sent.text
+        assert exchanges == []
+
+
+class TestInsisting:
+    """The registry's half of it, on its own."""
+
+    @pytest.mark.asyncio
+    async def test_stop_cancels_again_a_turn_that_lost_the_cancellation(self):
+        async def loses_one(turn) -> None:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                pass
+            await asyncio.sleep(3600)
+
+        turns = TurnsInFlight()
+        turn = turns.start("s", "turn-0001", loses_one, has_listeners=lambda: True)
+        await asyncio.sleep(0)
+        started = time.monotonic()
+        assert await turns.stop("s", "player") is True
+        assert time.monotonic() - started < 1.0
+        assert turn.task.cancelled()
+        assert turns.get("s") is None
+        await turns.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_is_tidying_up_is_left_to_finish(self):
+        tidied: list = []
+
+        async def tidies(turn) -> None:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                turn.unwinding = True
+                await asyncio.sleep(0.35)  # several askings long
+                tidied.append(True)
+                raise
+
+        turns = TurnsInFlight()
+        turn = turns.start("s", "turn-0001", tidies, has_listeners=lambda: True)
+        await asyncio.sleep(0)
+        assert await turns.stop("s", "player") is True
+        assert tidied == [True]
+        assert turn.task.cancelled()
+        await turns.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_the_watcher_insists_too(self, monkeypatch):
+        """A turn stopped because everyone left has nobody waiting in
+        ``stop`` to ask again. The watcher does."""
+        monkeypatch.setenv(ORPHAN_GRACE_ENV, "0.2")
+        monkeypatch.setattr(tif, "_WATCH_INTERVAL_S", 0.02)
+
+        async def loses_one(turn) -> None:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                pass
+            await asyncio.sleep(3600)
+
+        turns = TurnsInFlight()
+        turn = turns.start("s", "turn-0001", loses_one, has_listeners=lambda: False)
+        await asyncio.wait({turn.task}, timeout=3.0)
+        assert turn.task.cancelled()
+        assert turn.stop_reason == "left"
+        await turns.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_socket_send_hands_a_cancellation_on(self):
+        """The send is bounded without ``asyncio.wait_for``, so a cancellation
+        that arrives as the send finishes is raised, not swallowed."""
+        from convsim_core.services.session_events import SessionEventBus
+
+        sending = asyncio.Event()
+
+        class _Socket:
+            async def send_json(self, message) -> None:
+                sending.set()
+                await asyncio.sleep(0)  # finishes on the very turn of the loop it is cancelled on
+
+        async def send() -> bool:
+            return await SessionEventBus().send_to(_Socket(), {"type": "npc.token"})  # type: ignore[arg-type]
+
+        task = asyncio.ensure_future(send())
+        await sending.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
 
 @contextmanager

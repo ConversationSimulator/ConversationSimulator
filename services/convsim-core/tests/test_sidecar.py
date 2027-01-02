@@ -1490,3 +1490,80 @@ def test_sidecar_start_endpoint_explicit_context_length_is_still_forwarded(clien
     assert resp.status_code == 200, resp.text
     assert captured["context_length"] == 2048
     assert captured["launch"] == LaunchConfig()  # no registry row → the 8192 default
+
+
+# ── A start whose caller is cancelled ─────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_start_cancelled_while_the_engine_loads_can_be_started_again(tmp_path, monkeypatch):
+    """Whoever waits for the engine can be cancelled: a turn that is stopped
+    while it starts the engine (issue #540), a read-ahead when its session
+    ends. The start used to be left as it was, "starting" for good with a
+    process nobody was waiting for, and nothing could start the engine again."""
+    from convsim_core.runtime import sidecar as sidecar_module
+
+    exe = _write_fake_server(tmp_path)
+    port = _free_port()
+    sidecar = LlamaCppSidecar(log_dir=str(tmp_path / "logs"))
+
+    async def _never_ready(*args, **kwargs) -> None:
+        await asyncio.sleep(3600)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sidecar_module, "_wait_for_ready", _never_ready)
+        start = asyncio.ensure_future(
+            sidecar.start("fake-model.gguf", executable=exe, port=port, startup_timeout=15.0)
+        )
+        while sidecar._process is None:
+            await asyncio.sleep(0.01)
+        process = sidecar._process
+        assert sidecar.state == SidecarState.STARTING
+
+        start.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await start
+
+    assert sidecar.state == SidecarState.STOPPED
+    status = sidecar.get_status()
+    assert status["pid"] is None
+    assert status["model_path"] is None
+    assert status["error"] is None
+    assert status["started_at"] is None
+    assert sidecar._log_fh is None
+    # The process it had begun is gone, not left running with nobody to stop it.
+    await asyncio.wait_for(process.wait(), timeout=5.0)
+    assert process.returncode is not None
+
+    await sidecar.start("fake-model.gguf", executable=exe, port=port, startup_timeout=15.0)
+    assert sidecar.state == SidecarState.RUNNING
+    await sidecar.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_start_cancelled_before_the_process_exists_can_be_started_again(tmp_path, monkeypatch):
+    exe = _write_fake_server(tmp_path)
+    port = _free_port()
+    sidecar = LlamaCppSidecar(log_dir=str(tmp_path / "logs"))
+    launching = asyncio.Event()
+
+    async def _never_launched(*args, **kwargs):
+        launching.set()
+        await asyncio.sleep(3600)
+
+    with monkeypatch.context() as patched:
+        patched.setattr("asyncio.create_subprocess_exec", _never_launched)
+        start = asyncio.ensure_future(
+            sidecar.start("fake-model.gguf", executable=exe, port=port, startup_timeout=15.0)
+        )
+        await launching.wait()
+        assert sidecar.state == SidecarState.STARTING
+        start.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await start
+
+    assert sidecar.state == SidecarState.STOPPED
+    assert sidecar._log_fh is None
+    await sidecar.start("fake-model.gguf", executable=exe, port=port, startup_timeout=15.0)
+    assert sidecar.state == SidecarState.RUNNING
+    await sidecar.stop()

@@ -339,6 +339,32 @@ def _parse_rubric_observations(raw_output_json: Optional[str]) -> List[Dict[str,
     return []
 
 
+def _turn_observations(turn: Any) -> List[Dict[str, Any]]:
+    """The rubric observations a stored NPC turn counts for.
+
+    Read from the turn as it was validated and committed (``output_json``,
+    issue #527). The model's raw output is not the turn: for a reply that was
+    repaired, given a retried line or salvaged it is the output that was
+    turned down, and scoring it would credit the player with notes on a reply
+    they never got, or lose the notes a salvaged turn kept. A row written
+    before that column existed has nothing there and is read from the raw
+    output, as it always was.
+    """
+    try:
+        stored = turn["output_json"]
+    except (KeyError, IndexError):
+        stored = None
+    if stored:
+        try:
+            data = json.loads(stored)
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, dict):
+            obs = data.get("rubric_observations")
+            return obs if isinstance(obs, list) else []
+    return _parse_rubric_observations(turn["raw_output_json"])
+
+
 @dataclass
 class _DimensionTally:
     """The turn-by-turn notes on one dimension: how many, and their net score_delta."""
@@ -357,12 +383,12 @@ def _tally_observations(
     the dimension's name) stands for, and every other observation is dropped:
     the turn schema's enum keeps a schema-enforcing runtime to the rubric's
     ids, and this keeps the rest to them. Each score_delta is clamped to the
-    schema's [-3, 3]: the stored output is the model's raw text.
+    schema's [-3, 3]: an older row's stored output is the model's raw text.
     """
     matcher = RubricIdMatcher.for_rubric(rubric) if rubric is not None else None
     tallies: Dict[str, _DimensionTally] = {}
     for turn in npc_turns:
-        for obs in _parse_rubric_observations(turn["raw_output_json"]):
+        for obs in _turn_observations(turn):
             if not isinstance(obs, dict):
                 continue
             written = obs.get("rubric_id")
@@ -579,7 +605,7 @@ def _build_debrief_turn_records(
     """
     records: List[DebriefTurnRecord] = []
     for turn in all_turns:
-        obs = _parse_rubric_observations(turn["raw_output_json"])
+        obs = _turn_observations(turn)
         state_delta: Dict[str, int] = {}
         if turn["state_delta_json"]:
             try:
@@ -725,13 +751,14 @@ async def generate_debrief(
         # Load all turns for transcript.
         all_turn_rows = conn.execute(
             "SELECT turn_number, role, content, emotion, state_delta_json, "
-            "event_flags_json, safety_json, raw_output_json, source_mode, "
+            "event_flags_json, safety_json, raw_output_json, output_json, source_mode, "
             "barged_in, created_at "
             "FROM turn_session_turns WHERE session_id = ? ORDER BY turn_number ASC",
             (session_id,),
         ).fetchall()
 
-        # NPC turns hold raw_output_json with rubric_observations.
+        # NPC turns hold the rubric observations: in output_json, the turn as it
+        # was committed, or for an older row in raw_output_json.
         npc_turn_rows = [r for r in all_turn_rows if r["role"] == "npc"]
 
         # Count player turns where the player barges in on NPC TTS playback.

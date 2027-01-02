@@ -57,6 +57,39 @@ export const ERROR_COPY: Record<ErrorKind, ErrorCopy> = {
   },
 }
 
+/**
+ * The turn failures that have words of their own (issues #541, #540): a reply
+ * that ran out of time, a model that is not running, a reply that was stopped,
+ * and a message sent while another reply was still being written.
+ */
+export type TurnErrorKey = 'timedOut' | 'modelUnavailable' | 'stopped' | 'inProgress'
+
+// By the code convsim-core names each failure with. The conversation screen
+// gives its own deadline the core's code for a timeout, so a reply that ran
+// out of time reads the same whichever of the two noticed.
+const TURN_ERROR_KEYS: Record<string, TurnErrorKey> = {
+  TURN_TIMEOUT: 'timedOut',
+  RUNTIME_UNAVAILABLE: 'modelUnavailable',
+  TURN_STOPPED: 'stopped',
+  TURN_IN_PROGRESS: 'inProgress',
+}
+
+/** Which of those an error is, or null for every other failure. The words are in the `turnErrors` catalog. */
+export function turnErrorKey(error: ApiError): TurnErrorKey | null {
+  return (error.code !== undefined && TURN_ERROR_KEYS[error.code]) || null
+}
+
+/**
+ * True when the core itself has said that nothing of the turn was saved: its
+ * answer was one of the three failures above that end a turn. The screen's
+ * own deadline does not count, since it only knows that it stopped waiting.
+ */
+export function turnLeftNothing(error: ApiError): boolean {
+  if (error.kind !== 'http-error') return false
+  const key = turnErrorKey(error)
+  return key === 'timedOut' || key === 'modelUnavailable' || key === 'stopped'
+}
+
 // A single-line, plain-language headline for an error, used by compact inline
 // surfaces that render their own markup instead of a full ApiErrorView. Mirrors
 // ApiErrorView's logic: an http-error carries a clean server message worth

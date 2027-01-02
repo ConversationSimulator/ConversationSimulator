@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from datetime import datetime, timezone
 from typing import AsyncGenerator
 
@@ -112,6 +113,10 @@ _DEBRIEF_SCHEMA_DISCRIMINANT = "replay_suggestions"
 # Discriminant key present only in the flyting judge schema.
 _JUDGE_SCHEMA_DISCRIMINANT = "umpire_line"
 
+#: Paced mode for every fake runtime in the process: milliseconds to wait
+#: before each chunk. See ``FakeChatRuntime.pace_ms``.
+FAKE_PACE_ENV = "CONVSIM_FAKE_PACE_MS"
+
 
 @register("fake")
 class FakeChatRuntime(ChatRuntime):
@@ -119,7 +124,34 @@ class FakeChatRuntime(ChatRuntime):
 
     Streams tokens word-by-word with no real model calls. Always returns the
     same response so test assertions are stable.
+
+    **Paced mode** (issue #540). By default the reply is yielded as fast as
+    the event loop turns, which leaves nothing to stop. With ``pace_ms`` set
+    on an instance, or ``CONVSIM_FAKE_PACE_MS`` in the environment, the fake
+    waits that long before each chunk, reading and writing alike, so a reply
+    lasts long enough to be stopped, by a test or by hand in the app. The
+    counters below say what it got to: a stream that was closed before its
+    reply was whole counts in ``streams_cut_short``, and a stopped stream
+    writes nothing more.
     """
+
+    #: Milliseconds to wait before each chunk; None reads ``FAKE_PACE_ENV``.
+    pace_ms: float | None = None
+    #: Streams begun, and streams closed before they yielded their final.
+    streams_opened: int = 0
+    streams_cut_short: int = 0
+    #: Chunks yielded, by kind, over every stream of this instance.
+    progress_written: int = 0
+    tokens_written: int = 0
+
+    def _pace_s(self) -> float:
+        pace = self.pace_ms
+        if pace is None:
+            try:
+                pace = float(os.environ.get(FAKE_PACE_ENV) or 0)
+            except ValueError:
+                pace = 0.0
+        return max(0.0, pace) / 1000.0
 
     @property
     def id(self) -> str:
@@ -171,26 +203,38 @@ class FakeChatRuntime(ChatRuntime):
 
         words = response_text.split()
         input_tokens = sum(len(m.content.split()) for m in request.messages)
-        # A real engine reports prompt progress before the first token; the fake
-        # does the same with fixed values so the pipeline's stage timing is
-        # exercised in tests (issue #519).
-        for progress in deterministic_progress(input_tokens):
-            await asyncio.sleep(0)
-            yield progress
-        for word in words:
-            await asyncio.sleep(0)
-            yield ChatToken(text=word + " ")
+        pace_s = self._pace_s()
+        whole = False
+        self.streams_opened += 1
+        try:
+            # A real engine reports prompt progress before the first token; the
+            # fake does the same with fixed values so the pipeline's stage
+            # timing is exercised in tests (issue #519).
+            for progress in deterministic_progress(input_tokens):
+                await asyncio.sleep(pace_s)
+                self.progress_written += 1
+                yield progress
+            for word in words:
+                await asyncio.sleep(pace_s)
+                self.tokens_written += 1
+                yield ChatToken(text=word + " ")
 
-        model_id = request.model_id or "fake-small"
-        yield ChatFinal(
-            text=response_text,
-            model_id=model_id,
-            input_tokens=input_tokens,
-            output_tokens=len(words),
-            structured=structured,
-            timings=deterministic_timings(input_tokens, len(words)),
-            finish_reason="stop",
-        )
+            model_id = request.model_id or "fake-small"
+            whole = True
+            yield ChatFinal(
+                text=response_text,
+                model_id=model_id,
+                input_tokens=input_tokens,
+                output_tokens=len(words),
+                structured=structured,
+                timings=deterministic_timings(input_tokens, len(words)),
+                finish_reason="stop",
+            )
+        finally:
+            # Reached with the reply unfinished when whoever was reading the
+            # stream stopped: a cancelled turn, or a stream closed early.
+            if not whole:
+                self.streams_cut_short += 1
 
     async def health(self) -> RuntimeHealth:
         return RuntimeHealth(

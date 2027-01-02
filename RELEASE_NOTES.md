@@ -1,4 +1,103 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
+# Conversation Simulator v0.5.1 — Release Notes
+
+> **Patch release (2027-01-02).** You can stop a reply, a message is never
+> answered twice, and a turn that fails gives your words back. Everything here
+> is in the free demo too.
+
+## What's new in v0.5.1
+
+### Stop a reply (#540)
+
+Once a message was sent, all you could do was wait for the reply or end the
+conversation. The panel that shows the reply being written now has a **Stop**
+button, and **Esc** does the same:
+
+- The reply is thrown away and nothing is recorded. It is your turn again,
+  with your message back in the box to change or to send as it was.
+- The AI model stops writing at once. It used to finish a reply nobody was
+  going to read, and the next conversation had to wait for it.
+- **End session** now works while a reply is being written. It asks first,
+  then stops the reply and ends the conversation.
+- Leaving the conversation stops the reply too, and your message is in the
+  box when you come back to it. Closing the app stops the reply as well. If
+  the app cannot say that it is going, because it crashed, the reply is
+  stopped ten seconds later.
+- With voice on, the character stops speaking, and what was said of the
+  stopped reply is not played again.
+- If the reply was already saved by the time Stop reached it, the reply is
+  kept and the screen says so. Your message is not put back in the box, so it
+  cannot be sent a second time.
+
+A stopped reply is not a turn. It is not in the transcript or the debrief, and
+it does not count towards the turn limit.
+
+### A message is never answered twice (#541)
+
+If a reply took longer than the screen was willing to wait, sending the message
+again could record it twice. Every message now carries an id of its own:
+
+- **Try again** sends the same message as the same turn. If the first attempt
+  did get through after all, you get that reply, and nothing is written or
+  recorded a second time.
+- When a turn fails, your message goes back into the box. It used to be taken
+  off the screen, and you had to type it again.
+- The card that reports a failed turn says what happened in plain words: the
+  reply took too long, the model is not running, or another reply is still
+  being written. It also says that nothing was recorded.
+- After a long wait, the screen asks what became of that exact message, and no
+  longer guesses from the transcript.
+
+### A reply that goes wrong costs less (#527)
+
+Sometimes the AI model writes a reply the app cannot use: it is cut off, or it
+is not in the form the app asked for, or the line breaks a rule.
+
+- **A cut-off reply keeps what it said.** If the character's line was
+  complete, it is used as it is, with the notes that were finished, and
+  nothing is written again. If the line itself was cut, it is kept up to its
+  last whole sentence.
+- **Asking again is quicker and stays in the conversation.** When the app does
+  have to ask the model again, the model is now given the whole conversation,
+  not the rejected reply alone. When only the line was at fault, only the line
+  is written again.
+- **The app stays awake meanwhile.** Asking again used to freeze everything
+  else in the app for up to a minute. It no longer does, and **Stop** works
+  during it.
+- **The debrief scores the reply you got.** It used to read the notes of the
+  first draft, including drafts that were turned down and replaced.
+
+## For developers
+
+- `POST /api/sessions/{id}/turn` takes an optional `turn_id` and is idempotent
+  when it has one. `GET /api/sessions/{id}/turn/{turn_id}` says what became of
+  a turn, `POST /api/sessions/{id}/turn/cancel` stops one, and the session
+  socket takes `turn.cancel` and sends `turn.stopped`.
+  [`docs/architecture.md`](https://github.com/ConversationSimulator/ConversationSimulator/blob/v0.5.1/docs/architecture.md)
+  has the contract, including which failures record nothing.
+- `CONVSIM_FAKE_PACE_MS` slows the test engine down, so that a reply lasts long
+  enough to stop by hand.
+- `CONVSIM_TURN_ORPHAN_GRACE_S` sets how long a reply nobody is waiting for is
+  kept going (10 seconds).
+
+## Upgrade notes
+
+- One database migration, `0022_turn_id_and_output`, runs by itself at the
+  first start. Your conversations, model and settings are kept.
+- Debriefs you already have are not changed. A conversation from an older
+  version is scored as it was before.
+
+## Known limits
+
+- Stopping was tested with the app's test engine, on a real local server and
+  in a browser. It has not yet been timed with a real AI model on each engine. The built-in
+  engine and Ollama both stop writing when the app closes its connection to
+  them, and that is what Stop does.
+- In hands-free voice, a reply that is stopped or fails leaves your words in
+  the box, and listening waits until you send them or clear them.
+
+---
+
 # Conversation Simulator v0.5.0 — Release Notes
 
 > **Minor release (2026-12-29).** Talk through a whole conversation without

@@ -125,10 +125,22 @@ interface VoiceInputProps {
   /** Hands-free was switched on or off, paused or resumed, or lost its microphone. */
   onHandsFreeChange?: (listening: HandsFreeListening) => void
   /**
-   * A typed message the conversation took and could not send, handed back to
-   * go in the text box. A new `id` marks a new hand-back.
+   * A message the conversation took and could not send, handed back to go in
+   * the text box: one queued behind a turn that failed, one whose own turn
+   * failed or was stopped, or one left unsent when the screen was last
+   * closed. A new `id` marks a new hand-back.
    */
   returnedText?: { id: number; text: string } | null
+  /**
+   * A handed-back message the conversation has now sent again itself ("Try
+   * again" on the error card). It comes out of the text box if it is still
+   * there, so it is not sent a second time. A new `id` marks a new one.
+   */
+  withdrawnText?: { id: number; text: string } | null
+  /** What is in the text box, each time it changes. */
+  onBoxText?: (text: string) => void
+  /** A transcript is being checked before it is sent, or no longer is. */
+  onReviewChange?: (open: boolean) => void
 }
 
 export default function VoiceInput({
@@ -148,6 +160,9 @@ export default function VoiceInput({
   counterpartVoiceStopped = false,
   onHandsFreeChange,
   returnedText = null,
+  withdrawnText = null,
+  onBoxText,
+  onReviewChange,
 }: VoiceInputProps) {
   const { t } = useTranslation()
   const [textValue, setTextValue] = useState('')
@@ -554,6 +569,36 @@ export default function VoiceInput({
     setTextValue((typed) => (typed.trim() === '' ? text : `${text} ${typed.trim()}`))
   }, [returnedId])
 
+  // The conversation sent a handed-back message again by itself. If the box
+  // still starts with it, it comes out; anything typed after it stays. A box
+  // the player has since rewritten is theirs and is left alone.
+  const withdrawnId = withdrawnText?.id ?? null
+  const withdrawnTextRef = useRef(withdrawnText)
+  withdrawnTextRef.current = withdrawnText
+  const withdrawnSeenRef = useRef<number | null>(null)
+  useEffect(() => {
+    const withdrawn = withdrawnTextRef.current
+    if (withdrawnId === null || withdrawn === null || withdrawnSeenRef.current === withdrawnId) return
+    withdrawnSeenRef.current = withdrawnId
+    const text = withdrawn.text.trim()
+    if (text === '') return
+    setTextValue((typed) => {
+      const box = typed.trim()
+      if (box === text) return ''
+      return box.startsWith(`${text} `) ? box.slice(text.length + 1) : typed
+    })
+  }, [withdrawnId])
+
+  // The conversation keeps the box's words as a draft when the screen is left
+  // with a turn unanswered, so it is told what is in the box. Only changes
+  // are reported: an empty box at mount is not the player clearing it.
+  const reportedBoxTextRef = useRef('')
+  useEffect(() => {
+    if (textValue === reportedBoxTextRef.current) return
+    reportedBoxTextRef.current = textValue
+    onBoxText?.(textValue)
+  }, [textValue, onBoxText])
+
   // Push-to-talk start and stop.
   const startRecording = useCallback(() => {
     // Notify the parent so it can fade NPC TTS (barge-in) if it is currently playing.
@@ -600,6 +645,13 @@ export default function VoiceInput({
   // The transcript being checked, when the player asked to check their words
   // before they are sent. Hands-free keeps its own, so the loop knows it is waiting.
   const review = isHandsFree ? loop.review : reviewState
+  // While it is open its Escape throws the transcript away, so the screen
+  // must not also take the key to stop a reply.
+  const reviewOpen = review !== null
+  useEffect(() => {
+    onReviewChange?.(reviewOpen)
+    return () => onReviewChange?.(false)
+  }, [reviewOpen, onReviewChange])
 
   function handleReviewConfirm(finalText: string) {
     if (isHandsFree) {

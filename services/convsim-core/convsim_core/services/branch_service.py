@@ -102,7 +102,7 @@ def fork_session(
     max_db_turn_to_copy = 2 * (fork_turn_number - 1)
     turns_to_copy = conn.execute(
         "SELECT turn_number, role, content, emotion, state_delta_json, "
-        "event_flags_json, safety_json, raw_output_json, source_mode, "
+        "event_flags_json, safety_json, raw_output_json, output_json, source_mode, "
         "barged_in, flow_state_after, state_snapshot_json, created_at "
         "FROM turn_session_turns "
         "WHERE session_id = ? AND turn_number <= ? ORDER BY turn_number ASC",
@@ -138,9 +138,9 @@ def fork_session(
                 "INSERT INTO turn_session_turns "
                 "(session_id, turn_number, role, content, emotion, "
                 "state_delta_json, event_flags_json, safety_json, "
-                "raw_output_json, source_mode, barged_in, flow_state_after, "
+                "raw_output_json, output_json, source_mode, barged_in, flow_state_after, "
                 "state_snapshot_json, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         new_session_id,
@@ -152,6 +152,11 @@ def fork_session(
                         t["event_flags_json"],
                         t["safety_json"],
                         t["raw_output_json"],
+                        # The validated turn goes with its row (issue #527), so
+                        # the branch's debrief scores what the parent's would.
+                        # Its turn_id does not: no submit made this copy, and a
+                        # turn id answers for a submit in its own session only.
+                        t["output_json"],
                         t["source_mode"],
                         t["barged_in"],
                         t["flow_state_after"],

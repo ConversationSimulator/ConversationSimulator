@@ -16,6 +16,8 @@ const ERROR_KEYS: Record<string, string> = {
   SAFETY_VIOLATION: 'errors.safetyViolation',
   TURN_LIMIT_EXCEEDED: 'errors.turnLimitExceeded',
   TURN_TIMEOUT: 'errors.turnTimeout',
+  TURN_STOPPED: 'errors.turnStopped',
+  TURN_IN_PROGRESS: 'errors.turnInProgress',
   INTERNAL_ERROR: 'errors.internalError',
   UNAUTHORIZED: 'errors.unauthorized',
 }

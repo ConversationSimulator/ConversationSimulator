@@ -285,6 +285,15 @@ The following preferences are available in **Settings**:
 All preferences are stored locally in the browser's `localStorage` under
 the `convsim.privacy.*` namespace. They are never transmitted.
 
+**An unsent message.** If you leave a conversation while a reply is still
+being written, the reply is stopped and nothing of that turn is saved. The
+message you had sent is kept so that it is back in the reply box when you
+return. It is held in the window's `sessionStorage`
+(`convsim.turnDraft.<session id>`), whatever **Save transcripts** is set to,
+and is removed when you send or clear it, when the conversation ends, and
+when the window closes. It is never written to the database and never
+transmitted.
+
 ---
 
 ## Questions and concerns

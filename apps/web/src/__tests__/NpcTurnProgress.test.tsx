@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, fireEvent } from '@testing-library/react'
 import axe from 'axe-core'
 import NpcTurnProgress, { type NpcTurnProgressProps } from '../components/NpcTurnProgress'
+import { I18nProvider, LOCALE_KEY } from '../i18n'
 
 function renderProgress(elapsedMs: number, estimateMs: number | null, streaming = false) {
   return render(
@@ -563,6 +564,136 @@ describe('NpcTurnProgress', () => {
       const style = screen.getByTestId('npc-turn-progress-fill').getAttribute('style') ?? ''
       expect(style).toContain('transition: none')
       expect(style).not.toMatch(/animation/)
+    })
+  })
+
+  describe('the Stop control (issue #540)', () => {
+    const stop = () => screen.getByRole('button', { name: 'Stop the reply' })
+
+    it('is not there unless the screen can stop the reply', () => {
+      render(<NpcTurnProgress active elapsedMs={1_000} estimateMs={null} />)
+      expect(screen.queryByTestId('npc-turn-stop')).not.toBeInTheDocument()
+      // Focus still rests on the panel, as it did before there was a Stop.
+      expect(document.activeElement).toBe(screen.getByTestId('npc-turn-progress'))
+    })
+
+    it('is shown while the reply is in progress, says which key presses it, and takes the keyboard', () => {
+      const onStop = vi.fn()
+      const { rerender } = render(<NpcTurnProgress active={false} elapsedMs={0} estimateMs={null} onStop={onStop} />)
+      expect(screen.queryByTestId('npc-turn-stop')).not.toBeInTheDocument()
+
+      rerender(<NpcTurnProgress active elapsedMs={0} estimateMs={null} onStop={onStop} />)
+
+      expect(stop()).toHaveTextContent('Stop')
+      expect(stop()).toHaveTextContent('Esc')
+      expect(document.activeElement).toBe(stop())
+      fireEvent.click(stop())
+      expect(onStop).toHaveBeenCalledOnce()
+    })
+
+    it('stays there once the words start coming', () => {
+      render(<NpcTurnProgress active streaming elapsedMs={8_000} estimateMs={30_000} onStop={() => {}} />)
+      expect(stop()).toBeInTheDocument()
+    })
+
+    it('is pressed by Escape from anywhere on the page, once per press', () => {
+      const onStop = vi.fn()
+      render(<NpcTurnProgress active elapsedMs={1_000} estimateMs={null} onStop={onStop} />)
+
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onStop).toHaveBeenCalledTimes(1)
+      // A key held down repeats; it is still one press.
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      // A shortcut that happens to include the key is somebody else's.
+      fireEvent.keyDown(document.body, { key: 'Escape', ctrlKey: true })
+      fireEvent.keyDown(document.body, { key: 'Enter' })
+      expect(onStop).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves alone an Escape some other control has already answered', () => {
+      const onStop = vi.fn()
+      render(
+        <div onKeyDown={(e) => e.preventDefault()}>
+          <input aria-label="elsewhere" />
+          <NpcTurnProgress active elapsedMs={1_000} estimateMs={null} onStop={onStop} />
+        </div>,
+      )
+      fireEvent.keyDown(screen.getByLabelText('elsewhere'), { key: 'Escape' })
+      expect(onStop).not.toHaveBeenCalled()
+    })
+
+    it('gives up the key, and does not take the keyboard, while something else holds Escape', () => {
+      const onStop = vi.fn()
+      const panel = (escapeTaken: boolean) => (
+        <>
+          <input aria-label="transcript" />
+          <NpcTurnProgress active elapsedMs={1_000} estimateMs={null} onStop={onStop} escapeTaken={escapeTaken} />
+        </>
+      )
+      const { rerender } = render(panel(true))
+      const transcript = screen.getByLabelText('transcript')
+      transcript.focus()
+
+      fireEvent.keyDown(transcript, { key: 'Escape' })
+      expect(onStop).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(transcript)
+      // The button itself still works: only the key is spoken for.
+      expect(stop()).toBeInTheDocument()
+
+      // It lets go with the keyboard still somewhere: that is left where it is …
+      rerender(panel(false))
+      expect(document.activeElement).toBe(transcript)
+      fireEvent.keyDown(transcript, { key: 'Escape' })
+      expect(onStop).toHaveBeenCalledTimes(1)
+    })
+
+    it('takes the keyboard when what held Escape leaves it on nothing', () => {
+      const panel = (escapeTaken: boolean) => (
+        <NpcTurnProgress active elapsedMs={1_000} estimateMs={null} onStop={() => {}} escapeTaken={escapeTaken} />
+      )
+      const { rerender } = render(panel(true))
+      expect(document.activeElement).toBe(document.body)
+      rerender(panel(false))
+      expect(document.activeElement).toBe(stop())
+    })
+
+    it('does nothing between turns', () => {
+      const onStop = vi.fn()
+      render(<NpcTurnProgress active={false} elapsedMs={0} estimateMs={null} onStop={onStop} />)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onStop).not.toHaveBeenCalled()
+    })
+
+    it('presses the Stop of the render that is on screen', () => {
+      const first = vi.fn()
+      const second = vi.fn()
+      const { rerender } = render(<NpcTurnProgress active elapsedMs={1_000} estimateMs={null} onStop={first} />)
+      rerender(<NpcTurnProgress active elapsedMs={2_000} estimateMs={null} onStop={second} />)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(first).not.toHaveBeenCalled()
+      expect(second).toHaveBeenCalledOnce()
+    })
+
+    it('is named in the player’s language', () => {
+      localStorage.setItem(LOCALE_KEY, 'de')
+      try {
+        render(
+          <I18nProvider>
+            <NpcTurnProgress active elapsedMs={1_000} estimateMs={null} onStop={() => {}} />
+          </I18nProvider>,
+        )
+        expect(screen.getByRole('button', { name: 'Antwort stoppen' })).toHaveTextContent('Stopp')
+      } finally {
+        localStorage.removeItem(LOCALE_KEY)
+      }
+    })
+
+    it('passes axe with the control in it', async () => {
+      const { container } = render(
+        <NpcTurnProgress active elapsedMs={8_000} estimateMs={30_000} npcName="Dana" onStop={() => {}} />,
+      )
+      const results = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } })
+      expect(results.violations).toEqual([])
     })
   })
 })

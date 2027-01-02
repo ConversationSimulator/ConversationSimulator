@@ -751,3 +751,178 @@ describe('api.connectSession', () => {
     expect(types).toEqual(['session.state', 'npc.token', 'npc.final']);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Turns: one id per message, asking for a turn by its id, and stopping one
+// (issues #541, #540)
+// ---------------------------------------------------------------------------
+
+describe('api — turns', () => {
+  const TURN_ID = '3f0c2a9e-7b1d-4c55-9a10-5a2f6c1d8e77';
+  const sentBody = () => JSON.parse(String(vi.mocked(fetch).mock.calls[0]![1]?.body));
+
+  it('submitTurn sends the message under its id, with a way to drop the request', async () => {
+    mockFetch(200, { session_id: 's1', state: 'PlayerTurnListening', events: [], turn_id: TURN_ID, replayed: false });
+    const abort = new AbortController();
+
+    const result = await api.submitTurn('s1', 'Hello.', true, { turnId: TURN_ID, signal: abort.signal });
+
+    const [url, init] = vi.mocked(fetch).mock.calls[0]!;
+    expect(String(url)).toMatch(/\/sessions\/s1\/turn$/);
+    expect(init?.method).toBe('POST');
+    expect(sentBody()).toEqual({ content: 'Hello.', barged_in: true, turn_id: TURN_ID });
+    expect(init?.signal).toBe(abort.signal);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.turn_id).toBe(TURN_ID);
+      expect(result.data.replayed).toBe(false);
+    }
+  });
+
+  it('submitTurn still works as it did for a caller that has no id to give', async () => {
+    mockFetch(200, { session_id: 's1', state: 'PlayerTurnListening', events: [] });
+
+    await api.submitTurn('s1', 'Hello.');
+
+    expect(sentBody()).toEqual({ content: 'Hello.', barged_in: false });
+    expect(vi.mocked(fetch).mock.calls[0]![1]?.signal).toBeUndefined();
+  });
+
+  it.each([
+    [504, 'TURN_TIMEOUT', 'The AI engine stopped responding partway through its reply.'],
+    [503, 'RUNTIME_UNAVAILABLE', 'The AI engine is not reachable.'],
+    [409, 'TURN_STOPPED', 'The reply was stopped. Nothing was recorded.'],
+    [409, 'TURN_IN_PROGRESS', 'A reply is already being written.'],
+  ])('submitTurn names a %i as %s, and keeps the core’s sentence clean of the code', async (status, code, message) => {
+    mockFetch(status, { error: { code, message } });
+
+    const result = await api.submitTurn('s1', 'Hello.', false, { turnId: TURN_ID });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe('http-error');
+      expect(result.error.status).toBe(status);
+      expect(result.error.code).toBe(code);
+      expect(result.error.message).toBe(message);
+    }
+  });
+
+  it('submitTurn reports a dropped request as a network error, not a crash', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new DOMException('The operation was aborted.', 'AbortError')));
+
+    const result = await api.submitTurn('s1', 'Hello.', false, { turnId: TURN_ID, signal: AbortSignal.abort() });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.kind).toBe('network');
+  });
+
+  it('getTurn asks the session for the turn by its id', async () => {
+    mockFetch(200, { session_id: 's1', turn_id: TURN_ID, status: 'in_flight', response: null });
+
+    const result = await api.getTurn('s1', TURN_ID);
+
+    const [url, init] = vi.mocked(fetch).mock.calls[0]!;
+    expect(String(url)).toMatch(new RegExp(`/sessions/s1/turn/${TURN_ID}$`));
+    expect(init?.method).toBe('GET');
+    expect(init?.body).toBeUndefined();
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.status).toBe('in_flight');
+      expect(result.data.response).toBeNull();
+    }
+  });
+
+  it('getTurn hands back the stored result of a turn that was saved', async () => {
+    const response = { session_id: 's1', state: 'PlayerTurnListening', events: [], turn_id: TURN_ID, replayed: true };
+    mockFetch(200, { session_id: 's1', turn_id: TURN_ID, status: 'committed', response });
+
+    const result = await api.getTurn('s1', TURN_ID);
+
+    expect(result.ok && result.data.response).toEqual(response);
+  });
+
+  it('getTurn reports a core that has no such question with its status', async () => {
+    mockFetch(404, { detail: 'Not Found' });
+
+    const result = await api.getTurn('s1', TURN_ID);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.kind).toBe('http-error');
+      expect(result.error.status).toBe(404);
+      expect(result.error.code).toBeUndefined();
+    }
+  });
+
+  it('cancelTurn names the turn, and is sent so that it outlives the page', async () => {
+    mockFetch(200, { session_id: 's1', cancelled: true, state: 'PlayerTurnListening' });
+
+    const result = await api.cancelTurn('s1', TURN_ID);
+
+    const [url, init] = vi.mocked(fetch).mock.calls[0]!;
+    expect(String(url)).toMatch(/\/sessions\/s1\/turn\/cancel$/);
+    expect(init?.method).toBe('POST');
+    expect(init?.keepalive).toBe(true);
+    expect(sentBody()).toEqual({ turn_id: TURN_ID });
+    expect(result.ok && result.data.cancelled).toBe(true);
+  });
+
+  it('cancelTurn with no id stops whatever reply is being written', async () => {
+    mockFetch(200, { session_id: 's1', cancelled: false, state: 'PlayerTurnListening' });
+
+    await api.cancelTurn('s1');
+
+    expect(sentBody()).toEqual({});
+  });
+});
+
+describe('api.connectSession — stopping a reply on the socket (issue #540)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function socketWith(readyState: number) {
+    const { instances } = setupMockWebSocket();
+    const conn = api.connectSession('sess-test', () => {});
+    const send = vi.fn();
+    Object.assign(instances[0]!, { readyState, send });
+    return { conn, send };
+  }
+
+  it('sends turn.cancel with the turn’s id on an open socket', () => {
+    const { conn, send } = socketWith(1);
+
+    expect(conn.cancelTurn('turn-0001-abcd')).toBe(true);
+
+    expect(send).toHaveBeenCalledOnce();
+    expect(JSON.parse(send.mock.calls[0]![0] as string)).toEqual({ type: 'turn.cancel', turn_id: 'turn-0001-abcd' });
+  });
+
+  it('sends turn.cancel with no id for whatever reply is being written', () => {
+    const { conn, send } = socketWith(1);
+
+    expect(conn.cancelTurn()).toBe(true);
+
+    expect(JSON.parse(send.mock.calls[0]![0] as string)).toEqual({ type: 'turn.cancel' });
+  });
+
+  it.each([
+    ['still connecting', 0],
+    ['closing', 2],
+    ['closed', 3],
+  ])('sends nothing on a socket that is %s, and says so', (_state, readyState) => {
+    const { conn, send } = socketWith(readyState);
+
+    expect(conn.cancelTurn('turn-0001-abcd')).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('says so, and does not throw, when the socket refuses the message', () => {
+    const { conn, send } = socketWith(1);
+    send.mockImplementation(() => {
+      throw new Error('socket is gone');
+    });
+
+    expect(conn.cancelTurn('turn-0001-abcd')).toBe(false);
+  });
+});

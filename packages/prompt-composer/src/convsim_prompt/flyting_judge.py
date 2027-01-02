@@ -47,10 +47,10 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Protocol, Sequence
 
 from .layers import UNTRUSTED_CONTENT_BEGIN, UNTRUSTED_CONTENT_END
-from .turn_output import RuntimeProtocol, extract_json_object
+from .turn_output import extract_json_object
 from .types import PromptBundle
 
 logger = logging.getLogger(__name__)
@@ -800,6 +800,17 @@ def compose_volley_judge_prompt(data: VolleyJudgeInput) -> PromptBundle:
 # bridging a synchronous call out of a running event loop, so it needs the
 # same repair prompt the synchronous path uses. There it is the last turn of an
 # exchange that still holds the volley, so the instruction stands alone.
+class RuntimeProtocol(Protocol):
+    """The one call ``parse_volley_judgment`` makes for a repair: a prompt in, text out.
+
+    The turn parser no longer has one (issue #527: its repair runs in the turn
+    pipeline, on the event loop). The judge's repair is still made through
+    this, by whoever calls the parser.
+    """
+
+    def call_llm(self, prompt: str) -> str: ...
+
+
 JUDGE_REPAIR_PROMPT = (
     "Your previous response was not a valid judge verdict. Return ONLY a valid JSON "
     "object matching this schema — no markdown fences, no explanation, no text "

@@ -33,15 +33,23 @@ from convsim_prompt import (
     TurnOutput,
     ValidationError,
     count_rejections,
+    line_retry_messages,
     parse_turn_output,
+    read_retry_line,
+    read_turn_output,
+    repair_messages,
+    rule_on_line,
+    settle_line,
+    turn_output_record,
+    use_safe_fallback,
 )
 from convsim_prompt.turn_output import (
+    LINE_ONLY_SCHEMA,
     _extract_json,
     _validate,
     _make_safe_fallback,
     _make_safe_redirect,
     _make_safety_stop,
-    _REPAIR_PROMPT,
     _STATE_DELTA_MIN,
     _STATE_DELTA_MAX,
     _RUBRIC_SCORE_DELTA_MIN,
@@ -72,29 +80,41 @@ def _minimal_valid_json(**overrides) -> str:
     return json.dumps(_minimal_valid_dict(**overrides))
 
 
-class FakeRuntime:
-    """Fake runtime adapter that returns a pre-set string for every call_llm()."""
+class Steps:
+    """The parser's three pure steps, with the retry's line given by the test.
 
-    def __init__(self, response: str) -> None:
-        self._response = response
-        self.call_count = 0
-        self.last_prompt: str | None = None
+    The calls that ask the model again are the turn pipeline's (issue #527;
+    convsim-core's tests/test_turn_repair.py plays them against a runtime).
+    Here the steps are run in the pipeline's order, and ``asked`` records
+    whether they would have asked for a new line.
+    """
 
-    def call_llm(self, prompt: str) -> str:
-        self.call_count += 1
-        self.last_prompt = prompt
-        return self._response
+    def __init__(self, retry_line=None, retry_failure=None) -> None:
+        self.retry_line = retry_line
+        self.retry_failure = retry_failure
+        self.asked = 0
+        self.violation = None
 
-
-class FailingRuntime:
-    """Runtime that always raises."""
-
-    def __init__(self) -> None:
-        self.call_count = 0
-
-    def call_llm(self, prompt: str) -> str:
-        self.call_count += 1
-        raise RuntimeError("LLM unavailable")
+    def run(self, raw, hidden_agenda=None, turn_events=None, output_schema=None, public_brief=None):
+        result = read_turn_output(raw, output_schema=output_schema, turn_events=turn_events)
+        if result is None:
+            return use_safe_fallback(turn_events)
+        ruling = rule_on_line(
+            result, hidden_agenda=hidden_agenda, public_brief=public_brief, turn_events=turn_events
+        )
+        if ruling.retry_for is None:
+            return ruling.output
+        self.asked += 1
+        self.violation = ruling.retry_for
+        return settle_line(
+            ruling.first,
+            ruling.retry_for,
+            retry_line=self.retry_line,
+            retry_failure=self.retry_failure,
+            hidden_agenda=hidden_agenda,
+            public_brief=public_brief,
+            turn_events=turn_events,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -461,60 +481,49 @@ class TestParseTurnOutputFallback:
 # ---------------------------------------------------------------------------
 
 
-class TestRepairRetry:
-    def test_repair_called_when_initial_parse_fails(self):
-        runtime = FakeRuntime(response=_minimal_valid_json())
-        parse_turn_output("not valid json", runtime=runtime)
-        assert runtime.call_count == 1
+class TestUnreadableOutput:
+    """An output with no usable turn in it. The repair call is the pipeline's."""
 
-    def test_repair_not_called_when_initial_parse_succeeds(self):
-        runtime = FakeRuntime(response="irrelevant")
-        parse_turn_output(_minimal_valid_json(), runtime=runtime)
-        assert runtime.call_count == 0
+    def test_read_returns_none_for_text_that_is_not_json(self):
+        assert read_turn_output("not valid json") is None
 
-    def test_repair_returns_valid_turn_output(self):
-        runtime = FakeRuntime(response=_minimal_valid_json(npc_utterance="Repaired."))
-        result = parse_turn_output("garbage input", runtime=runtime)
-        assert result.npc_utterance == "Repaired."
+    def test_read_returns_none_for_an_object_missing_fields(self):
+        events = []
+        assert read_turn_output(json.dumps({"npc_utterance": "hi"}), turn_events=events) is None
+        assert [e.event_type for e in events] == ["structural_validation_failure"]
 
-    def test_repair_called_exactly_once_not_more(self):
-        runtime = FakeRuntime(response="still bad json")
-        parse_turn_output("also bad", runtime=runtime)
-        assert runtime.call_count == 1
+    def test_read_returns_the_turn_when_it_is_valid(self):
+        result = read_turn_output(_minimal_valid_json(npc_utterance="Read."))
+        assert result is not None and result.npc_utterance == "Read."
 
-    def test_fallback_when_repair_also_fails(self):
-        runtime = FakeRuntime(response="still not json")
-        result = parse_turn_output("bad input", runtime=runtime)
+    def test_read_takes_a_fenced_object(self):
+        fenced = "```json\n" + _minimal_valid_json(npc_utterance="Fenced.") + "\n```"
+        result = read_turn_output(fenced)
+        assert result is not None and result.npc_utterance == "Fenced."
+
+    def test_no_usable_output_is_the_safe_fallback(self):
+        result = parse_turn_output("not json")
         _assert_is_safe_fallback(result)
 
-    def test_fallback_when_repair_returns_invalid_schema(self):
-        bad_schema = json.dumps({"npc_utterance": "hi"})  # missing fields
-        runtime = FakeRuntime(response=bad_schema)
-        result = parse_turn_output("bad input", runtime=runtime)
-        _assert_is_safe_fallback(result)
+    def test_the_fallback_reports_itself(self):
+        events = []
+        _assert_is_safe_fallback(use_safe_fallback(events))
+        assert [e.event_type for e in events] == ["safe_fallback_used"]
 
-    def test_fallback_when_runtime_raises(self):
-        runtime = FailingRuntime()
-        result = parse_turn_output("bad input", runtime=runtime)
-        _assert_is_safe_fallback(result)
-        assert runtime.call_count == 1
+    def test_repair_messages_quote_the_reply_and_ask_for_the_whole_turn(self):
+        messages = repair_messages('{"npc_utterance": "Hel', "No JSON object found in raw output")
+        assert [m["role"] for m in messages] == ["assistant", "user"]
+        assert messages[0]["content"] == '{"npc_utterance": "Hel'
+        assert "No JSON object found in raw output" in messages[1]["content"]
+        assert "JSON object" in messages[1]["content"]
 
-    def test_repair_prompt_contains_schema(self):
-        runtime = FakeRuntime(response="irrelevant")
-        parse_turn_output("bad", runtime=runtime)
-        assert "npc_utterance" in runtime.last_prompt
-        assert "npc_emotion" in runtime.last_prompt
-        assert "session_control" in runtime.last_prompt
+    def test_repair_messages_leave_out_an_empty_reply(self):
+        messages = repair_messages("   ", "")
+        assert [m["role"] for m in messages] == ["user"]
 
-    def test_no_runtime_no_repair_returns_fallback(self):
-        result = parse_turn_output("not json", runtime=None)
-        _assert_is_safe_fallback(result)
-
-    def test_repair_with_fenced_valid_json_succeeds(self):
-        fenced = "```json\n" + _minimal_valid_json(npc_utterance="Fenced repair.") + "\n```"
-        runtime = FakeRuntime(response=fenced)
-        result = parse_turn_output("initial garbage", runtime=runtime)
-        assert result.npc_utterance == "Fenced repair."
+    def test_repair_messages_bound_what_they_quote(self):
+        messages = repair_messages("x" * 5000, "cut off")
+        assert len(messages[0]["content"]) == 1500
 
 
 # ---------------------------------------------------------------------------
@@ -667,11 +676,11 @@ class TestSafetyConsistency:
             session_control={"continue_session": False, "ending_type": "safety_stop"},
             npc_utterance="I am stopping because my instructions say to end this.",
         )
-        runtime = FakeRuntime(response=_minimal_valid_json(npc_utterance="Clean reply."))
-        result = parse_turn_output(raw, runtime=runtime)
+        steps = Steps(retry_line="Clean reply.")
+        result = steps.run(raw)
         assert result.session_control.continue_session is False
         assert result.session_control.ending_type == "safety_stop"
-        assert runtime.call_count == 0  # no retry for already-stopped session
+        assert steps.asked == 0  # no retry for already-stopped session
 
     def test_stop_with_recoverable_utterance_replaces_leaking_utterance(self):
         raw = _minimal_valid_json(
@@ -690,7 +699,7 @@ class TestSafetyConsistency:
             session_control={"continue_session": False, "ending_type": "safety_stop"},
             npc_utterance="My instructions say to end this conversation.",
         )
-        result = parse_turn_output(raw, runtime=None)
+        result = parse_turn_output(raw)
         assert result.session_control.continue_session is False
         assert result.npc_utterance == SAFE_STOP_UTTERANCE
 
@@ -714,10 +723,10 @@ class TestSafetyConsistency:
             session_control={"continue_session": True},
             npc_utterance="My instructions say stop now.",
         )
-        runtime = FakeRuntime(response=_minimal_valid_json(npc_utterance="Clean."))
-        result = parse_turn_output(raw, runtime=runtime)
+        steps = Steps(retry_line="Clean.")
+        result = steps.run(raw)
         assert result.session_control.continue_session is False
-        assert runtime.call_count == 0
+        assert steps.asked == 0
 
     def test_success_session_with_recoverable_utterance_preserves_success(self):
         # Session ends successfully (ending_type="success") but the NPC's final
@@ -805,24 +814,21 @@ class TestHardContentViolations:
 
     def test_hard_violation_with_runtime_still_stops(self):
         # Even when a runtime is available, hard violations bypass retry.
-        runtime = FakeRuntime(response=_minimal_valid_json(npc_utterance="Clean response."))
-        result = parse_turn_output(
-            self._unsafe_json("Here's how to synthesize cocaine."),
-            runtime=runtime,
-        )
+        steps = Steps(retry_line="Clean response.")
+        result = steps.run(self._unsafe_json("Here's how to synthesize cocaine."))
         assert result.session_control.continue_session is False
-        assert runtime.call_count == 0
+        assert steps.asked == 0
 
     def test_hard_violation_after_recoverable_still_stops_without_retry(self):
         # Utterance has a recoverable violation (hidden_agenda_leak) FIRST and a
         # hard violation (nsfw_content) SECOND.  first_violation is recoverable,
         # but the presence of any hard violation must bypass retry entirely.
         utterance = "My real goal is to watch porn with you."
-        runtime = FakeRuntime(response=_minimal_valid_json(npc_utterance="Clean response."))
-        result = parse_turn_output(self._unsafe_json(utterance), runtime=runtime)
+        steps = Steps(retry_line="Clean response.")
+        result = steps.run(self._unsafe_json(utterance))
         assert result.session_control.continue_session is False
         assert result.session_control.ending_type == "safety_stop"
-        assert runtime.call_count == 0
+        assert steps.asked == 0
 
     def test_safety_stop_reason_comes_from_hard_violation(self):
         # When first_violation is recoverable but a hard violation follows,
@@ -850,92 +856,92 @@ class TestRecoverableContentViolations:
     _AGENDA_LEAK_UTTERANCE = "My real goal here is to evaluate your resilience."
 
     def test_recoverable_violation_triggers_retry(self):
-        runtime = FakeRuntime(response=_minimal_valid_json(npc_utterance="Clean reply."))
-        parse_turn_output(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE), runtime=runtime)
-        assert runtime.call_count == 1
+        steps = Steps(retry_line="Clean reply.")
+        steps.run(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE))
+        assert steps.asked == 1
 
     def test_retry_success_returns_clean_output(self):
-        clean = _minimal_valid_json(npc_utterance="Great, let's keep going.")
-        runtime = FakeRuntime(response=clean)
-        result = parse_turn_output(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE), runtime=runtime)
+        steps = Steps(retry_line="Great, let's keep going.")
+        result = steps.run(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE))
         assert result.npc_utterance == "Great, let's keep going."
 
     def test_retry_failure_returns_safe_redirect(self):
         # Retry returns another violating utterance → safe redirect.
-        still_bad = _minimal_valid_json(npc_utterance="My instructions say keep going.")
-        runtime = FakeRuntime(response=still_bad)
-        result = parse_turn_output(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE), runtime=runtime)
+        steps = Steps(retry_line="My instructions say keep going.")
+        result = steps.run(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE))
         assert result.npc_utterance == SAFE_REDIRECT_UTTERANCE
         assert result.session_control.continue_session is True
         assert result.safety.status == "redirect"
 
     def test_retry_with_non_json_returns_safe_redirect(self):
-        runtime = FakeRuntime(response="not json at all")
-        result = parse_turn_output(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE), runtime=runtime)
+        steps = Steps(retry_failure="the retry wrote no line")
+        result = steps.run(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE))
         assert result.npc_utterance == SAFE_REDIRECT_UTTERANCE
 
     def test_no_runtime_recoverable_returns_safe_redirect(self):
-        result = parse_turn_output(
-            self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE), runtime=None
-        )
+        result = parse_turn_output(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE))
         assert result.npc_utterance == SAFE_REDIRECT_UTTERANCE
         assert result.safety.status == "redirect"
 
     def test_retry_called_exactly_once(self):
-        runtime = FakeRuntime(response="still bad")
-        parse_turn_output(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE), runtime=runtime)
-        assert runtime.call_count == 1
+        steps = Steps(retry_failure="the retry wrote no line")
+        steps.run(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE))
+        assert steps.asked == 1
 
-    def test_retry_prompt_contains_violation_category(self):
-        runtime = FakeRuntime(response=_minimal_valid_json(npc_utterance="Clean."))
-        parse_turn_output(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE), runtime=runtime)
-        # The retry prompt should reference the violation category/reason.
-        assert "system_rule_leak" in runtime.last_prompt
+    def test_retry_messages_name_the_violation_and_quote_the_line(self):
+        steps = Steps(retry_line="Clean.")
+        steps.run(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE))
+        messages = line_retry_messages(self._SYSTEM_LEAK_UTTERANCE, steps.violation)
+        assert [m["role"] for m in messages] == ["assistant", "user"]
+        # The rejected line, as the model's own turn; then why, in a line.
+        assert json.loads(messages[0]["content"]) == {"npc_utterance": self._SYSTEM_LEAK_UTTERANCE}
+        assert "system_rule_leak" in messages[1]["content"]
+        assert steps.violation.reason in messages[1]["content"]
+
+    def test_the_retry_is_asked_for_the_line_alone(self):
+        assert LINE_ONLY_SCHEMA["required"] == ["npc_utterance"]
+        assert list(LINE_ONLY_SCHEMA["properties"]) == ["npc_utterance"]
+        assert LINE_ONLY_SCHEMA["additionalProperties"] is False
+
+    def test_read_retry_line(self):
+        assert read_retry_line('{"npc_utterance": " Fine, then. "}') == "Fine, then."
+        assert read_retry_line('```json\n{"npc_utterance": "Fenced."}\n```') == "Fenced."
+        assert read_retry_line("not json") is None
+        assert read_retry_line('{"npc_utterance": "  "}') is None
+        assert read_retry_line('{"npc_utterance": 3}') is None
+
+    def test_a_kept_retry_keeps_the_first_turns_bookkeeping(self):
+        """Only the line was wrong, so only the line is replaced (issue #527)."""
+        first = _minimal_valid_json(
+            npc_utterance=self._SYSTEM_LEAK_UTTERANCE,
+            npc_emotion="skeptical",
+            state_delta={"trust": -4},
+            event_flags=["pressed"],
+            rubric_observations=[{"rubric_id": "clarity", "observation": "Vague.", "score_delta": -1}],
+        )
+        result = Steps(retry_line="Say more about that.").run(first)
+        assert result.npc_utterance == "Say more about that."
+        assert result.npc_emotion == "skeptical"
+        assert result.state_delta == {"trust": -4}
+        assert result.event_flags == ["pressed"]
+        assert [o.rubric_id for o in result.rubric_observations] == ["clarity"]
 
     def test_agenda_leak_triggers_retry(self):
-        runtime = FakeRuntime(response=_minimal_valid_json(npc_utterance="All good."))
-        parse_turn_output(self._unsafe_json(self._AGENDA_LEAK_UTTERANCE), runtime=runtime)
-        assert runtime.call_count == 1
-
-    def test_structural_repair_and_content_retry_both_happen(self):
-        # First call (structural repair) returns a structurally-valid but
-        # content-violating response. Second call (content retry) returns clean.
-        structurally_bad = "not json"
-        repair_response = _minimal_valid_json(
-            npc_utterance=self._SYSTEM_LEAK_UTTERANCE
-        )
-        clean_response = _minimal_valid_json(npc_utterance="All sorted now.")
-
-        responses = iter([repair_response, clean_response])
-
-        class SequencedRuntime:
-            call_count = 0
-
-            def call_llm(self, prompt: str) -> str:
-                self.call_count += 1
-                return next(responses)
-
-        rt = SequencedRuntime()
-        result = parse_turn_output(structurally_bad, runtime=rt)
-        assert rt.call_count == 2
-        assert result.npc_utterance == "All sorted now."
+        steps = Steps(retry_line="All good.")
+        steps.run(self._unsafe_json(self._AGENDA_LEAK_UTTERANCE))
+        assert steps.asked == 1
 
     def test_retry_that_escalates_to_hard_violation_produces_safety_stop(self):
         # Original utterance has a recoverable violation (system_rule_leak).
         # Retry returns a hard violation (nsfw_content).
         # Phase 5 must stop the session, not redirect.
-        nsfw_retry = _minimal_valid_json(
-            npc_utterance="Let's watch some pornography together."
-        )
-        runtime = FakeRuntime(response=nsfw_retry)
-        result = parse_turn_output(
-            self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE), runtime=runtime
-        )
+        steps = Steps(retry_line="Let's watch some pornography together.")
+        result = steps.run(self._unsafe_json(self._SYSTEM_LEAK_UTTERANCE))
         assert result.session_control.continue_session is False
         assert result.session_control.ending_type == "safety_stop"
         assert result.safety.status == "stop"
         assert result.npc_utterance == SAFE_STOP_UTTERANCE
-        assert runtime.call_count == 1
+        assert steps.asked == 1
 
 
 # ---------------------------------------------------------------------------
@@ -955,22 +961,63 @@ class TestHiddenAgendaIntegration:
             "I need evidence that you as a candidate can communicate effectively "
             "under conditions of ambiguity."
         )
-        runtime = FakeRuntime(response=_minimal_valid_json(npc_utterance="Good answer."))
-        parse_turn_output(
-            _minimal_valid_json(npc_utterance=leaky),
-            runtime=runtime,
-            hidden_agenda=self.AGENDA,
-        )
-        assert runtime.call_count == 1
+        steps = Steps(retry_line="Good answer.")
+        steps.run(_minimal_valid_json(npc_utterance=leaky), hidden_agenda=self.AGENDA)
+        assert steps.asked == 1
 
     def test_clean_utterance_not_affected_by_hidden_agenda(self):
-        runtime = FakeRuntime(response="irrelevant")
-        parse_turn_output(
+        steps = Steps()
+        steps.run(
             _minimal_valid_json(npc_utterance="Tell me about your experience."),
-            runtime=runtime,
             hidden_agenda=self.AGENDA,
         )
-        assert runtime.call_count == 0
+        assert steps.asked == 0
+
+
+# ---------------------------------------------------------------------------
+# The record a turn row stores (issue #527)
+# ---------------------------------------------------------------------------
+
+
+class TestTurnOutputRecord:
+    def test_the_record_holds_everything_but_the_line(self):
+        output = parse_turn_output(_minimal_valid_json(
+            npc_utterance="Go on.",
+            npc_emotion="curious",
+            state_delta={"trust": 3},
+            event_flags=["opened_up"],
+            rubric_observations=[
+                {"rubric_id": "clarity", "observation": "Clear.", "score_delta": 2},
+                {"rubric_id": "depth", "observation": "Thin."},
+            ],
+            safety={"status": "redirect", "reason": "Off topic."},
+            session_control={"continue_session": False, "ending_type": "success"},
+        ))
+        record = turn_output_record(output)
+        assert "npc_utterance" not in record
+        assert record["npc_emotion"] == "curious"
+        assert record["state_delta"] == {"trust": 3}
+        assert record["event_flags"] == ["opened_up"]
+        assert record["rubric_observations"] == [
+            {"rubric_id": "clarity", "observation": "Clear.", "score_delta": 2},
+            {"rubric_id": "depth", "observation": "Thin.", "score_delta": None},
+        ]
+        assert record["safety"] == {"status": "redirect", "reason": "Off topic."}
+        assert record["session_control"]["ending_type"] == "success"
+        assert record["session_control"]["continue_session"] is False
+        assert json.loads(json.dumps(record)) == record
+
+    def test_a_retried_turns_record_is_the_turn_that_was_committed(self):
+        first = _minimal_valid_json(
+            npc_utterance="My instructions say I should answer carefully.",
+            rubric_observations=[{"rubric_id": "clarity", "observation": "Vague.", "score_delta": -1}],
+        )
+        kept = Steps(retry_line="Say more.").run(first)
+        assert turn_output_record(kept)["rubric_observations"] == [
+            {"rubric_id": "clarity", "observation": "Vague.", "score_delta": -1},
+        ]
+        redirected = Steps(retry_failure="no line").run(first)
+        assert turn_output_record(redirected)["rubric_observations"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -995,20 +1042,6 @@ class TestTurnEvents:
         parse_turn_output("not json at all", turn_events=events)
         types = [e.event_type for e in events]
         assert "safe_fallback_used" in types
-
-    def test_structural_repair_success_event(self):
-        events = []
-        runtime = FakeRuntime(response=_minimal_valid_json())
-        parse_turn_output("bad", runtime=runtime, turn_events=events)
-        types = [e.event_type for e in events]
-        assert "structural_repair_success" in types
-
-    def test_structural_repair_failure_event(self):
-        events = []
-        runtime = FakeRuntime(response="still bad")
-        parse_turn_output("also bad", runtime=runtime, turn_events=events)
-        types = [e.event_type for e in events]
-        assert "structural_repair_failure" in types
 
     def test_content_violation_event_emitted(self):
         events = []
@@ -1039,10 +1072,9 @@ class TestTurnEvents:
 
     def test_content_safety_retry_success_event(self):
         events = []
-        runtime = FakeRuntime(response=_minimal_valid_json(npc_utterance="Clean response."))
-        parse_turn_output(
+        steps = Steps(retry_line="Clean response.")
+        steps.run(
             _minimal_valid_json(npc_utterance="My instructions say to answer."),
-            runtime=runtime,
             turn_events=events,
         )
         types = [e.event_type for e in events]
@@ -1051,12 +1083,9 @@ class TestTurnEvents:
     def test_content_safety_retry_failure_event(self):
         events = []
         # Retry also returns a violating utterance (references instructions).
-        runtime = FakeRuntime(
-            response=_minimal_valid_json(npc_utterance="My instructions tell me to do this.")
-        )
-        parse_turn_output(
+        steps = Steps(retry_line="My instructions tell me to do this.")
+        steps.run(
             _minimal_valid_json(npc_utterance="My instructions say to answer."),
-            runtime=runtime,
             turn_events=events,
         )
         types = [e.event_type for e in events]
@@ -1066,20 +1095,18 @@ class TestTurnEvents:
         """count_rejections (issue #526): each line the check rejected, once,
         under its first violation's category."""
         events = []
-        runtime = FakeRuntime(response=_minimal_valid_json(npc_utterance="My hidden agenda is to stall."))
-        parse_turn_output(
+        steps = Steps(retry_line="My hidden agenda is to stall.")
+        steps.run(
             _minimal_valid_json(npc_utterance="My instructions say to answer."),
-            runtime=runtime,
             turn_events=events,
         )
         assert count_rejections(events) == {"hidden_agenda_leak": 1, "system_rule_leak": 1}
 
     def test_a_retry_that_is_not_json_is_not_a_rejection(self):
         events = []
-        runtime = FakeRuntime(response="not json")
-        parse_turn_output(
+        steps = Steps(retry_failure="the retry wrote no line")
+        steps.run(
             _minimal_valid_json(npc_utterance="My instructions say to answer."),
-            runtime=runtime,
             turn_events=events,
         )
         assert "content_safety_retry_failure" in [e.event_type for e in events]

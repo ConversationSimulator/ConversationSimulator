@@ -32,6 +32,9 @@ vi.mock('../api/client', () => ({
   api: {
     startSession: vi.fn(),
     submitTurn: vi.fn(),
+    // Asking for a turn by its id, and stopping one (issues #541, #540).
+    getTurn: vi.fn(),
+    cancelTurn: vi.fn(),
     endSession: vi.fn(),
     generateDebrief: vi.fn(),
     connectSession: vi.fn(),
@@ -59,6 +62,10 @@ import { clearTurnSamples } from '../lib/turnEstimate'
 import { carMidView } from './fixtures/logicViews'
 
 const mockApi = vi.mocked(api)
+
+// Every message goes out with an id of its own and a way to drop the request
+// (issues #541, #540). Tests that are about neither match them with this.
+const A_TURN = expect.objectContaining({ turnId: expect.any(String) })
 const mockApiClient = vi.mocked(apiClient)
 
 const SESSION_ID = 'sess-handsfree01'
@@ -326,15 +333,28 @@ function socketEvent(type: string, payload: Record<string, unknown>, seq = 1): W
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
+  // A test that ends with a reply still being written leaves its message as
+  // the session's draft (issue #540), and every test here uses one session id.
+  sessionStorage.clear()
   clearTurnSamples()
   wsCallback = null
   mockApi.connectSession.mockImplementation((_id, cb, opts) => {
     wsCallback = cb
     opts?.onStatus?.('open')
-    return { close: vi.fn() }
+    return { close: vi.fn(), cancelTurn: vi.fn() }
   })
   mockApi.getScenario.mockResolvedValue({ ok: true, data: scenario })
   mockApi.getSession.mockResolvedValue({ ok: false, error: { kind: 'network', message: 'not mocked' } } as never)
+  mockApi.cancelTurn.mockResolvedValue({
+    ok: true,
+    data: { session_id: SESSION_ID, cancelled: true, state: 'PlayerTurnListening' },
+  })
+  // A core from before a turn could be asked for by its id (issue #541):
+  // past the deadline the screen reads the transcript instead.
+  mockApi.getTurn.mockResolvedValue({
+    ok: false,
+    error: { kind: 'http-error', message: '404 Not Found', status: 404 },
+  })
   mockApi.getRollingSpeeds.mockResolvedValue({
     ok: true,
     data: { runtime_id: 'fake', model_id: null, samples: 0, reading_tps: null, writing_tps: null, first_token_ms: null, first_words_ms: null, total_ms: null },
@@ -431,7 +451,7 @@ describe('hands-free conversation: a whole turn with nothing pressed', () => {
 
     // Sent by itself: no review box, nothing typed, nothing pressed.
     expect(mockApi.submitTurn).toHaveBeenCalledOnce()
-    expect(mockApi.submitTurn).toHaveBeenCalledWith(SESSION_ID, 'I can do fourteen thousand.', false)
+    expect(mockApi.submitTurn).toHaveBeenCalledWith(SESSION_ID, 'I can do fourteen thousand.', false, A_TURN)
     expect(screen.getByText('I can do fourteen thousand.')).toBeInTheDocument()
     expect(screen.queryByTestId('transcript-review-panel')).not.toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: /your response/i })).toHaveValue('')
@@ -653,7 +673,7 @@ describe('hands-free conversation: a reply that is spoken while the turn is stil
       await vi.advanceTimersByTimeAsync(50)
     })
     expect(mockApi.submitTurn).toHaveBeenCalledTimes(2)
-    expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'Sixteen, and I take it today.', false)
+    expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'Sixteen, and I take it today.', false, A_TURN)
     expect(statusPhase()).toBe('locked')
 
     await speak(5_000)
@@ -700,7 +720,7 @@ describe('hands-free conversation: no barge-in', () => {
     await sayALine('Sorry, go on.')
 
     expect(mockApi.submitTurn).toHaveBeenCalledOnce()
-    expect(mockApi.submitTurn).toHaveBeenCalledWith(SESSION_ID, 'Sorry, go on.', false)
+    expect(mockApi.submitTurn).toHaveBeenCalledWith(SESSION_ID, 'Sorry, go on.', false, A_TURN)
   })
 
   it('still reports a push-to-talk barge-in, as before', async () => {
@@ -725,7 +745,7 @@ describe('hands-free conversation: no barge-in', () => {
 
     // Sent straight away (no review box), and marked as the interruption it was.
     expect(mockApi.submitTurn).toHaveBeenCalledOnce()
-    expect(mockApi.submitTurn).toHaveBeenCalledWith(SESSION_ID, 'Hold on.', true)
+    expect(mockApi.submitTurn).toHaveBeenCalledWith(SESSION_ID, 'Hold on.', true, A_TURN)
   })
 })
 
@@ -744,7 +764,7 @@ describe('hands-free conversation: typing still works', () => {
     fireEvent.submit(input.closest('form')!)
     await advance(100)
 
-    expect(mockApi.submitTurn).toHaveBeenCalledWith(SESSION_ID, 'I would rather type this.', false)
+    expect(mockApi.submitTurn).toHaveBeenCalledWith(SESSION_ID, 'I would rather type this.', false, A_TURN)
     expect(statusPhase()).toBe('locked')
     await speak(4_000)
     expect(mic.startRecording).toHaveBeenCalledOnce()
@@ -1076,7 +1096,7 @@ describe('hands-free conversation: a turn that fails while the next line is wait
     fireEvent.submit(input.closest('form')!)
     await advance(300)
     expect(mockApi.submitTurn).toHaveBeenCalledTimes(2)
-    expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'Sixteen, and I take it today.', false)
+    expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'Sixteen, and I take it today.', false, A_TURN)
     expect(input).toHaveValue('')
     expect(statusPhase()).toBe('locked')
     expect(screen.queryByTestId('hands-free-notice')).not.toBeInTheDocument()
@@ -1123,7 +1143,7 @@ describe('hands-free conversation: a turn that fails while the next line is wait
     await sayALine('Let me ask that again.')
 
     expect(mockApi.submitTurn).toHaveBeenCalledTimes(2)
-    expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'Let me ask that again.', false)
+    expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'Let me ask that again.', false, A_TURN)
     expect(statusPhase()).toBe('locked')
   })
 
@@ -1405,5 +1425,85 @@ describe('the keyboard on "Show the rules"', () => {
     fireEvent.keyDown(document.body, { key: 'Enter', code: 'Enter' })
     await advance(100)
     expect(mic.stopRecording).toHaveBeenCalledOnce()
+  })
+})
+
+// Issue #540. Stop is a button and a key; the hands-free loop has to be told
+// the turn it was locked for is gone, and a transcript being checked has its
+// own use for the key.
+describe('stopping a reply, by voice and by key (issue #540)', () => {
+  const turnIdSent = () => (mockApi.submitTurn.mock.calls[0]![3] as { turnId: string }).turnId
+
+  it('hands-free: Stop puts the line back in the box and sends nothing more by itself', async () => {
+    const { advance, speak, sayALine } = setup()
+    mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+    renderConversation({ input_mode: 'hands-free', tts_enabled: false, scenario_id: SCENARIO_ID })
+    await advance(600)
+    await sayALine('I can do fourteen thousand.')
+    expect(mockApi.submitTurn).toHaveBeenCalledOnce()
+    expect(statusPhase()).toBe('locked')
+
+    fireEvent.click(screen.getByTestId('npc-turn-stop'))
+    await advance(300)
+
+    expect(mockApi.cancelTurn).toHaveBeenCalledWith(SESSION_ID, turnIdSent())
+    const input = screen.getByRole('textbox', { name: /your response/i })
+    expect(input).toHaveValue('I can do fourteen thousand.')
+    expect(screen.getByTestId('stop-notice')).toHaveTextContent(/reply cancelled/i)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    // The words are the player's to send or change: the loop waits for them.
+    expect(statusPhase()).toBe('paused')
+    await speak(6_000)
+    expect(mockApi.submitTurn).toHaveBeenCalledOnce()
+
+    // Sent from the box, it is an ordinary turn again.
+    fireEvent.submit(input.closest('form')!)
+    await advance(300)
+    expect(mockApi.submitTurn).toHaveBeenCalledTimes(2)
+    expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'I can do fourteen thousand.', false, A_TURN)
+    expect(statusPhase()).toBe('locked')
+  })
+
+  it('leaves Escape to a transcript that is being checked: the review goes, the reply does not', async () => {
+    localStorage.setItem('convsim.voice.reviewBeforeSend', 'true')
+    const { advance, deliverAudio } = setup()
+    const heard = deferred<ApiResult<{ transcript: string | null; status: string }>>()
+    mockApiClient.uploadAudio.mockReturnValueOnce(heard.promise as never)
+    mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
+    renderConversation({ input_mode: 'push-to-talk', tts_enabled: false, scenario_id: SCENARIO_ID })
+    await advance(600)
+
+    // A recording is still with speech-to-text when the player types the
+    // message instead, and sends that.
+    await deliverAudio()
+    const input = screen.getByRole('textbox', { name: /your response/i })
+    fireEvent.change(input, { target: { value: 'Typed instead.' } })
+    fireEvent.submit(input.closest('form')!)
+    await advance(100)
+    expect(mockApi.submitTurn).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(screen.getByTestId('npc-turn-stop'))
+
+    // The transcript arrives while the reply is being written.
+    await act(async () => {
+      heard.resolve({ ok: true, data: { transcript: 'What I said.', status: 'ok' } })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await advance(100)
+    const review = screen.getByRole('textbox', { name: /edit transcript/i })
+    // The keyboard is in the transcript, and Stop does not take it back.
+    expect(document.activeElement).toBe(review)
+
+    fireEvent.keyDown(review, { key: 'Escape' })
+    await advance(100)
+
+    expect(screen.queryByTestId('transcript-review-panel')).not.toBeInTheDocument()
+    expect(mockApi.cancelTurn).not.toHaveBeenCalled()
+    expect(screen.getByTestId('npc-turn-stop')).toBeInTheDocument()
+    expect(screen.getByText('Typed instead.')).toBeInTheDocument()
+
+    // With the transcript gone the key is Stop's again, and so is the keyboard.
+    expect(document.activeElement).toBe(screen.getByTestId('npc-turn-stop'))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(mockApi.cancelTurn).toHaveBeenCalledWith(SESSION_ID, turnIdSent())
   })
 })

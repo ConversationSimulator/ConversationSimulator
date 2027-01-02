@@ -12,8 +12,11 @@ Processing steps (SPEC §6):
   5. Call ChatRuntime and collect the structured response, constrained by the
      session's output schema (its rubric_id an enum of the rubric's ids, its
      state_delta the scenario's variables).
-  6. Validate / repair / fallback the model response; retry once a reply that
-     repeats one of the NPC's last two lines (issue #580).
+  6. Validate the model response. A reply that cannot be read is salvaged
+     (what closed before a cut is kept), and only then asked for again, once,
+     with the conversation's own messages; a line the output check rejects is
+     asked for again alone (issue #527). A reply that repeats one of the NPC's
+     last two lines is retried once (issue #580).
   7. Apply bounded state deltas.
   8. Evaluate ending conditions.
   9. Persist player turn, NPC turn, and updated session state atomically.
@@ -30,7 +33,6 @@ conversation in success or failure on its own say-so.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import functools
 import json
 import logging
@@ -42,6 +44,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Sequence, Set
 
 from convsim_prompt import (
+    LINE_ONLY_SCHEMA,
     SAFE_FALLBACK_UTTERANCE,
     SAFE_REDIRECT_UTTERANCE,
     SAFE_STOP_UTTERANCE,
@@ -57,9 +60,16 @@ from convsim_prompt import (
     compose_repetition_retry_prompt,
     compose_turn_prompt,
     filter_rubric_observations,
-    parse_turn_output,
+    line_retry_messages,
+    read_retry_line,
+    read_turn_output,
+    repair_messages,
+    rule_on_line,
+    settle_line,
     state_variables_in_schema,
+    turn_output_record,
     turn_output_schema_for,
+    use_safe_fallback,
 )
 from convsim_prompt.output_validator import (
     OutputValidationResult,
@@ -80,7 +90,7 @@ from convsim_prompt.repetition import (
     without_said_again,
     words,
 )
-from convsim_prompt.turn_output import _extract_json, count_rejections
+from convsim_prompt.turn_output import count_rejections
 from convsim_prompt.types import PromptBundle
 from convsim_prompt.types import ResponseStyleOverrides, ScenarioData
 
@@ -140,7 +150,7 @@ from convsim_core.services.reply_speed import (
     profile_for,
     scaled_max_words,
 )
-from convsim_core.services.turn_salvage import salvage_turn_output
+from convsim_core.services.turn_salvage import salvage_turn_output, salvage_unseen_reply
 from convsim_core.services.turn_timing import (
     ExtraCallKind,
     StreamObservation,
@@ -321,82 +331,6 @@ def _output_tokens(final: Optional[ChatFinal]) -> Optional[int]:
     return None
 
 
-class _SyncRuntimeBridge:
-    """Synchronous RuntimeProtocol bridge over ChatRuntime for repair calls.
-
-    parse_turn_output expects a synchronous RuntimeProtocol.call_llm() to request
-    structural-repair or content-safety-retry responses from the model.  ChatRuntime
-    exposes only an async chat_stream() interface, so this bridge runs each repair
-    call in a dedicated thread with its own event loop, isolating it from the
-    caller's running asyncio loop.
-
-    If the runtime is event-loop-bound (e.g. uses a per-loop aiohttp session) the
-    call will raise from the foreign loop — that exception propagates to
-    parse_turn_output's except clause, which logs it and falls back gracefully.
-    """
-
-    def __init__(
-        self,
-        runtime: ChatRuntime,
-        timing: Optional[TurnTimingBuilder] = None,
-        parse_events: Optional[List[TurnEvent]] = None,
-        sampling: Optional[SamplingDefaults] = None,
-    ) -> None:
-        self._runtime = runtime
-        self._timing = timing
-        # The turn's registry sampling (issue #580): a repair or retry is the
-        # same model answering the same turn, so it samples the same way.
-        self._sampling = sampling or SamplingDefaults()
-        # The same list the parser appends its events to, read at call time to
-        # tell the two kinds of extra call apart (see _call_kind).
-        self._parse_events = parse_events if parse_events is not None else []
-
-    def _call_kind(self) -> ExtraCallKind:
-        """Which of the parser's two follow-up calls is being made.
-
-        Every extra model call is counted in the turn's record (issue #519).
-        The parser makes at most one structural repair and at most one
-        content-safety retry, in that order, and reports an
-        ``output_violation_detected`` event before the retry and never before
-        the repair. So the events it has emitted by the time it calls say which
-        call this is, without the core reading the prompt text, which belongs
-        to the parser.
-        """
-        if any(e.event_type == "output_violation_detected" for e in self._parse_events):
-            return "safety_retry"
-        return "repair"
-
-    def call_llm(self, prompt: str) -> str:
-        final_holder: List[ChatFinal] = []
-
-        async def _call() -> str:
-            request = ChatRequest(
-                messages=[ChatMessage(role="user", content=prompt)],
-                **self._sampling.request_fields(),
-            )
-            text, _, final = await _collect_runtime_output_timed(self._runtime, request)
-            if final is not None:
-                final_holder.append(final)
-            return text
-
-        kind = self._call_kind()
-        started = time.perf_counter()
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        try:
-            return pool.submit(asyncio.run, _call()).result(timeout=60)
-        finally:
-            if self._timing is not None:
-                final = final_holder[0] if final_holder else None
-                self._timing.record_extra_call(
-                    kind, (time.perf_counter() - started) * 1000.0, _output_tokens(final)
-                )
-            # Never wait on a hung repair call — the 60s timeout above must be
-            # the real ceiling. A context manager would call shutdown(wait=True)
-            # on exit and block indefinitely if the runtime never returns, so we
-            # shut down without waiting and let a stuck thread die on its own.
-            pool.shutdown(wait=False)
-
-
 class TurnStreamer(Protocol):
     """Where the pipeline sends what the player may see while a turn runs (#538).
 
@@ -466,6 +400,68 @@ class TurnPipelineResult:
     scenario_event_labels: Dict[str, str] = field(default_factory=dict)
 
 
+#: ``event_type`` of what a committed turn answered, kept for a second submit
+#: with the same turn id (issue #541).
+TURN_RESULT_EVENT_TYPE = "turn_result"
+
+
+def turn_result_record(result: TurnPipelineResult, *, barged_in: bool) -> Dict[str, Any]:
+    """What a committed turn answered, without its words.
+
+    The fields of the turn's response that are not the two lines: the route
+    builds its response from this record, and builds it again from the stored
+    copy when the same turn id is submitted a second time (issue #541), so
+    the two cannot differ. The words are left out because the turn's rows
+    hold them, and a session that does not save its transcript keeps them out
+    of its exported events.
+    """
+    return {
+        "turn_number": result.turn_number,
+        "state": result.new_flow_state,
+        "ending_type": result.ending_type,
+        "barged_in": barged_in,
+        "player_event_id": result.player_event_id,
+        "npc_event_id": result.npc_event_id,
+        "emotion": result.npc_emotion,
+        "state_delta": dict(result.state_delta),
+        "visible_state": dict(result.visible_state),
+        "logic": result.logic_view,
+        "event_flags": list(result.event_flags),
+        "triggered_scenario_events": list(result.triggered_scenario_events),
+        "scenario_event_labels": dict(result.scenario_event_labels),
+        "rubric_observations": list(result.rubric_observations),
+        "safety": {"status": result.safety_status, "reason": result.safety_reason},
+        "salvaged": result.salvaged,
+        "used_fallback": result.used_fallback,
+    }
+
+
+def _store_turn_result(
+    conn: sqlite3.Connection,
+    session_id: str,
+    turn_id: Optional[str],
+    result: TurnPipelineResult,
+    *,
+    barged_in: bool,
+    occurred_at: str,
+) -> None:
+    """Keep what the turn answered, inside the transaction that commits it.
+
+    Only for a turn submitted with an id: nothing can ask for another's
+    result again.
+    """
+    if turn_id is None:
+        return
+    record = turn_result_record(result, barged_in=barged_in)
+    record["turn_id"] = turn_id
+    conn.execute(
+        "INSERT INTO turn_session_events "
+        "(session_id, turn_number, event_type, payload_json, occurred_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (session_id, result.turn_number, TURN_RESULT_EVENT_TYPE, json.dumps(record), occurred_at),
+    )
+
+
 def _normalize_text(text: str) -> str:
     return text.strip()
 
@@ -479,6 +475,7 @@ def _persist_input_safety_stop(
     save_transcript: bool,
     barged_in: bool = False,
     logic: Optional[ScenarioLogic] = None,
+    turn_id: Optional[str] = None,
 ) -> "TurnPipelineResult":
     """Short-circuit persist for a STOP / STOP_WITH_RESOURCE from the input router.
 
@@ -529,15 +526,19 @@ def _persist_input_safety_stop(
         rows_state = kept_state or new_flow_state
         player_cursor = conn.execute(
             "INSERT INTO turn_session_turns "
-            "(session_id, turn_number, role, content, source_mode, barged_in, flow_state_after, created_at) "
-            "VALUES (?, ?, 'player', ?, ?, ?, ?, ?)",
-            (session_id, player_turn_number, normalized, source_mode, int(barged_in), rows_state, now),
+            "(session_id, turn_number, role, content, source_mode, barged_in, flow_state_after, "
+            "turn_id, created_at) "
+            "VALUES (?, ?, 'player', ?, ?, ?, ?, ?, ?)",
+            (
+                session_id, player_turn_number, normalized, source_mode, int(barged_in), rows_state,
+                turn_id, now,
+            ),
         )
         npc_cursor = conn.execute(
             "INSERT INTO turn_session_turns "
             "(session_id, turn_number, role, content, emotion, state_delta_json, event_flags_json, "
-            "safety_json, raw_output_json, flow_state_after, state_snapshot_json, created_at) "
-            "VALUES (?, ?, 'npc', ?, 'neutral', '{}', '[]', ?, NULL, ?, ?, ?)",
+            "safety_json, raw_output_json, flow_state_after, state_snapshot_json, turn_id, created_at) "
+            "VALUES (?, ?, 'npc', ?, 'neutral', '{}', '[]', ?, NULL, ?, ?, ?, ?)",
             (
                 session_id,
                 npc_turn_number,
@@ -545,6 +546,7 @@ def _persist_input_safety_stop(
                 json.dumps({"status": safety_status, "reason": decision.category}),
                 rows_state,
                 safety_stop_snapshot_json,
+                turn_id,
                 now,
             ),
         )
@@ -589,27 +591,29 @@ def _persist_input_safety_stop(
             extra_sets="logic_state_json = ?, ",
             extra_params=(json.dumps(current_logic_state) if current_logic_state is not None else None,),
         )
+        result = TurnPipelineResult(
+            player_content=normalized,
+            player_event_id=player_cursor.lastrowid,
+            npc_utterance=npc_utterance,
+            npc_emotion="neutral",
+            npc_event_id=npc_cursor.lastrowid,
+            state_delta={},
+            new_state_vars={},
+            visible_state={},
+            event_flags=[],
+            triggered_scenario_events=[],
+            rubric_observations=[],
+            safety_status=safety_status,
+            safety_reason=decision.category,
+            ending_type=ending_type,
+            ending_summary=None,
+            new_flow_state=new_flow_state,
+            turn_number=turn_number,
+            used_fallback=False,
+        )
+        _store_turn_result(conn, session_id, turn_id, result, barged_in=barged_in, occurred_at=now)
 
-    return TurnPipelineResult(
-        player_content=normalized,
-        player_event_id=player_cursor.lastrowid,
-        npc_utterance=npc_utterance,
-        npc_emotion="neutral",
-        npc_event_id=npc_cursor.lastrowid,
-        state_delta={},
-        new_state_vars={},
-        visible_state={},
-        event_flags=[],
-        triggered_scenario_events=[],
-        rubric_observations=[],
-        safety_status=safety_status,
-        safety_reason=decision.category,
-        ending_type=ending_type,
-        ending_summary=None,
-        new_flow_state=new_flow_state,
-        turn_number=turn_number,
-        used_fallback=False,
-    )
+    return result
 
 
 def _previous_event_flags(session_id: str, conn: sqlite3.Connection) -> Set[str]:
@@ -754,60 +758,250 @@ def _parse_input(raw_text: str, structured: Optional[Dict[str, Any]]) -> str:
     return json.dumps(structured) if structured is not None else raw_text
 
 
-def _parse_reply(
-    parse_input: str,
+# ---------------------------------------------------------------------------
+# Reading a reply (issue #527)
+# ---------------------------------------------------------------------------
+#
+# Every model reply becomes a TurnOutput in ``_read_reply``: the turn's own,
+# and a retry's. A step added there (a filter, a schema to check against)
+# cannot skip either.
+#
+# The turn's own reply, which nobody has seen yet, may cost the model another
+# call. Each such call is awaited here, on the event loop: the service goes on
+# answering while it runs, it is timed and counted in the turn's record, and a
+# turn that is cancelled cancels it. In order, stopping at the first that
+# yields a turn:
+#
+#   1. Read it (``read_turn_output``). No call.
+#   2. Salvage it (``salvage_unseen_reply``): a reply the token cap cut off is
+#      invalid JSON with a whole line inside it. What closed before the cut is
+#      kept, the rest is defaulted, and the turn is marked salvaged. No call.
+#   3. Ask for the whole turn again, once: the turn's own messages, then the
+#      unreadable reply and why, under the turn's schema and token cap.
+#   4. The canned fallback line.
+#
+# Then the line is held to the output check (``rule_on_line``). A line that
+# broke a rule the model can put right is asked for again, once and alone: the
+# turn's own messages, the rejected line and why, under a schema of one field.
+# The first reply's bookkeeping is kept (``settle_line``).
+#
+# A retry's reply (the repetition guard's, the scenario logic's, the closing
+# line) is read with nothing to ask again: it is accepted only if it reads
+# and passes the check as written, because the first reply is there instead.
+
+#: The fewest tokens a retried line is given room for.
+LINE_RETRY_MIN_TOKENS = 160
+
+
+@dataclass(frozen=True)
+class _AskAgain:
+    """What reading the turn's own reply needs to ask the model again."""
+
+    runtime: ChatRuntime
+    timing: TurnTimingBuilder
+    #: The longest either extra call may take.
+    timeout_s: float
+    #: The token cap of a retried line (``_line_token_budget``).
+    line_max_tokens: int
+    #: Told ``checking`` when a call is made, so the wait is explained.
+    streamer: Optional[TurnStreamer] = None
+
+
+def _line_token_budget(scenario_data: ScenarioData, request: ChatRequest) -> int:
+    """The token cap of a retried line: room for the scenario's longest line, and no more.
+
+    The retry writes one field, so it is not given the budget of the seven a
+    whole turn has: two tokens a word of the scenario's word cap, plus the
+    object around them.
+    """
+    style = scenario_data.response_style or ResponseStyleOverrides()
+    return min(request.max_tokens, max(LINE_RETRY_MIN_TOKENS, 2 * int(style.max_words) + 32))
+
+
+def _with_messages(request: ChatRequest, added: List[Dict[str, str]], **changes: Any) -> ChatRequest:
+    """``request`` with ``added`` after its messages: the conversation's own
+    prompt extended, so an engine that kept it reads only what was added."""
+    return request.model_copy(update={
+        "messages": [
+            *request.messages,
+            *(ChatMessage(role=m["role"], content=m["content"]) for m in added),  # type: ignore[arg-type]
+        ],
+        **changes,
+    })
+
+
+async def _call_again(
+    ask: _AskAgain, request: ChatRequest, kind: ExtraCallKind
+) -> tuple[str, Optional[Dict[str, Any]]]:
+    """One more model call for this turn, awaited on the event loop.
+
+    Recorded in the turn's timing as an extra call of ``kind`` however it
+    ends (issue #519). Raises what the call raised, ``asyncio.TimeoutError``
+    past the timeout. A turn cancelled while it waits cancels the call with
+    it, which closes the runtime's stream and so the engine's connection.
+    """
+    if ask.streamer is not None:
+        await ask.streamer.progress("checking")
+    final: Optional[ChatFinal] = None
+    started = time.perf_counter()
+    try:
+        raw_text, structured, final = await asyncio.wait_for(
+            _collect_runtime_output_timed(ask.runtime, request), timeout=ask.timeout_s
+        )
+        return raw_text, structured
+    finally:
+        ask.timing.record_extra_call(
+            kind, (time.perf_counter() - started) * 1000.0, _output_tokens(final)
+        )
+
+
+_UNREADABLE_EVENTS = ("json_extraction_failure", "structural_validation_failure")
+
+
+def _why_unreadable(events: List[TurnEvent]) -> str:
+    """The parser's reason for the last reply it could not read."""
+    for event in reversed(events):
+        if event.event_type in _UNREADABLE_EVENTS:
+            return event.reason or ""
+    return ""
+
+
+def _salvage_unseen(
+    raw_text: str,
+    structured: Optional[Dict[str, Any]],
+    request: ChatRequest,
+    events: List[TurnEvent],
+) -> Optional[TurnOutput]:
+    """The turn salvaged from a reply that could not be read, or None."""
+    salvage = salvage_unseen_reply(raw_text, structured)
+    if salvage is None:
+        return None
+    output = salvage.output
+    output.rubric_observations = filter_rubric_observations(
+        output.rubric_observations, request.json_schema
+    )
+    events.append(TurnEvent(
+        event_type="output_salvaged",
+        reason="; ".join(f"{k}: {v}" for k, v in salvage.defaulted.items()) or "fields defaulted",
+    ))
+    return output
+
+
+async def _repaired(
+    ask: _AskAgain,
+    raw_text: str,
+    request: ChatRequest,
+    events: List[TurnEvent],
+) -> tuple[Optional[TurnOutput], bool]:
+    """Ask for the whole turn again; the turn read from the answer, and whether it was salvaged."""
+    repair_request = _with_messages(request, repair_messages(raw_text, _why_unreadable(events)))
+    try:
+        again_text, again_structured = await _call_again(ask, repair_request, "repair")
+    except Exception as exc:  # noqa: BLE001 — a failed repair costs the turn its line, not the session
+        logger.warning("Turn output repair call failed (%s)", type(exc).__name__)
+        events.append(TurnEvent(
+            event_type="structural_repair_failure",
+            reason=f"the repair call failed ({type(exc).__name__})",
+        ))
+        return None, False
+    again_events: List[TurnEvent] = []
+    salvaged = False
+    output = read_turn_output(
+        _parse_input(again_text, again_structured),
+        output_schema=request.json_schema,
+        turn_events=again_events,
+    )
+    if output is None:
+        # The repair may have been cut off where the first reply was.
+        output = _salvage_unseen(again_text, again_structured, request, again_events)
+        salvaged = output is not None
+    if output is None:
+        events.append(TurnEvent(
+            event_type="structural_repair_failure",
+            reason=_why_unreadable(again_events) or "the repair held no usable turn",
+        ))
+        return None, False
+    events.extend(e for e in again_events if e.event_type not in _UNREADABLE_EVENTS)
+    events.append(TurnEvent(event_type="structural_repair_success"))
+    return output, salvaged
+
+
+async def _read_reply(
+    raw_text: str,
+    structured: Optional[Dict[str, Any]],
     *,
     request: ChatRequest,
-    runtime: Optional[Any],
     hidden_agenda: Optional[List[str]],
     events: List[TurnEvent],
     public_brief: Sequence[str] = (),
-) -> TurnOutput:
-    """One model reply as a TurnOutput: the turn's own, and the repetition retry's.
+    ask_again: Optional[_AskAgain] = None,
+) -> tuple[TurnOutput, bool]:
+    """One model reply as a TurnOutput, and whether it was salvaged.
 
-    Every step from the reply's text to a validated turn runs here, so a retry
-    the repetition guard keeps has been through exactly what the turn's own
-    reply went through; a step added to one cannot skip the other. ``request``
-    is the request the reply answers: the retry's is a copy of the turn's with
-    only its messages and temperature changed, so a step that reads the
-    request (its output schema, say) treats both alike. ``runtime`` is what
-    parse_turn_output makes its structural repair and content-safety retry
-    calls on; the repetition retry passes None and gets neither.
+    ``request`` is the request the reply answers: a retry's is a copy of the
+    turn's with only its messages and temperature changed, so a step that
+    reads the request (its output schema, say) treats both alike.
     ``public_brief`` is the scenario's (``scenario_public_brief``): the output
     check ignores its words when it compares the line with the agenda.
+
+    ``ask_again`` is given for the turn's own reply only, and allows the
+    steps in the note above that cost nothing or a model call: a salvage, at
+    most one ``repair`` and at most one ``safety_retry``. Without it a reply
+    that cannot be read is the canned fallback and a line the check rejects
+    is the redirect, which is how a retry's reply is turned down.
+
+    Never raises for an extra call that failed or timed out: the turn falls
+    back as if it had not been made. Cancellation is not caught.
     """
-    return parse_turn_output(
-        parse_input,
-        runtime=runtime,
+    schema = request.json_schema
+    salvaged = False
+
+    output = read_turn_output(_parse_input(raw_text, structured), output_schema=schema, turn_events=events)
+    if output is None and ask_again is not None:
+        output = _salvage_unseen(raw_text, structured, request, events)
+        salvaged = output is not None
+        if output is None:
+            output, salvaged = await _repaired(ask_again, raw_text, request, events)
+    if output is None:
+        return use_safe_fallback(events), False
+
+    ruling = rule_on_line(
+        output, hidden_agenda=hidden_agenda, public_brief=public_brief, turn_events=events
+    )
+    if ruling.retry_for is None or ruling.first is None:
+        # Salvaged only while the salvaged turn is the one committed: a safety
+        # stop replaces it whole.
+        return ruling.output, salvaged and ruling.output is output
+
+    retry_line: Optional[str] = None
+    retry_failure: Optional[str] = None
+    if ask_again is not None:
+        retry_request = _with_messages(
+            request,
+            line_retry_messages(ruling.first.npc_utterance, ruling.retry_for),
+            json_schema=LINE_ONLY_SCHEMA,
+            max_tokens=ask_again.line_max_tokens,
+        )
+        try:
+            line_text, line_structured = await _call_again(ask_again, retry_request, "safety_retry")
+        except Exception as exc:  # noqa: BLE001 — a failed retry is the redirect, not a failed turn
+            logger.warning("Content-safety retry call failed (%s)", type(exc).__name__)
+            retry_failure = f"the retry call failed ({type(exc).__name__})"
+        else:
+            retry_line = read_retry_line(_parse_input(line_text, line_structured))
+            if retry_line is None:
+                retry_failure = "the retry wrote no line"
+    settled = settle_line(
+        ruling.first,
+        ruling.retry_for,
+        retry_line=retry_line,
+        retry_failure=retry_failure,
         hidden_agenda=hidden_agenda,
-        turn_events=events,
-        output_schema=request.json_schema,
         public_brief=public_brief,
+        turn_events=events,
     )
-
-
-def _repair_is_coming(
-    parse_input: str,
-    hidden_agenda: Optional[List[str]],
-    public_brief: Sequence[str] = (),
-) -> bool:
-    """Whether parse_turn_output will have to call the model again.
-
-    The parser's structural repair and content-safety retry run synchronously
-    on the event loop (see #527), so the ``checking`` stage can only be shown
-    by predicting them: the output is not a JSON object, or its line fails the
-    output check in a recoverable way.
-    """
-    data = _extract_json(parse_input)
-    if data is None:
-        return True
-    utterance = data.get("npc_utterance")
-    if not isinstance(utterance, str) or not utterance:
-        return True
-    result = validate_npc_output(
-        utterance=utterance, hidden_agenda=hidden_agenda, public_brief=public_brief
-    )
-    return (not result.is_safe) and not result.has_hard_violation
+    kept_first = bool(events) and events[-1].event_type == "content_safety_retry_success"
+    return settled, salvaged and kept_first
 
 
 # ---------------------------------------------------------------------------
@@ -1148,10 +1342,10 @@ async def _retry_logic_reply(
         )
     retry_events: List[TurnEvent] = []
     parse_input = _parse_input(raw_text, structured)
-    output = _parse_reply(
-        parse_input,
+    output, _ = await _read_reply(
+        raw_text,
+        structured,
         request=retry_request,
-        runtime=None,
         hidden_agenda=hidden_agenda,
         events=retry_events,
         public_brief=public_brief,
@@ -1462,10 +1656,10 @@ async def _retry_repetitive_reply(
         )
     retry_events: List[TurnEvent] = []
     parse_input = _parse_input(raw_text, structured)
-    output = _parse_reply(
-        parse_input,
+    output, _ = await _read_reply(
+        raw_text,
+        structured,
         request=retry_request,
-        runtime=None,
         hidden_agenda=hidden_agenda,
         events=retry_events,
         public_brief=public_brief,
@@ -1553,10 +1747,10 @@ async def _closing_line(
         )
     events: List[TurnEvent] = []
     try:
-        output = _parse_reply(
-            _parse_input(raw_text, structured),
+        output, _ = await _read_reply(
+            raw_text,
+            structured,
             request=closing_request,
-            runtime=None,
             hidden_agenda=hidden_agenda,
             events=events,
             public_brief=public_brief,
@@ -2025,6 +2219,7 @@ async def process_turn(
     streamer: Optional[TurnStreamer] = None,
     config: Any = None,
     logic: Optional[ScenarioLogic] = None,
+    turn_id: Optional[str] = None,
 ) -> TurnPipelineResult:
     """Execute the full player-turn pipeline and persist results.
 
@@ -2059,8 +2254,26 @@ async def process_turn(
     demo edition that is the demo model's own install, the file its engine
     runs. Without it the full edition's rule applies.
 
-    Raises TurnInputError if the player text fails validation.
-    Never raises for model errors — uses safe fallback instead.
+    ``turn_id`` is the id the client gave this submit (issue #541). It is
+    stored on both rows of the exchange, which is how a second submit with the
+    same id is answered from what was committed and never run again.
+
+    What it raises:
+
+      - ``TurnInputError`` when the player's text fails validation.
+      - Whatever the runtime raised when the turn's own model call failed: the
+        engine could not be reached, or did not answer in time. Nothing is
+        committed, and the route answers 503 ``RUNTIME_UNAVAILABLE`` or 504
+        ``TURN_TIMEOUT``. The turn is not papered over with a canned line: the
+        player's words are kept for a retry (issue #541).
+      - ``asyncio.CancelledError`` when the turn is cancelled (issue #540).
+        The model call in flight is cancelled with it, the turn's own or a
+        repair's, which closes the engine's stream. Nothing is committed.
+
+    What it does not raise for: a reply that could not be read, or a repair
+    or retry call that failed or timed out. Those fall back (a salvaged turn,
+    the redirect, the canned line) and the turn is committed; its timing
+    record says which.
     """
     if timing is None:
         timing = TurnTimingBuilder(clock=TurnClock(), runtime_id=runtime.id)
@@ -2102,6 +2315,7 @@ async def process_turn(
             save_transcript=save_transcript,
             barged_in=barged_in,
             logic=logic,
+            turn_id=turn_id,
         )
     # REDIRECT: safety policy is already injected into the LLM prompt; continue.
     # OK: proceed normally.
@@ -2377,27 +2591,28 @@ async def process_turn(
         )
         used_fallback = False
     else:
-        # 8b. Validate / repair / fallback, exactly as before streaming existed.
-        # The original raw_text is preserved in the DB for the debug drawer,
-        # unless the repetition guard keeps its retry (8c): then the retry's.
-        parse_input = _parse_input(raw_text, native_structured)
-
-        if streamer is not None and _repair_is_coming(parse_input, hidden_agenda, public_brief):
-            # The parser's repair runs synchronously, so the stage has to be
-            # announced before it starts (#527 moves it onto the event loop).
-            await streamer.progress("checking")
-
-        # Wrap the runtime so parse_turn_output can make synchronous repair calls.
-        # The hidden agenda and the public brief are forwarded so the output
-        # check can tell an agenda phrase said aloud from the scenario's own words.
-        runtime_bridge = _SyncRuntimeBridge(runtime, timing, turn_parse_events, sampling)
-        turn_output = _parse_reply(
-            parse_input,
+        # 8b. Nobody has seen this reply: read it, salvaging or asking again
+        # where it cannot be read, and hold its line to the output check
+        # (``_read_reply``, issue #527). The original raw_text is preserved in
+        # the DB for the debug drawer, unless the repetition guard keeps its
+        # retry (8c): then the retry's.
+        first_call_s = (observation.final_at or time.perf_counter()) - observation.sent_at
+        turn_output, salvaged = await _read_reply(
+            raw_text,
+            native_structured,
             request=request,
-            runtime=runtime_bridge,
             hidden_agenda=hidden_agenda,
             events=turn_parse_events,
             public_brief=public_brief,
+            ask_again=_AskAgain(
+                runtime=runtime,
+                timing=timing,
+                timeout_s=max(
+                    REPETITION_RETRY_MIN_TIMEOUT_S, REPETITION_RETRY_TIMEOUT_FACTOR * first_call_s
+                ),
+                line_max_tokens=_line_token_budget(scenario_data, request),
+                streamer=streamer,
+            ),
         )
         used_fallback = (turn_output.npc_utterance == SAFE_FALLBACK_UTTERANCE)
         if used_fallback:
@@ -2442,6 +2657,8 @@ async def process_turn(
         if kept_retry is not None:
             # The retry is the turn: the row stores its output, which the
             # debrief scores and the debug drawer shows, not the first reply's.
+            # It was read whole, so nothing of it is salvage.
+            salvaged = False
             turn_output = kept_retry.output
             raw_text = kept_retry.raw_text
             native_structured = kept_retry.structured
@@ -2476,8 +2693,9 @@ async def process_turn(
     used_fallback = turn_output.npc_utterance == SAFE_FALLBACK_UTTERANCE
     timing.fallback = model_failed
     timing.salvaged = salvaged
-    # The repair calls run inside parse_turn_output, so their wall time is
-    # subtracted here: they are reported as extra_calls, not as "other".
+    # The repair and retry calls are awaited between the parse steps, so their
+    # wall time is subtracted here: they are reported as extra_calls, not as
+    # "other".
     timing.parse_ms = max(
         0.0,
         (time.perf_counter() - parse_started) * 1000.0 - sum(c.ms for c in timing.extra_calls),
@@ -2651,21 +2869,46 @@ async def process_turn(
         "layers_present": list(prompt.layer_map.keys()),
     })
 
+    # The meters: the visible variables, and with state of the scenario's own
+    # only those it plays, the ones that can move (issue #580): the ones the
+    # model moves and the ones the scenario's logic drives.
+    shown = list(played or [])
+    if logic is not None:
+        shown += [name for name in logic.derived_variables if name not in shown]
+    visible, _ = partition_state_by_visibility(delta_result.new_state, var_defs, shown or None)
+
+    # What the logic added to a line the socket had already closed, for a
+    # client that showed the streamed line: it rides with the closing line.
+    appended = closing_line
+    if logic_tail and not stream_state["final_sent"]:
+        appended = f"{logic_tail.strip()} {closing_line}" if closing_line else logic_tail.strip()
+    logic_view: Optional[Dict[str, Any]] = None
+    if logic is not None:
+        try:
+            logic_view = public_view(logic, logic_state_after)
+        except Exception:  # noqa: BLE001
+            logger.exception("Could not build the logic view for session %s", session_id)
+
     persist_started = time.perf_counter()
     with conn:
         kept_state = _finished_state(conn, session_id)
         rows_state = kept_state or new_flow_state
         player_cursor = conn.execute(
             "INSERT INTO turn_session_turns "
-            "(session_id, turn_number, role, content, source_mode, barged_in, flow_state_after, created_at) "
-            "VALUES (?, ?, 'player', ?, ?, ?, ?, ?)",
-            (session_id, player_turn_number, normalized, source_mode, int(barged_in), rows_state, received_at),
+            "(session_id, turn_number, role, content, source_mode, barged_in, flow_state_after, "
+            "turn_id, created_at) "
+            "VALUES (?, ?, 'player', ?, ?, ?, ?, ?, ?)",
+            (
+                session_id, player_turn_number, normalized, source_mode, int(barged_in), rows_state,
+                turn_id, received_at,
+            ),
         )
         npc_cursor = conn.execute(
             "INSERT INTO turn_session_turns "
             "(session_id, turn_number, role, content, emotion, state_delta_json, event_flags_json, "
-            "safety_json, raw_output_json, flow_state_after, state_snapshot_json, created_at) "
-            "VALUES (?, ?, 'npc', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "safety_json, raw_output_json, output_json, flow_state_after, state_snapshot_json, "
+            "turn_id, created_at) "
+            "VALUES (?, ?, 'npc', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session_id,
                 npc_turn_number,
@@ -2678,8 +2921,12 @@ async def process_turn(
                     "reason": turn_output.safety.reason,
                 }),
                 raw_text,
+                # The turn as it was validated and committed (issue #527): what
+                # the debrief scores, whatever the raw output above looked like.
+                json.dumps(turn_output_record(turn_output)),
                 rows_state,
                 state_snapshot_json,
+                turn_id,
                 now,
             ),
         )
@@ -2800,63 +3047,49 @@ async def process_turn(
             ),
         )
 
+        # What the turn answered, kept with the turn (issue #541): a second
+        # submit with this turn id is answered from it.
+        result = TurnPipelineResult(
+            player_content=normalized,
+            player_event_id=player_cursor.lastrowid,
+            npc_utterance=turn_output.npc_utterance,
+            npc_emotion=turn_output.npc_emotion,
+            npc_event_id=npc_cursor.lastrowid,
+            state_delta=dict(delta_result.actual_changes),
+            new_state_vars=delta_result.new_state,
+            visible_state=visible,
+            event_flags=turn_output.event_flags,
+            triggered_scenario_events=triggered_events,
+            rubric_observations=[
+                {
+                    "rubric_id": obs.rubric_id,
+                    "observation": obs.observation,
+                    "score_delta": obs.score_delta,
+                }
+                for obs in turn_output.rubric_observations
+            ],
+            safety_status=turn_output.safety.status,
+            safety_reason=turn_output.safety.reason,
+            ending_type=ending_type,
+            ending_summary=turn_output.session_control.ending_summary,
+            new_flow_state=new_flow_state,
+            turn_number=turn_number,
+            used_fallback=used_fallback,
+            scenario_event_labels=_fired_event_labels(inputs.events, triggered_events),
+            timing=timing,
+            salvaged=salvaged,
+            streamed_line=(released_line + stream_state["tail"]) if released_line else None,
+            closing_line=appended,
+            logic_view=logic_view,
+        )
+        _store_turn_result(
+            conn, session_id, turn_id, result, barged_in=barged_in, occurred_at=now,
+        )
+
     timing.persist_ms = (time.perf_counter() - persist_started) * 1000.0
-
-    # The meters: the visible variables, and with state of the scenario's own
-    # only those it plays, the ones that can move (issue #580): the ones the
-    # model moves and the ones the scenario's logic drives.
-    shown = list(played or [])
-    if logic is not None:
-        shown += [name for name in logic.derived_variables if name not in shown]
-    visible, _ = partition_state_by_visibility(delta_result.new_state, var_defs, shown or None)
-
-    # What the logic added to a line the socket had already closed, for a
-    # client that showed the streamed line: it rides with the closing line.
-    appended = closing_line
-    if logic_tail and not stream_state["final_sent"]:
-        appended = f"{logic_tail.strip()} {closing_line}" if closing_line else logic_tail.strip()
-    logic_view: Optional[Dict[str, Any]] = None
-    if logic is not None:
-        try:
-            logic_view = public_view(logic, logic_state_after)
-        except Exception:  # noqa: BLE001
-            logger.exception("Could not build the logic view for session %s", session_id)
 
     logger.debug(
         "Turn %d complete for session %s: state=%s ending=%s",
         turn_number, session_id, new_flow_state, ending_type,
     )
-
-    return TurnPipelineResult(
-        player_content=normalized,
-        player_event_id=player_cursor.lastrowid,
-        npc_utterance=turn_output.npc_utterance,
-        npc_emotion=turn_output.npc_emotion,
-        npc_event_id=npc_cursor.lastrowid,
-        state_delta=dict(delta_result.actual_changes),
-        new_state_vars=delta_result.new_state,
-        visible_state=visible,
-        event_flags=turn_output.event_flags,
-        triggered_scenario_events=triggered_events,
-        rubric_observations=[
-            {
-                "rubric_id": obs.rubric_id,
-                "observation": obs.observation,
-                "score_delta": obs.score_delta,
-            }
-            for obs in turn_output.rubric_observations
-        ],
-        safety_status=turn_output.safety.status,
-        safety_reason=turn_output.safety.reason,
-        ending_type=ending_type,
-        ending_summary=turn_output.session_control.ending_summary,
-        new_flow_state=new_flow_state,
-        turn_number=turn_number,
-        used_fallback=used_fallback,
-        scenario_event_labels=_fired_event_labels(inputs.events, triggered_events),
-        timing=timing,
-        salvaged=salvaged,
-        streamed_line=(released_line + stream_state["tail"]) if released_line else None,
-        closing_line=appended,
-        logic_view=logic_view,
-    )
+    return result

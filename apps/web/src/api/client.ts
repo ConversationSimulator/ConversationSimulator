@@ -15,9 +15,12 @@ import type {
   SessionListStatus,
   SessionStartResponse,
   TurnResponse,
+  TurnLookupResponse,
+  TurnCancelResponse,
   SessionEndResponse,
   SessionDebriefResponse,
   WsEvent,
+  WsClientMessage,
   ModelsResponse,
   UseModelRequest,
   UseModelResponse,
@@ -343,13 +346,40 @@ function parseErrorText(text: string, res: Response): string {
 // server or reverse proxy answering an API route while core is down — which can
 // arrive with any status, not just 2xx) maps to runtime-unreachable so the raw
 // "<!doctype …>" markup can never reach the DOM.
-async function errorFromResponse(res: Response): Promise<ApiError> {
+//
+// `named` keeps the machine-readable code the service gave the failure, on the
+// error's `code`, and takes it off the front of the message. The turn calls
+// ask for it: what the screen does next depends on which failure it was
+// (TURN_TIMEOUT, RUNTIME_UNAVAILABLE, TURN_STOPPED), and the sentence that is
+// left is the one the service wrote for the player.
+async function errorFromResponse(res: Response, named = false): Promise<ApiError> {
   let text = ''
   try { text = await res.text() } catch { /* ignore */ }
   if (text.trimStart().startsWith('<')) {
     return { ...HTML_ERROR, status: res.status }
   }
-  return { kind: 'http-error', message: parseErrorText(text, res), status: res.status }
+  const error: ApiError = { kind: 'http-error', message: parseErrorText(text, res), status: res.status }
+  const code = named ? errorCodeOf(text) : undefined
+  if (code) {
+    error.code = code
+    if (error.message.startsWith(`${code}: `)) error.message = error.message.slice(code.length + 2)
+  }
+  return error
+}
+
+/** The code an error body names, in any of the shapes parseErrorText reads. */
+function errorCodeOf(text: string): string | undefined {
+  let json: unknown
+  try {
+    json = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (json === null || typeof json !== 'object') return undefined
+  const body = json as { code?: unknown; error?: unknown; detail?: unknown }
+  const nested = (value: unknown): string | undefined =>
+    value !== null && typeof value === 'object' ? str((value as { code?: unknown }).code) : undefined
+  return str(body.code) ?? nested(body.error) ?? nested(body.detail)
 }
 
 // Guard: reads the body as text, then JSON.parses it.  If the server returned
@@ -401,6 +431,35 @@ async function post<T>(path: string, body?: unknown): Promise<ApiResult<T>> {
       headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
       body: body !== undefined ? JSON.stringify(body) : undefined,
     })
+    return handleResponse<T>(res)
+  } catch (err) {
+    return { ok: false, error: { kind: 'network', message: err instanceof Error ? err.message : 'Network error' } }
+  }
+}
+
+/**
+ * A request about one turn (issues #541, #540). It differs from `get` and
+ * `post` in three ways: a failure keeps the code the core named it with; the
+ * screen can drop the request, when the player stops the reply or leaves; and
+ * it can be marked to outlive the page, so a cancel sent while leaving still
+ * arrives.
+ */
+async function turnRequest<T>(
+  method: 'GET' | 'POST',
+  path: string,
+  body?: unknown,
+  opts?: { signal?: AbortSignal; keepalive?: boolean },
+): Promise<ApiResult<T>> {
+  try {
+    const res = await fetch(`${BASE}${path}`, {
+      method,
+      ...(body !== undefined
+        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+        : {}),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
+      ...(opts?.keepalive ? { keepalive: true } : {}),
+    })
+    if (!res.ok) return { ok: false, error: await errorFromResponse(res, true) }
     return handleResponse<T>(res)
   } catch (err) {
     return { ok: false, error: { kind: 'network', message: err instanceof Error ? err.message : 'Network error' } }
@@ -598,6 +657,23 @@ export interface WorkbenchImportValidationError {
 
 export interface WsConnection {
   close(): void;
+  /**
+   * Ask the core, over the socket, to stop the reply being written (issue
+   * #540). With an id, only when it is that turn. Returns whether the message
+   * went out: false when the socket is not open, and the caller asks over REST.
+   */
+  cancelTurn(turnId?: string): boolean;
+}
+
+/** What a turn request may carry besides the player's words. */
+export interface TurnSendOptions {
+  /**
+   * The screen's own id for this message (issue #541): `newTurnId()`, one per
+   * message. Sending the same id again never runs the turn twice.
+   */
+  turnId?: string
+  /** Lets the screen drop the request when the player stops the reply or leaves. */
+  signal?: AbortSignal
 }
 
 /** What the session socket is doing, for a status line (issue #538). */
@@ -607,6 +683,8 @@ export type WsStatus = 'open' | 'reconnecting' | 'closed'
 // back (the core restarted, the dev server reloaded). A second drop means the
 // socket is not available, and REST alone carries the turn exactly as before.
 const WS_RECONNECT_DELAY_MS = 1_000
+// WebSocket.OPEN, by value: the constant is not on every stand-in for the class.
+const WS_OPEN = 1
 
 export const api = {
   health(): Promise<ApiResult<HealthResponse>> {
@@ -745,8 +823,40 @@ export const api = {
   startSession(sessionId: string): Promise<ApiResult<SessionStartResponse>> {
     return post<SessionStartResponse>(`/sessions/${sessionId}/start`)
   },
-  submitTurn(sessionId: string, content: string, barged_in?: boolean): Promise<ApiResult<TurnResponse>> {
-    return post<TurnResponse>(`/sessions/${sessionId}/turn`, { content, barged_in: barged_in ?? false })
+  submitTurn(
+    sessionId: string,
+    content: string,
+    barged_in?: boolean,
+    turn?: TurnSendOptions,
+  ): Promise<ApiResult<TurnResponse>> {
+    return turnRequest<TurnResponse>(
+      'POST',
+      `/sessions/${sessionId}/turn`,
+      { content, barged_in: barged_in ?? false, ...(turn?.turnId ? { turn_id: turn.turnId } : {}) },
+      { signal: turn?.signal },
+    )
+  },
+  /**
+   * What became of a turn, by the id it was sent with (issue #541): still
+   * being written, saved (with its stored result), or not held at all. Asked
+   * when a turn request has gone quiet, in place of guessing from the
+   * transcript.
+   */
+  getTurn(sessionId: string, turnId: string): Promise<ApiResult<TurnLookupResponse>> {
+    return turnRequest<TurnLookupResponse>('GET', `/sessions/${sessionId}/turn/${encodeURIComponent(turnId)}`)
+  },
+  /**
+   * Stop the reply being written (issue #540); with an id, only when it is
+   * that turn. Nothing of a stopped turn is saved. Sent so that it outlives
+   * the page: it is also how a screen that is being left says so.
+   */
+  cancelTurn(sessionId: string, turnId?: string): Promise<ApiResult<TurnCancelResponse>> {
+    return turnRequest<TurnCancelResponse>(
+      'POST',
+      `/sessions/${sessionId}/turn/cancel`,
+      turnId ? { turn_id: turnId } : {},
+      { keepalive: true },
+    )
   },
   endSession(sessionId: string): Promise<ApiResult<SessionEndResponse>> {
     return post<SessionEndResponse>(`/sessions/${sessionId}/end`)
@@ -919,6 +1029,18 @@ export const api = {
         closedByCaller = true
         if (reconnectTimer) clearTimeout(reconnectTimer)
         socket?.close()
+      },
+      cancelTurn: (turnId) => {
+        // Only on a socket that is open: a message handed to one that is
+        // still connecting throws, and one handed to a closing socket is lost.
+        if (!socket || socket.readyState !== WS_OPEN) return false
+        const message: WsClientMessage = { type: 'turn.cancel', ...(turnId ? { turn_id: turnId } : {}) }
+        try {
+          socket.send(JSON.stringify(message))
+          return true
+        } catch {
+          return false
+        }
       },
     }
   },

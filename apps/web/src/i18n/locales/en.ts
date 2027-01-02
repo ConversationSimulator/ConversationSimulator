@@ -12,6 +12,8 @@ export const en = {
     safetyViolation: 'The content was blocked by the safety policy.',
     turnLimitExceeded: 'The turn limit for this scenario has been reached.',
     turnTimeout: 'The turn timed out. Please try again.',
+    turnStopped: 'The reply was stopped. Nothing was recorded.',
+    turnInProgress: 'Another reply is still being written.',
     internalError: 'An internal error occurred.',
     unauthorized: 'Unauthorized.',
     unknown: 'An unexpected error occurred.',
@@ -190,6 +192,48 @@ export const en = {
     // Demo only: its model is fixed and its Settings has no engine panel, so
     // this is the one thing its hardware can do.
     closeOtherApps: 'Closing other apps usually helps.',
+    // The one control the panel has (issue #540): stop the reply being
+    // written. `stop` is the word on the button, `stopLabel` what a screen
+    // reader says for it, `stopKey` the key that does the same.
+    stop: 'Stop',
+    stopLabel: 'Stop the reply',
+    stopKey: 'Esc',
+  },
+  // A turn that did not happen (issues #541, #540). Each title stands over
+  // the engine's own sentence when it sent one; the description is for when
+  // it did not. "The model" is the program that writes the replies.
+  turnErrors: {
+    timedOut: {
+      title: 'The reply took too long',
+      description: 'The model did not finish the reply in time. Nothing was recorded.',
+    },
+    modelUnavailable: {
+      title: 'The model is not running',
+      description: 'No reply could be written because the model is not running. Nothing was recorded.',
+    },
+    stopped: {
+      title: 'The reply was stopped',
+      description: 'Nothing was recorded.',
+    },
+    inProgress: {
+      title: 'Another reply is still being written',
+      description: 'Wait for it to finish, then send your message again.',
+    },
+    // The button that sends the same message again, as the same turn.
+    tryAgain: 'Try again',
+    // Added to the card when the message the turn carried was put back.
+    messageReturned: 'Your message is back in the box.',
+  },
+  // The conversation screen: stopping a reply and ending mid-reply (issue #540).
+  conversation: {
+    replyCancelled: 'Reply cancelled. Your message is back in the box.',
+    // Stop reached the core after the turn was saved: the exchange stands.
+    replyKept: 'The reply had already been saved, so it was kept.',
+    endConfirm: {
+      question: 'End the conversation now? The reply being written will be discarded.',
+      confirm: 'End the conversation',
+      cancel: 'Keep going',
+    },
   },
   // The hands-free composer (components/HandsFreeStatus.tsx): the one status
   // area that says whose turn it is, shows the wait after the player stops

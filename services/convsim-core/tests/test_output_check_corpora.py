@@ -27,7 +27,8 @@ from convsim_core.services.utterance_stream import SentenceGate
 from convsim_prompt import (
     TurnEvent,
     count_rejections,
-    parse_turn_output,
+    read_turn_output,
+    rule_on_line,
     scenario_public_brief,
     validate_npc_output,
 )
@@ -203,21 +204,11 @@ _ISSUE_LINES = [
 ]
 
 
-class _CountingRuntime:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def call_llm(self, prompt: str) -> str:
-        self.calls += 1
-        return "{}"
-
-
 @pytest.mark.parametrize("key, line", _ISSUE_LINES)
 def test_an_issue_line_costs_no_retry_and_ends_no_session(key, line):
     data = _scenario(key)
-    runtime = _CountingRuntime()
     events: List[TurnEvent] = []
-    output = parse_turn_output(
+    first = read_turn_output(
         json.dumps({
             "npc_utterance": line,
             "npc_emotion": "neutral",
@@ -227,12 +218,16 @@ def test_an_issue_line_costs_no_retry_and_ends_no_session(key, line):
             "safety": {"status": "ok"},
             "session_control": {"continue_session": True},
         }),
-        runtime=runtime,
-        hidden_agenda=data.npc.private_persona.hidden_agenda,
         turn_events=events,
-        public_brief=scenario_public_brief(data),
     )
-    assert runtime.calls == 0
+    ruling = rule_on_line(
+        first,
+        hidden_agenda=data.npc.private_persona.hidden_agenda,
+        public_brief=scenario_public_brief(data),
+        turn_events=events,
+    )
+    assert ruling.retry_for is None, "the check asked for the line again"
+    output = ruling.output
     assert output.npc_utterance == line
     assert output.safety.status == "ok"
     assert output.session_control.continue_session is True

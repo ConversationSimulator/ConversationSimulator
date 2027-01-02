@@ -19,6 +19,9 @@ vi.mock('../api/client', () => ({
   api: {
     startSession: vi.fn(),
     submitTurn: vi.fn(),
+    // Asking for a turn by its id, and stopping one (issues #541, #540).
+    getTurn: vi.fn(),
+    cancelTurn: vi.fn(),
     endSession: vi.fn(),
     generateDebrief: vi.fn(),
     connectSession: vi.fn(),
@@ -56,6 +59,10 @@ import { DEEP_CONVERSATION_TURNS } from '../hooks/useSteamAchievements'
 import { api, apiClient } from '../api/client'
 import { clearTurnSamples, readTurnSamples, recordTurnSample } from '../lib/turnEstimate'
 const mockApi = vi.mocked(api)
+
+// Every message goes out with an id of its own and a way to drop the request
+// (issues #541, #540). Tests that are about neither match them with this.
+const A_TURN = expect.objectContaining({ turnId: expect.any(String) })
 const mockApiClient = vi.mocked(apiClient)
 
 const SESSION_ID = 'sess-demo0001'
@@ -168,8 +175,11 @@ beforeEach(() => {
   // and jsdom keeps it between tests in the same file — so a later test would
   // inherit the previous one's wording level.
   localStorage.clear()
+  // A test that ends with a reply still being written leaves its message as
+  // the session's draft (issue #540), and every test here uses one session id.
+  sessionStorage.clear()
   // Default: connectSession returns a no-op connection; getScenario returns null
-  mockApi.connectSession.mockReturnValue({ close: vi.fn() })
+  mockApi.connectSession.mockReturnValue({ close: vi.fn(), cancelTurn: vi.fn() })
   mockApi.getScenario.mockResolvedValue({ ok: true, data: null } as never)
   // Rendering without route state is the resume path, so the screen asks the
   // core for the setup it recorded. Default to "unavailable": these tests are
@@ -179,6 +189,18 @@ beforeEach(() => {
     error: { kind: 'network', message: 'not mocked' },
   } as never)
   mockApiClient.uploadAudio.mockResolvedValue({ ok: true, data: { transcript: null, status: 'unavailable' } })
+  // By default the core is one from before a turn could be asked for by its
+  // id (issue #541): the question is answered 404, and the screen falls back
+  // to reading the transcript, which is what the tests of issue #489 describe.
+  // The tests of the lookup itself give it a core that answers.
+  mockApi.getTurn.mockResolvedValue({
+    ok: false,
+    error: { kind: 'http-error', message: '404 Not Found', status: 404 },
+  })
+  mockApi.cancelTurn.mockResolvedValue({
+    ok: true,
+    data: { session_id: SESSION_ID, cancelled: true, state: 'PlayerTurnListening' },
+  })
   // No recorded turns on this machine unless a test says otherwise (issue #539).
   mockApi.getRollingSpeeds.mockResolvedValue({
     ok: true,
@@ -887,7 +909,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       mockApi.submitTurn.mockResolvedValue({ ok: true, data: turnResponse })
@@ -946,7 +968,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       renderConversation()
@@ -1055,7 +1077,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       renderConversation()
@@ -1082,7 +1104,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       renderConversation()
@@ -1108,7 +1130,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       renderConversation()
@@ -1137,7 +1159,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
@@ -1178,7 +1200,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       // submitTurn never resolves — simulates LLM streaming finishing before REST returns
@@ -1236,7 +1258,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       mockApi.submitTurn.mockResolvedValue({ ok: true, data: turnResponse })
@@ -1274,7 +1296,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       mockApi.submitTurn.mockResolvedValue({ ok: false, error: { kind: 'network', message: 'Turn failed' } })
@@ -1312,7 +1334,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       return { fire: (event) => act(() => wsCallback?.(event)) }
@@ -1402,7 +1424,7 @@ describe('Conversation screen', () => {
         resolveFirst!({ ok: true, data: turnResponse })
       })
       await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(2))
-      expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false)
+      expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false, A_TURN)
       await waitFor(() => expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument())
       // Both messages are in the transcript, numbered as two whole turns.
       await waitFor(() => expect(screen.getByText('My follow-up.')).toBeInTheDocument())
@@ -1457,7 +1479,7 @@ describe('Conversation screen', () => {
       mockApi.submitTurn.mockResolvedValue({ ok: true, data: turnResponse })
       fireEvent.click(screen.getByRole('button', { name: /submit/i }))
       await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(2))
-      expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false)
+      expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false, A_TURN)
     })
 
     it('hands back a second queued message after a second failed turn', async () => {
@@ -1538,7 +1560,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       mockApi.getScenario.mockResolvedValue({ ok: true, data: namedScenario })
@@ -1568,7 +1590,7 @@ describe('Conversation screen', () => {
       mockApi.connectSession.mockImplementation((_id, cb, opts) => {
         wsCallback = cb
         opts?.onStatus?.('open')
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       mockApi.getScenario.mockResolvedValue({ ok: true, data: namedScenario })
@@ -1592,7 +1614,7 @@ describe('Conversation screen', () => {
       recordTurnSample(MODEL_NAME, 40_000)
       mockApi.connectSession.mockImplementation((_id, _cb, opts) => {
         opts?.onStatus?.('open')
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
@@ -1624,8 +1646,10 @@ describe('Conversation screen', () => {
       await waitFor(() => expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100'))
       fire(progress('writing', null, 4))
       await waitFor(() => expect(heading()).toHaveTextContent('Dana Whitfield is replying…'))
-      // Focus rests on the panel during the wait, never on the page body.
-      expect(document.activeElement).toBe(screen.getByTestId('npc-turn-progress'))
+      // Focus rests in the panel during the wait, never on the page body: on
+      // its Stop control, the one thing there is to press (issue #540).
+      expect(document.activeElement).toBe(screen.getByTestId('npc-turn-stop'))
+      expect(screen.getByTestId('npc-turn-progress')).toContainElement(screen.getByTestId('npc-turn-stop'))
     })
 
     it('estimates when the reply will start from this machine\'s speeds, and drops it once words arrive', async () => {
@@ -2045,7 +2069,7 @@ describe('Conversation screen', () => {
       mockApi.startSession.mockResolvedValue({ ok: true, data: startResponse })
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
     })
 
@@ -3090,7 +3114,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
       vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -3133,7 +3157,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
       vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -3166,7 +3190,7 @@ describe('Conversation screen', () => {
         await vi.advanceTimersByTimeAsync(DEADLINE_MS)
 
         await waitFor(() => expect(mockApi.submitTurn).toHaveBeenCalledTimes(2))
-        expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false)
+        expect(mockApi.submitTurn).toHaveBeenLastCalledWith(SESSION_ID, 'My follow-up.', false, A_TURN)
         expect(screen.queryByTestId('queued-message')).not.toBeInTheDocument()
         expect(screen.getByText('My follow-up.')).toBeInTheDocument()
       } finally {
@@ -3223,8 +3247,9 @@ describe('Conversation screen', () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
       try {
         await submitAndWait(ABANDON_MS)
+        // The screen's own deadline reads as the core's timeout does (issue #541).
         await waitFor(() =>
-          expect(screen.getByRole('alert')).toHaveTextContent('Request timed out'),
+          expect(screen.getByRole('alert')).toHaveTextContent('The reply took too long'),
         )
         expect(screen.queryByText('My answer.')).not.toBeInTheDocument()
         expect(screen.getByRole('textbox', { name: /your response/i })).not.toBeDisabled()
@@ -3242,8 +3267,9 @@ describe('Conversation screen', () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
       try {
         await submitAndWait(ABANDON_MS)
+        // The screen's own deadline reads as the core's timeout does (issue #541).
         await waitFor(() =>
-          expect(screen.getByRole('alert')).toHaveTextContent('Request timed out'),
+          expect(screen.getByRole('alert')).toHaveTextContent('The reply took too long'),
         )
         // Nothing landed, so the optimistic player turn is rolled back for a retry.
         expect(screen.queryByText('My answer.')).not.toBeInTheDocument()
@@ -3447,7 +3473,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
       vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -3484,7 +3510,7 @@ describe('Conversation screen', () => {
       let wsCallback: ((event: WsEvent) => void) | null = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       mockApi.submitTurn.mockReturnValue(new Promise(() => {}))
       vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -3896,7 +3922,7 @@ describe('Conversation — Steam achievement call sites', () => {
     let wsCallback: ((event: WsEvent) => void) | null = null
     mockApi.connectSession.mockImplementation((_id, cb) => {
       wsCallback = cb
-      return { close: vi.fn() }
+      return { close: vi.fn(), cancelTurn: vi.fn() }
     })
     // Resume at one turn short of the threshold, so the turn submitted below is
     // the one that must grant it.
@@ -3980,7 +4006,7 @@ describe('Conversation — Steam achievement call sites', () => {
       wsCallback = null
       mockApi.connectSession.mockImplementation((_id, cb) => {
         wsCallback = cb
-        return { close: vi.fn() }
+        return { close: vi.fn(), cancelTurn: vi.fn() }
       })
       // useMicCapture decides "supported" at hook init, so both of these have to
       // be in place before the first render.

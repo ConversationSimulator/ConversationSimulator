@@ -24,6 +24,9 @@ vi.mock('../api/client', () => ({
   api: {
     startSession: vi.fn(),
     submitTurn: vi.fn(),
+    // Asking for a turn by its id, and stopping one (issues #541, #540).
+    getTurn: vi.fn(),
+    cancelTurn: vi.fn(),
     endSession: vi.fn(),
     generateDebrief: vi.fn(),
     connectSession: vi.fn(),
@@ -164,7 +167,7 @@ function connectSocket(): { fire: (event: WsEvent) => void } {
   let handler: ((event: WsEvent) => void) | null = null
   mockApi.connectSession.mockImplementation((_id, cb) => {
     handler = cb
-    return { close: vi.fn() }
+    return { close: vi.fn(), cancelTurn: vi.fn() }
   })
   return { fire: (event) => act(() => handler?.(event)) }
 }
@@ -193,7 +196,16 @@ function figure(which: 'theirs' | 'yours' | 'target' | 'agreed'): HTMLElement {
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
-  mockApi.connectSession.mockReturnValue({ close: vi.fn() })
+  // A test that ends with a reply still being written leaves its message as
+  // the session's draft (issue #540), and every test here uses one session id.
+  sessionStorage.clear()
+  mockApi.connectSession.mockReturnValue({ close: vi.fn(), cancelTurn: vi.fn() })
+  // A core from before a turn could be asked for by its id (issue #541):
+  // past the deadline the screen reads the transcript instead.
+  mockApi.getTurn.mockResolvedValue({
+    ok: false,
+    error: { kind: 'http-error', message: '404 Not Found', status: 404 },
+  })
   mockApi.getScenario.mockResolvedValue({ ok: true, data: scenario } as never)
   mockApi.getSession.mockResolvedValue({
     ok: false,

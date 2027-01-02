@@ -70,6 +70,18 @@ export interface NpcTurnProgressProps {
    *  engine panel. The slow footnote then also offers the one hardware lever
    *  that edition has: closing other apps. */
   demo?: boolean
+  /**
+   * Stop the reply being written (issue #540). When given, the panel shows a
+   * Stop control for as long as it is active; Escape, and so a controller's B
+   * button, presses it.
+   */
+  onStop?: () => void
+  /**
+   * Something else on the screen answers Escape just now: a transcript being
+   * checked before it is sent, a question waiting for its answer. The key is
+   * left to it, and so is the focus.
+   */
+  escapeTaken?: boolean
 }
 
 /**
@@ -105,6 +117,11 @@ export interface NpcTurnProgressProps {
  * live region created in the same breath as its text is not reliably
  * announced. During a wait, focus rests on the panel so a controller's next
  * press does not leave the conversation.
+ *
+ * The panel's one control is Stop (issue #540), for the screen that can stop
+ * a reply. It is where the focus rests during the wait, so the one thing a
+ * keyboard or a controller can do about a reply in progress is one press
+ * away, and Escape does the same from anywhere on the page.
  */
 export default function NpcTurnProgress({
   active,
@@ -117,16 +134,49 @@ export default function NpcTurnProgress({
   replyStart = null,
   yourTurn = false,
   demo = false,
+  onStop,
+  escapeTaken = false,
 }: NpcTurnProgressProps) {
   const { t } = useTranslation()
   const reduceMotion = useReducedMotion()
   const panelRef = useRef<HTMLDivElement>(null)
+  const stopRef = useRef<HTMLButtonElement>(null)
+  const canStop = onStop !== undefined
+  // The listener below lives for the whole wait; it must press the Stop of
+  // the render that is on screen, not of the one that installed it.
+  const onStopRef = useRef(onStop)
+  onStopRef.current = onStop
 
   // Focus rests here while the turn is out (issue #539): the control that held
   // focus is disabled, so without this a gamepad's next press leaves the page.
+  // It rests on Stop when there is one, and is not taken from whatever holds
+  // Escape. When that lets go while the turn is still out, focus comes here
+  // only if it was left on nothing: a question that hands the keyboard back
+  // to the button that asked it keeps it there.
+  const wasActiveRef = useRef(false)
   useEffect(() => {
-    if (active) panelRef.current?.focus({ preventScroll: true })
-  }, [active])
+    const starting = active && !wasActiveRef.current
+    wasActiveRef.current = active
+    if (!active || escapeTaken) return
+    const focused = document.activeElement
+    if (!starting && focused !== null && focused !== document.body) return
+    ;(stopRef.current ?? panelRef.current)?.focus({ preventScroll: true })
+  }, [active, escapeTaken, canStop])
+
+  // Escape stops the reply from anywhere on the page. A controller's B button
+  // arrives here too: it is sent as Escape (hooks/useGamepadNavigation.ts).
+  // A key some other control has already answered is left alone.
+  useEffect(() => {
+    if (!active || !canStop || escapeTaken) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.repeat || e.defaultPrevented) return
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      e.preventDefault()
+      onStopRef.current?.()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [active, canStop, escapeTaken])
 
   const name = npcName?.trim() || null
   // Seconds under a minute and minutes from a minute on, the grid
@@ -316,15 +366,58 @@ export default function NpcTurnProgress({
             <span data-testid="npc-turn-progress-heading" aria-hidden="true">
               {phrase}
             </span>
-            <span
-              data-testid="npc-turn-progress-clock"
-              aria-hidden="true"
-              style={{
-                fontVariantNumeric: 'tabular-nums',
-                color: overrun ? 'var(--cs-event, #fbbf24)' : 'var(--cs-text, #e8e8ea)',
-              }}
-            >
-              {hasEstimate ? `${elapsedText} / ~${estimateText}` : elapsedText}
+            <span style={{ display: 'inline-flex', alignItems: 'baseline', gap: '0.75rem', flexShrink: 0 }}>
+              <span
+                data-testid="npc-turn-progress-clock"
+                aria-hidden="true"
+                style={{
+                  fontVariantNumeric: 'tabular-nums',
+                  color: overrun ? 'var(--cs-event, #fbbf24)' : 'var(--cs-text, #e8e8ea)',
+                }}
+              >
+                {hasEstimate ? `${elapsedText} / ~${estimateText}` : elapsedText}
+              </span>
+              {canStop && (
+                // On the clock's row, not a row of its own: the panel keeps
+                // the height the page is laid out around (Conversation.css).
+                <button
+                  ref={stopRef}
+                  type="button"
+                  data-testid="npc-turn-stop"
+                  aria-label={t('turnProgress.stopLabel')}
+                  onClick={() => onStop?.()}
+                  // The Enter that sent the message may still be held down
+                  // when the focus arrives here. A key that is repeating is
+                  // that one, not a decision to stop.
+                  onKeyDown={(e) => {
+                    if (e.repeat) e.preventDefault()
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'baseline',
+                    gap: '0.4rem',
+                    padding: '0.25rem 0.6rem',
+                    borderRadius: 6,
+                    border: '1px solid var(--cs-text-faint, #71717a)',
+                    background: 'transparent',
+                    color: 'var(--cs-text, #e8e8ea)',
+                    fontSize: '0.75rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t('turnProgress.stop')}
+                  <kbd
+                    aria-hidden="true"
+                    style={{
+                      fontFamily: 'inherit',
+                      fontSize: '0.7rem',
+                      color: 'var(--cs-text-muted, #a1a1aa)',
+                    }}
+                  >
+                    {t('turnProgress.stopKey')}
+                  </kbd>
+                </button>
+              )}
             </span>
           </div>
 

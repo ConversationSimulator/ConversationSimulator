@@ -308,11 +308,17 @@ class TurnTimingBuilder:
 def persist_turn_timing(
     conn: sqlite3.Connection,
     session_id: str,
-    turn_number: int,
+    turn_number: int | None,
     timing: TurnTiming,
     occurred_at: str,
 ) -> int:
     """Write the record as a ``turn_timing`` event; returns the event row id.
+
+    ``turn_number`` is None for an attempt that was stopped before it
+    committed (issue #540): it is no turn of the conversation, so it is kept
+    at the session's level, where no turn's record and no rolling median
+    reads it (``load_turn_timings`` skips it, and its ``stopped`` flag keeps
+    it out of ``rolling_speeds``).
 
     Lives in ``turn_session_events`` so it is deleted with the session (the
     table cascades on ``turn_sessions``) and by "Clear all local data", and so

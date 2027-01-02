@@ -123,12 +123,59 @@ export interface SessionStartResponse {
 
 export interface TurnRequest {
   content: string;
+  /** True when the player began speaking over the reply before this one. */
+  barged_in?: boolean;
+  /**
+   * The client's own name for this message (issue #541): one per message the
+   * player sends, 8 to 64 characters of `[A-Za-z0-9_-]`. Sending the same id
+   * again never runs the turn twice: it joins the turn while it is being
+   * written, and gets the stored result once it has been saved.
+   */
+  turn_id?: string;
 }
 
 export interface TurnResponse {
   session_id: string;
   state: SessionState;
   events: SessionEvent[];
+  /** The id the request carried, when it carried one. */
+  turn_id?: string | null;
+  /**
+   * True when the turn had already been saved and this is its stored result:
+   * nothing was written again. The closing line, when there is one, is
+   * already inside the reply's `content`.
+   */
+  replayed?: boolean;
+}
+
+/** What the core knows of a turn, asked for by its id (issue #541). */
+export type TurnLookupStatus =
+  /** Still being written. Keep waiting. */
+  | 'in_flight'
+  /** Saved: `response` is its stored result. */
+  | 'committed'
+  /** Not held and not running: it failed, was stopped, or never arrived. Nothing was saved under this id. */
+  | 'unknown';
+
+export interface TurnLookupResponse {
+  session_id: string;
+  turn_id: string;
+  status: TurnLookupStatus;
+  /** The stored result when `status` is `committed`, in the shape of a replayed turn; null otherwise. */
+  response: TurnResponse | null;
+}
+
+/** Stop the reply being written (issue #540). With an id, only when it is that turn. */
+export interface TurnCancelRequest {
+  turn_id?: string;
+}
+
+export interface TurnCancelResponse {
+  session_id: string;
+  /** False when there was nothing to stop. */
+  cancelled: boolean;
+  /** The session's flow state once the reply has been stopped. */
+  state: SessionState;
 }
 
 export interface SessionEndResponse {

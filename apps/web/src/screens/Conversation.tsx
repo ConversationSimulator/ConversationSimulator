@@ -10,6 +10,7 @@ import type {
   RollingSpeeds,
   ScenarioInfo,
   SessionCreateRequest,
+  TurnCancelResponse,
   TurnResponse,
   TurnStage,
   WsEvent,
@@ -37,8 +38,10 @@ import {
 import { useTranslation } from '../i18n'
 import { isDevModeEnabled } from '../privacyPrefs'
 import { getVoiceTimingPrefs } from '../components/VoiceSettingsPanel'
-import type { ApiError } from '../api/errors'
-import type { ApiResult } from '../api/client'
+import { turnLeftNothing, type ApiError } from '../api/errors'
+import type { ApiResult, WsConnection } from '../api/client'
+import { newTurnId } from '../lib/turnId'
+import { clearTurnDraft, readTurnDraft, writeTurnDraft } from '../lib/turnDraft'
 import { ApiErrorView } from '../components/ApiErrorView'
 import { useIsDemo } from '../edition'
 import { useUiLanguageLevel } from '../hooks/useUiLanguageLevel'
@@ -72,6 +75,17 @@ const TURN_RECONCILE_INTERVAL_MS = 15_000
 // 1024-token reply at ~3 tokens/s is ~8.5 min), so giving up here really does
 // mean the request, not the model, is stuck.
 const TURN_ABANDON_MS = 600_000
+
+// After a reply is stopped, the player's next message waits for the core to
+// answer the cancel before it goes out, so it is never refused as a second
+// turn while the first is still being unwound. This is the longest it waits:
+// a cancel that never answers must not hold the conversation.
+//
+// It also waits for what the cancel found out. A turn the core had already
+// saved is never stopped, and is put back on the screen (see
+// _turnStoodAfterStop); the next message goes out after that, not into the
+// middle of it.
+const CANCEL_SETTLE_MS = 5_000
 
 // How near its end the page has to be for it to go on following the
 // conversation. Past this the player has scrolled up to look at something,
@@ -160,8 +174,63 @@ type Banner = {
   labels?: Record<string, string>
 }
 
-/** Result of one post-deadline check of what the session actually recorded. */
+/** Result of one post-deadline check of what the session's transcript holds. */
 type ReconcileOutcome = 'adopted' | 'pending' | 'unavailable'
+
+/**
+ * One message on its way to the core (issues #541, #540), from the moment it
+ * is sent until it is answered, fails or is stopped.
+ */
+type TurnAttempt = {
+  /** The id the core keeps the turn under. The same id never runs a turn twice. */
+  turnId: string
+  text: string
+  bargedIn: boolean
+  /** The player's row, put in the transcript before the reply exists. */
+  playerRowId: number
+  /** Drops the request when the reply is stopped or the screen is left. */
+  abort: AbortController
+  /** Set once the turn was stopped. Whatever its request says after that is not applied. */
+  stopped: boolean
+  /** Set once the request has gone out. A message held behind a stop has not been sent yet. */
+  sent: boolean
+  /** Ends the wait for the request when the turn is stopped. */
+  release: () => void
+  /** Where this reply's sentences are spoken from, as far as they were queued. */
+  audioUrls: string[]
+  /** Sentences of this same turn the player heard on an earlier try. */
+  heardBefore: string[]
+}
+
+/** A turn that failed with its words handed back, so the same words go out again as the same turn. */
+type FailedTurn = { turnId: string; text: string; bargedIn: boolean; heard: string[] }
+
+// What the screen's own deadline says of a turn request that has gone quiet.
+// It carries the core's code for a reply that timed out, so the two read the
+// same to the player whichever of them noticed (api/errors.ts).
+const GAVE_UP_WAITING: ApiResult<TurnResponse> = {
+  ok: false,
+  error: { kind: 'timeout', message: 'The reply took too long.', code: 'TURN_TIMEOUT' },
+}
+
+// Stands in for the answer of a turn that was stopped before its request
+// answered, or before it was sent at all. Never shown: a stopped turn is put
+// right where it is stopped, and its wait only has to end.
+const NEVER_SENT: ApiResult<TurnResponse> = {
+  ok: false,
+  error: { kind: 'network', message: 'The reply was stopped.' },
+}
+
+/** What the wait after the deadline came to. */
+type DeadlineVerdict =
+  /** The core holds the turn: this is its stored result. */
+  | { kind: 'committed'; response: TurnResponse }
+  /** The turn is on screen with no response to carry it (an older core: the stream, or its transcript). */
+  | { kind: 'adopted' }
+  /** The core holds no such turn and is not writing one. */
+  | { kind: 'nothing-saved' }
+  /** Still not known: the request answered meanwhile, the ceiling passed, or the wait was cut short. */
+  | { kind: 'undecided' }
 
 function NpcAvatar() {
   return (
@@ -434,6 +503,47 @@ export default function Conversation() {
   // Each hand-back gets a new id, so the composer can tell two apart.
   const [returnedText, setReturnedText] = useState<{ id: number; text: string } | null>(null)
   const returnedTextSeqRef = useRef(0)
+  // The message on its way to the core, while there is one (issues #541, #540).
+  const turnAttemptRef = useRef<TurnAttempt | null>(null)
+  // The last turn that failed and gave its words back. Its id is kept so that
+  // the same words, sent again from the error card or from the box, are the
+  // same turn to the core: joined if it is still being written, answered from
+  // the record if it was saved after all, and never run twice. The state is
+  // what the error card's "Try again" is drawn from.
+  const failedTurnRef = useRef<FailedTurn | null>(null)
+  const [failedTurn, setFailedTurn] = useState<FailedTurn | null>(null)
+  // Handed-back words the screen has sent again itself, for the box to let go of.
+  const [withdrawnText, setWithdrawnText] = useState<{ id: number; text: string } | null>(null)
+  const withdrawnTextSeqRef = useRef(0)
+  // The session socket, for the one message this screen sends on it.
+  const connRef = useRef<WsConnection | null>(null)
+  // The cancel the core has yet to answer (see CANCEL_SETTLE_MS).
+  const cancelSettlingRef = useRef<Promise<void> | null>(null)
+  // Set when a reply is stopped here: until the core confirms it, or the next
+  // message goes out, words and voice still arriving belong to the stopped
+  // reply and are not shown or spoken.
+  const discardStreamRef = useRef(false)
+  // The one line Stop leaves: the reply was stopped and the words are back
+  // in the box, or it had already been saved and was kept.
+  const [stopNotice, setStopNotice] = useState<'cancelled' | 'kept' | null>(null)
+  // How many turn requests have gone out, so a stop can tell whether another
+  // message was sent after it.
+  const sendsRef = useRef(0)
+  // A transcript is being checked in the reply box, or "End session" is
+  // waiting for its answer: either one answers Escape, so Stop does not.
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const [confirmingEnd, setConfirmingEnd] = useState(false)
+  const endButtonRef = useRef<HTMLButtonElement>(null)
+  const keepGoingRef = useRef<HTMLButtonElement>(null)
+  // What is in the reply box, and whether it is being kept as this session's
+  // draft (lib/turnDraft.ts): words left unanswered when the screen was closed.
+  const boxTextRef = useRef('')
+  const draftActiveRef = useRef(false)
+  // Where the keyboard was when the turn was sent, and whether the turn ended
+  // by giving words back: together they say where focus goes when it ends.
+  const focusBeforeTurnRef = useRef<HTMLElement | null>(null)
+  const wordsReturnedRef = useRef(false)
+  const dockRef = useRef<HTMLDivElement>(null)
 
   const transcriptRef = useRef<HTMLDivElement>(null)
   // The whole page, and whether it is following the conversation (see the
@@ -455,6 +565,10 @@ export default function Conversation() {
   // Mirrors of state the async turn handlers read after awaiting, where the
   // values captured by their closure are already stale.
   const sessionStateRef = useRef(sessionState)
+  // The unmount cleanup and the socket handler are made once; they read the
+  // session's id here.
+  const sessionIdRef = useRef(sessionId)
+  sessionIdRef.current = sessionId
   phaseRef.current = phase
   sessionStateRef.current = sessionState
   ttsEnabledRef.current = ttsEnabled
@@ -469,6 +583,9 @@ export default function Conversation() {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      // Before the timers go: a reply still being written is stopped, and the
+      // words it was answering are kept for the player's return (issue #540).
+      _leaveMidTurn(true)
       if (turnTimeoutRef.current) clearTimeout(turnTimeoutRef.current)
       if (waitClockRef.current) clearInterval(waitClockRef.current)
       if (reconcileTimerRef.current) clearTimeout(reconcileTimerRef.current)
@@ -482,7 +599,32 @@ export default function Conversation() {
       }
       ttsQueueRef.current = []
     }
+    // _leaveMidTurn reads refs only, so the first render's copy is as good as any.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // The window is closing or reloading with a reply still being written. The
+  // request dies with the page, so the core is told now, and the words are
+  // kept: a reload comes back to this conversation with them in the box.
+  useEffect(() => {
+    const onPageHide = () => _leaveMidTurn(false)
+    window.addEventListener('pagehide', onPageHide)
+    return () => window.removeEventListener('pagehide', onPageHide)
+    // _leaveMidTurn reads refs only, so the first render's copy is as good as any.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Words left unanswered when this conversation was last closed go back in
+  // the reply box (lib/turnDraft.ts). From here the draft follows the box,
+  // until the words are sent or the player clears them.
+  useEffect(() => {
+    if (!sessionId) return
+    const draft = readTurnDraft(sessionId)
+    if (draft === null) return
+    draftActiveRef.current = true
+    returnedTextSeqRef.current += 1
+    setReturnedText({ id: returnedTextSeqRef.current, text: draft })
+  }, [sessionId])
 
   useEffect(() => {
     if (!sessionId) return
@@ -726,6 +868,7 @@ export default function Conversation() {
           : null
       if (!url || ttsQueuedUrlsRef.current.has(url)) continue
       ttsQueuedUrlsRef.current.add(url)
+      turnAttemptRef.current?.audioUrls.push(url)
       const pause = event.payload['thinking_pause_ms']
       const pauseLeft = typeof pause === 'number' ? Math.max(0, pause - waitedMs) : undefined
       _enqueueTtsUrl(url, pauseLeft)
@@ -738,6 +881,9 @@ export default function Conversation() {
     const url = speechAudioUrl(audioPath)
     if (!url || ttsQueuedUrlsRef.current.has(url)) return
     ttsQueuedUrlsRef.current.add(url)
+    // Kept with the turn: if it is stopped or fails, a second try is spoken
+    // from these same addresses, and must not be taken for a repeat.
+    turnAttemptRef.current?.audioUrls.push(url)
     _enqueueTtsUrl(url, thinkingPauseMs)
   }
 
@@ -844,6 +990,243 @@ export default function Conversation() {
       replyVoiceTimerRef.current = null
     }
     if (mountedRef.current) setReplyVoicePending(false)
+  }
+
+  /** Put words the conversation could not send back in the reply box, as one hand-back. */
+  function _returnWords(parts: Array<string | null>) {
+    const text = parts
+      .map((part) => (part ?? '').trim())
+      .filter((part) => part !== '')
+      .join(' ')
+    if (text === '') return
+    returnedTextSeqRef.current += 1
+    setReturnedText({ id: returnedTextSeqRef.current, text })
+    wordsReturnedRef.current = true
+  }
+
+  /**
+   * Take a turn that did not happen off the screen: the player's row, the
+   * reply as far as it had come, and the turn number they shared. Its voice
+   * is stopped, and the addresses its sentences were spoken from are
+   * forgotten: a second try is spoken from the same ones, and would
+   * otherwise be taken for sentences already heard and stay silent.
+   */
+  function _takeTurnBack(attempt: TurnAttempt) {
+    _stopTtsPlayback()
+    for (const url of attempt.audioUrls) ttsQueuedUrlsRef.current.delete(url)
+    ttsAwaitingFirstAudioRef.current = false
+    // The row the socket put up from npc.final, when the line had got that far.
+    const replyRowId = npcTurnCommittedRef.current ? streamedRowIdRef.current : null
+    setTurns((prev) => prev.filter((t) => t.id !== attempt.playerRowId && t.id !== replyRowId))
+    if (devMode) {
+      setDebugEntries((prev) => prev.filter((e) => e.turnId !== attempt.playerRowId && e.turnId !== replyRowId))
+    }
+    rowCountRef.current -= replyRowId !== null ? 2 : 1
+    gameTurnRef.current -= 1
+    npcTurnCommittedRef.current = false
+    streamedRowIdRef.current = null
+    streamingRef.current = ''
+    setStreamingText('')
+    setTurnProgress(null)
+    lineCompleteRef.current = false
+    setLineComplete(false)
+  }
+
+  /**
+   * Tell the core to stop the reply (issue #540): on the socket when it is
+   * open, which is the shortest way in, and over REST either way, which is
+   * the one that is sure to arrive and the one that answers. Nobody waits for
+   * that answer except the next message (see CANCEL_SETTLE_MS).
+   */
+  function _sendCancel(
+    turnId: string,
+    // What the answer is used for, when it is used at all. The next message
+    // waits for this too, so it finds the screen already put right.
+    onAnswer?: (answer: ApiResult<TurnCancelResponse>) => void | Promise<void>,
+  ) {
+    const id = sessionIdRef.current
+    if (!id) return
+    connRef.current?.cancelTurn(turnId)
+    let giveUp: ReturnType<typeof setTimeout> | null = null
+    const answered = Promise.resolve(api.cancelTurn(id, turnId))
+      .then((answer) => onAnswer?.(answer))
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+    const settled: Promise<void> = Promise.race([
+      answered,
+      new Promise<void>((resolve) => {
+        giveUp = setTimeout(resolve, CANCEL_SETTLE_MS)
+      }),
+    ]).then(() => {
+      if (giveUp !== null) clearTimeout(giveUp)
+      if (cancelSettlingRef.current === settled) cancelSettlingRef.current = null
+    })
+    cancelSettlingRef.current = settled
+  }
+
+  /**
+   * The reply was stopped before the turn was saved (issue #540): by the
+   * player here, by the core because the session ended or nobody was left
+   * waiting, or by another window. Nothing of the turn exists, so nothing of
+   * it stays: the screen goes back to the player's turn at once, with their
+   * message in the reply box, without waiting for the core to say so.
+   *
+   * It is not a failure: there is no error card, and nothing is learned about
+   * how long turns take. The hands-free loop is still told the turn did not
+   * happen, the way it is for one that failed, so words it was holding for
+   * the reply come back too.
+   *
+   * Called from the socket handler as well, which is made once, so it reads
+   * refs and sets state and nothing else.
+   */
+  function _turnWasStopped(attempt: TurnAttempt, announce = true) {
+    if (attempt.stopped) return
+    attempt.stopped = true
+    if (turnAttemptRef.current === attempt) turnAttemptRef.current = null
+    discardStreamRef.current = true
+    attempt.abort.abort()
+    if (turnTimeoutRef.current) clearTimeout(turnTimeoutRef.current)
+    deadlineArmRef.current = null
+    if (reconcileTimerRef.current) clearTimeout(reconcileTimerRef.current)
+    _stopWaitClock()
+    _takeTurnBack(attempt)
+    _replyVoiceSettled()
+    // A message queued behind the reply goes back with the one it followed.
+    const queued = queuedMessageRef.current
+    queuedMessageRef.current = null
+    setQueuedMessage(null)
+    _returnWords([attempt.text, queued])
+    setStopNotice(announce ? 'cancelled' : null)
+    setTurnFailures((n) => n + 1)
+    setPhase('active')
+    phaseRef.current = 'active'
+    // Last: this lets the wait in handleSubmit end, and it must find the
+    // screen already put right.
+    attempt.release()
+  }
+
+  /** Stop: the player does not want the reply being written. */
+  function handleStopTurn() {
+    const attempt = turnAttemptRef.current
+    const id = sessionIdRef.current
+    if (!attempt || attempt.stopped) return
+    const sendsAtStop = sendsRef.current
+    _sendCancel(attempt.turnId, async (answer) => {
+      // "Nothing was stopped" has two meanings: there was no such turn, or
+      // it had already been saved, and a saved turn is never stopped. Only
+      // the core can say which. Anything but a plain "it is saved, and here
+      // it is" leaves the stop standing: still being written, unknown, no
+      // answer, or a core from before the question existed.
+      if (!id || !answer.ok || answer.data.cancelled !== false) return
+      const found = await api.getTurn(id, attempt.turnId)
+      if (!found.ok || found.data.status !== 'committed' || !found.data.response) return
+      _turnStoodAfterStop(attempt, found.data.response, sendsAtStop)
+    })
+    _turnWasStopped(attempt)
+  }
+
+  /**
+   * Stop came too late: the core had already saved the turn (issue #540).
+   *
+   * The screen took the exchange off and put the words back in the box, as
+   * Stop does, while the session holds the exchange. Left like that, the
+   * player sends the words again and the conversation has the message twice.
+   * So the turn goes back on the screen as the saved turn it is, the way a
+   * turn answered from the core's record does: the player's row, the reply,
+   * the state change, the ending, the rules. It is not timed and not spoken:
+   * the player asked for it to stop. The words come out of the box again,
+   * and the line about the stop says what happened instead.
+   *
+   * A message the player sent meanwhile has not gone out (it waits for this,
+   * see CANCEL_SETTLE_MS). It is taken back first, so the saved turn is not
+   * put after it. The same words again were the handed-back message, which
+   * is in the saved turn, and are dropped; different words go back in the
+   * box, for the player to send once they have seen the reply that was kept.
+   *
+   * If a message has gone out since the stop (this answer came later than
+   * that wait allows), nothing is changed: a turn is not slid in underneath
+   * one that is being written.
+   */
+  function _turnStoodAfterStop(attempt: TurnAttempt, saved: TurnResponse, sendsAtStop: number) {
+    if (!mountedRef.current) return
+    if (phaseRef.current !== 'active' && phaseRef.current !== 'submitting') return
+    if (sendsRef.current !== sendsAtStop) return
+    const waiting = turnAttemptRef.current
+    if (waiting) {
+      if (waiting.sent || waiting.stopped) return
+      _turnWasStopped(waiting, false)
+    }
+    // The words went back in the box when the reply was stopped. They are in
+    // the saved turn, so they come out: left there they would be sent twice.
+    withdrawnTextSeqRef.current += 1
+    setWithdrawnText({ id: withdrawnTextSeqRef.current, text: attempt.text })
+    const id = sessionIdRef.current
+    if (id && draftActiveRef.current && readTurnDraft(id)?.trim() === attempt.text.trim()) {
+      clearTurnDraft(id)
+      draftActiveRef.current = false
+    }
+    setStopNotice('kept')
+    // The player's row again, under the number the stop gave back.
+    const said = saved.events.find((e) => e.event_type === 'player_turn')?.payload['content']
+    const content = typeof said === 'string' && said.trim() !== '' ? said : attempt.text
+    const rowId = ++turnUidRef.current
+    const turnNum = ++gameTurnRef.current
+    rowCountRef.current += 1
+    setTurns((prev) => [...prev, { id: rowId, role: 'player', content, turnNum }])
+    if (devMode) {
+      setDebugEntries((prev) => [...prev, { turnId: rowId, role: 'player', rawPayload: { content } }])
+    }
+    _commitTurn(saved, { stored: true, waitedMs: 0, heardBefore: [], speak: false })
+  }
+
+  /**
+   * The screen is being left with a reply still being written (issue #540).
+   * The core is told to stop it, so the turn is not saved behind the player's
+   * back, and the words it was answering are kept as this session's draft.
+   *
+   * `unmounting` is false when the whole window is going (a reload, a close):
+   * the page may be kept by the browser and shown again, so it is left as it
+   * would be after Stop.
+   */
+  function _leaveMidTurn(unmounting: boolean) {
+    const attempt = turnAttemptRef.current
+    const id = sessionIdRef.current
+    if (!attempt || attempt.stopped || !id) return
+    writeTurnDraft(
+      id,
+      [attempt.text, queuedMessageRef.current ?? '', boxTextRef.current]
+        .map((part) => part.trim())
+        .filter((part) => part !== '')
+        .join(' '),
+    )
+    if (!unmounting) {
+      draftActiveRef.current = true
+      _sendCancel(attempt.turnId)
+      _turnWasStopped(attempt)
+      return
+    }
+    // Marked to outlive the page (api.cancelTurn), so it still goes out.
+    void api.cancelTurn(id, attempt.turnId)
+    attempt.stopped = true
+    turnAttemptRef.current = null
+    attempt.abort.abort()
+    attempt.release()
+  }
+
+  /** The reply box says what is in it. While a draft is kept, the draft follows. */
+  function handleBoxText(text: string) {
+    boxTextRef.current = text
+    const id = sessionIdRef.current
+    if (!draftActiveRef.current || !id) return
+    if (text.trim() === '') {
+      // Sent, or cleared by the player: either way it is no longer unsent words.
+      clearTurnDraft(id)
+      draftActiveRef.current = false
+    } else {
+      writeTurnDraft(id, text)
+    }
   }
 
   function handleBargeIn() {
@@ -1049,7 +1432,26 @@ export default function Conversation() {
               deadlineArmRef.current?.()
             }
             break
+          case 'turn.stopped': {
+            // The reply was stopped and nothing of the turn was saved (issue
+            // #540). When this screen stopped it, everything is already put
+            // right; when the core did (the session ended, or nobody was
+            // left waiting) or another window did, it is put right now, the
+            // same way and as quietly.
+            const attempt = turnAttemptRef.current
+            const stoppedId = event.payload.turn_id
+            if (attempt && !attempt.stopped && (stoppedId === null || stoppedId === attempt.turnId)) {
+              _turnWasStopped(attempt)
+            }
+            // Nothing more of that reply is coming: what arrives from here
+            // belongs to the next turn.
+            discardStreamRef.current = false
+            break
+          }
           case 'npc.token':
+            // A word of a reply that was stopped here, still on its way when
+            // the core was told: it is not shown.
+            if (discardStreamRef.current) break
             // One checked sentence of the line (issue #538): nothing shown
             // here is ever withdrawn.
             if (!firstTokenMarkedRef.current) {
@@ -1060,6 +1462,7 @@ export default function Conversation() {
             setStreamingText(streamingRef.current)
             break
           case 'npc.final':
+            if (discardStreamRef.current) break
             // The spoken line is complete; the turn's bookkeeping (emotion,
             // state change, flags) is still being written and arrives on
             // scenario.state_delta at commit (issue #538). Older servers sent
@@ -1147,6 +1550,8 @@ export default function Conversation() {
             ])
             break
           case 'tts.audio_chunk':
+            // Nor is a sentence of a stopped reply spoken.
+            if (discardStreamRef.current) break
             if (event.payload.audio_path) {
               _enqueueStreamedSentence(event.payload.audio_path, event.payload.thinking_pause_ms)
             } else if (event.payload.cache_path) {
@@ -1163,11 +1568,13 @@ export default function Conversation() {
             break
         }
       }, { onStatus: (status) => setSocketOpen(status === 'open') })
+      connRef.current = conn
     } catch {
       // WS unavailable — REST-only mode
     }
 
     return () => {
+      if (connRef.current === conn) connRef.current = null
       conn?.close()
     }
     // _enqueueTtsChunk is a ref-only helper; the WS connection must not be
@@ -1230,6 +1637,9 @@ export default function Conversation() {
   /**
    * Reconcile the transcript with convsim-core after a turn deadline expires.
    *
+   * This is the older way of asking, kept for a core that cannot be asked for
+   * a turn by its id (see _awaitServerTurnAfterDeadline).
+   *
    * The core commits the player turn and the NPC reply in one transaction
    * before it answers the request, so a reply that lands just after the
    * deadline is a reply the session already holds. Reporting a timeout there
@@ -1283,63 +1693,92 @@ export default function Conversation() {
    * silence and then a full reply, which hardware slower than the machine in
    * issue #489 genuinely takes. Failing there would reintroduce the reported
    * bug at a longer timescale: a turn the session holds, reported as lost and
-   * rolled back. So the deadline only starts the polling; a verdict waits for
-   * TURN_ABANDON_MS, by which point nothing the core permits can still be
-   * running and the request itself must be wedged.
+   * rolled back. So the deadline only starts the asking; a verdict waits for
+   * the core to give one, or for TURN_ABANDON_MS, by which point nothing the
+   * core permits can still be running and the request itself must be wedged.
+   *
+   * The core is asked for the turn by the id it was sent with (issue #541),
+   * and it answers one of three things. `committed`: the turn is saved, and
+   * here is its stored result, which the caller applies exactly as it would
+   * the request's own answer (state change, ending, rules). `in_flight`: it
+   * is still being written, so keep waiting. `unknown`: it holds no such
+   * turn and is writing none, so nothing was saved and the player can send
+   * the message again.
+   *
+   * A core from before that question existed answers it 404 or 405. For that
+   * core alone the older way stands: the transcript is read and compared by
+   * row count, and a reply the stream put on screen counts as landed.
    *
    * `request` is the submitTurn call the deadline raced, still in flight. Its
-   * own answer outranks anything the transcript can say, so the loop stops the
-   * moment it lands and hands the verdict back to the caller: a late success
-   * carries the state delta, event flags and ending type the transcript does
-   * not, and a real failure (the core's own 504 TURN_TIMEOUT, or a 503 for an
-   * unreachable engine) names its cause instead of being replaced by a vaguer
-   * "took too long" minutes later.
-   *
-   * Returns true when the server's copy was adopted.
+   * own answer outranks anything else, so the loop stops the moment it lands
+   * and hands the verdict back to the caller: a real failure (the core's own
+   * 504 TURN_TIMEOUT, or a 503 for an unreachable engine) names its cause
+   * instead of being replaced by a vaguer "took too long" minutes later.
    */
   async function _awaitServerTurnAfterDeadline(
+    attempt: TurnAttempt,
     request: Promise<ApiResult<TurnResponse>>,
     hasAnswered: () => boolean,
-  ): Promise<boolean> {
-    // Cleared when the transcript endpoint turns out to be unable to answer, so
-    // the loop stops asking it. It keeps waiting on the request regardless:
+    stopped: Promise<unknown>,
+  ): Promise<DeadlineVerdict> {
+    // Who can still be asked: the core by the turn's id, an older core's
+    // transcript, or nobody. Whoever it is, the wait on the request goes on:
     // convsim-core commits the turn whether or not the session saves a
     // transcript, so giving up early there would roll back a turn the session
     // holds — issue #489 again, at the five-minute mark.
-    let askTheTranscript = true
-    while (mountedRef.current && !hasAnswered()) {
-      // A WebSocket npc.final may already have put the reply on screen, in which
-      // case the turn is done. rowCountRef counts that NPC row too, so the
-      // transcript comparison could never see the server pull ahead: left to the
-      // loop this would poll to the ceiling and then report a timeout over a
-      // reply the player is looking at.
-      if (npcTurnCommittedRef.current) {
-        setPhase(isFinishedFlowState(sessionStateRef.current) ? 'ended' : 'active')
-        // The stream put the turn on screen and the caller returns on
-        // `adopted`, so this exit has to count it itself.
-        _checkDeepConversation()
-        return true
+    let ask: 'id' | 'transcript' | 'nobody' = 'id'
+    const cutShort = () => !mountedRef.current || hasAnswered() || attempt.stopped
+    while (!cutShort()) {
+      if (ask === 'id') {
+        const found = await api.getTurn(sessionId!, attempt.turnId)
+        if (cutShort()) break
+        if (found.ok) {
+          if (found.data.status === 'committed' && found.data.response) {
+            return { kind: 'committed', response: found.data.response }
+          }
+          if (found.data.status === 'unknown') return { kind: 'nothing-saved' }
+          // in_flight: the core is still working on it.
+        } else if (found.error.status === 404 || found.error.status === 405) {
+          ask = 'transcript'
+        }
+        // Any other failure says nothing either way — the core may be briefly
+        // busy — so it is asked again on the next round.
       }
-      if (askTheTranscript) {
-        const outcome = await _adoptServerTurnAfterDeadline()
-        if (outcome === 'adopted') return true
-        if (outcome === 'unavailable') askTheTranscript = false
+      if (ask !== 'id') {
+        // A WebSocket npc.final may already have put the reply on screen, in which
+        // case the turn is done. rowCountRef counts that NPC row too, so the
+        // transcript comparison could never see the server pull ahead: left to the
+        // loop this would poll to the ceiling and then report a timeout over a
+        // reply the player is looking at.
+        if (npcTurnCommittedRef.current) {
+          setPhase(isFinishedFlowState(sessionStateRef.current) ? 'ended' : 'active')
+          // The stream put the turn on screen and the caller returns on
+          // `adopted`, so this exit has to count it itself.
+          _checkDeepConversation()
+          return { kind: 'adopted' }
+        }
+        if (ask === 'transcript') {
+          const outcome = await _adoptServerTurnAfterDeadline()
+          if (outcome === 'adopted') return { kind: 'adopted' }
+          if (outcome === 'unavailable') ask = 'nobody'
+        }
       }
-      if (!mountedRef.current || hasAnswered()) return false
-      if (Date.now() - waitStartedAtRef.current >= TURN_ABANDON_MS) return false
+      if (cutShort()) break
+      if (Date.now() - waitStartedAtRef.current >= TURN_ABANDON_MS) break
       // Wake on whichever comes first: the next scheduled re-check, the request
-      // finally answering, or unmount releasing the wait.
+      // finally answering, the reply being stopped, or unmount releasing the wait.
       await Promise.race([
         new Promise<void>((resolve) => {
           reconcileWakeRef.current = resolve
           reconcileTimerRef.current = setTimeout(resolve, TURN_RECONCILE_INTERVAL_MS)
         }),
         request,
+        stopped,
       ])
       if (reconcileTimerRef.current) clearTimeout(reconcileTimerRef.current)
       reconcileWakeRef.current = null
     }
-    return false
+    return { kind: 'undecided' }
   }
 
   // `fromHandsFree` is set for a line the hands-free loop sent. Its microphone
@@ -1357,6 +1796,20 @@ export default function Conversation() {
       return
     }
     if (currentPhase !== 'active') return
+
+    // One id per message (issue #541). The same words sent again after a
+    // failure, from the error card or from the box they were put back in, are
+    // the same message and keep the id: the core joins them to the turn if it
+    // is still being written, answers from its record if the turn was saved
+    // after all, and otherwise writes the reply afresh. Never twice.
+    const again = failedTurnRef.current !== null && failedTurnRef.current.text === text ? failedTurnRef.current : null
+    const turnId = again?.turnId ?? newTurnId()
+    failedTurnRef.current = null
+    setFailedTurn(null)
+    // Where the keyboard is now is where it goes back to when the turn ends.
+    focusBeforeTurnRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    wordsReturnedRef.current = false
+    setStopNotice(null)
 
     // Capture any pending STT metadata before resetting it (set synchronously by onRawStt).
     const rawSttMeta = pendingRawSttRef.current
@@ -1395,8 +1848,9 @@ export default function Conversation() {
       setDebugEntries((prev) => [...prev, playerDebugEntry])
     }
 
-    // Capture barge-in state and reset for next turn.
-    const didBargeIn = bargedInRef.current && !fromHandsFree
+    // Capture barge-in state and reset for next turn. A second try says what
+    // the first did: it is the same message.
+    const didBargeIn = again ? again.bargedIn : bargedInRef.current && !fromHandsFree
     bargedInRef.current = false
 
     _stopTtsPlayback()
@@ -1424,19 +1878,52 @@ export default function Conversation() {
     // Drives the staged "this is taking a while" notice while the turn is out.
     _startWaitClock()
 
+    // The turn, for as long as it is on its way. Stop, "End session" and
+    // leaving the screen all act on this (issue #540).
+    let release: () => void = () => {}
+    const stopped = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const attempt: TurnAttempt = {
+      turnId,
+      text,
+      bargedIn: didBargeIn,
+      playerRowId: playerTurnId,
+      abort: new AbortController(),
+      stopped: false,
+      sent: false,
+      release,
+      audioUrls: [],
+      heardBefore: again?.heard ?? [],
+    }
+    turnAttemptRef.current = attempt
+
     // Wrap the API call with a deadline so the UI is never stuck indefinitely on a
     // request that will never answer. Expiry hands over to the reconcile loop
     // below rather than failing the turn outright, and the request itself is kept
     // so its real answer is still honoured if it lands after the deadline.
-    const request = api.submitTurn(sessionId!, text, didBargeIn)
+    const send = (): Promise<ApiResult<TurnResponse>> => {
+      // From here what arrives on the socket is this turn's, not a stopped one's.
+      discardStreamRef.current = false
+      attempt.sent = true
+      sendsRef.current += 1
+      return api.submitTurn(sessionId!, text, didBargeIn, { turnId, signal: attempt.abort.signal })
+    }
+    // A reply was stopped a moment ago and the core has not yet said so: this
+    // message goes out once it has (see CANCEL_SETTLE_MS). If it is itself
+    // stopped before then, it is never sent at all.
+    const settling = cancelSettlingRef.current
+    const request: Promise<ApiResult<TurnResponse>> =
+      settling === null ? send() : settling.then(() => (attempt.stopped ? NEVER_SENT : send()))
     const late: { result: ApiResult<TurnResponse> | null } = { result: null }
     void request.then((r) => {
       late.result = r
     })
 
     let deadlineExpired = false
-    let result = await Promise.race([
+    const raced = await Promise.race([
       request,
+      stopped.then(() => NEVER_SENT),
       new Promise<ApiResult<TurnResponse>>((resolve) => {
         // Armed once here and again on every turn.progress event: while the
         // core reports stages the turn is alive, and the deadline measures
@@ -1445,16 +1932,24 @@ export default function Conversation() {
           if (turnTimeoutRef.current) clearTimeout(turnTimeoutRef.current)
           turnTimeoutRef.current = setTimeout(() => {
             deadlineExpired = true
-            resolve({ ok: false, error: { kind: 'timeout', message: 'The AI took too long to respond.' } })
+            resolve(GAVE_UP_WAITING)
           }, TURN_TIMEOUT_MS)
         }
         deadlineArmRef.current = arm
         arm()
       }),
     ])
+    // Stopped (issue #540). Everything was put right where it was stopped, and
+    // the player may already be on their next message: nothing here is touched.
+    if (attempt.stopped) return
+    let result = raced
     deadlineArmRef.current = null
     if (turnTimeoutRef.current) clearTimeout(turnTimeoutRef.current)
 
+    // The reply was found by asking the core after the deadline, not delivered
+    // by the request; and whether the core has said nothing of the turn exists.
+    let foundByAsking = false
+    let nothingSaved = false
     if (!result.ok && deadlineExpired) {
       // The deadline expiring says nothing about whether the turn failed:
       // convsim-core commits the player turn and the NPC reply in one
@@ -1462,8 +1957,10 @@ export default function Conversation() {
       // actually has before declaring the turn lost (issue #489). The wait clock
       // keeps running through this, so the player still sees a live "still
       // waiting" notice rather than a screen that goes quiet.
-      const adopted = await _awaitServerTurnAfterDeadline(request, () => late.result !== null)
-      if (adopted) {
+      const verdict = await _awaitServerTurnAfterDeadline(attempt, request, () => late.result !== null, stopped)
+      if (attempt.stopped) return
+      if (verdict.kind === 'adopted') {
+        turnAttemptRef.current = null
         // No response to carry audio: what was spoken came over the socket.
         _replyVoiceSettled()
         // Nor to carry where the rules now stand. The socket normally has;
@@ -1480,11 +1977,23 @@ export default function Conversation() {
         setTurnsLanded((n) => n + 1)
         return
       }
-      // The request answered while the screen was polling. That answer replaces
-      // the deadline's placeholder: a late reply takes the normal commit path
-      // below with its state delta and ending type intact, and a real failure
-      // reports its own cause now instead of a vague timeout at the ceiling.
-      if (late.result !== null) result = late.result
+      if (verdict.kind === 'committed') {
+        // The core holds the turn. Its stored result takes the normal commit
+        // path below, exactly as the request's own answer would have: state
+        // change, ending and rules intact (issue #541).
+        result = { ok: true, data: verdict.response }
+        foundByAsking = true
+      } else if (late.result !== null) {
+        // The request answered while the screen was asking. That answer replaces
+        // the deadline's placeholder: a late reply takes the normal commit path
+        // below with its state delta and ending type intact, and a real failure
+        // reports its own cause now instead of a vague timeout at the ceiling.
+        result = late.result
+      } else if (verdict.kind === 'nothing-saved') {
+        // The core holds no such turn and is writing none. The wait ends as a
+        // reply that took too long, which the player can send again.
+        nothingSaved = true
+      }
     }
     // Read the clock before stopping it: a finished turn is the one measurement
     // the next turn's estimate can be built from.
@@ -1492,37 +2001,52 @@ export default function Conversation() {
     _stopWaitClock()
 
     if (!result.ok) {
-      setError(result.error)
-      // Discard any partial streamed tokens so a failed turn doesn't leave a
-      // phantom "Responding…" bubble alongside the error.
-      streamingRef.current = ''
-      setStreamingText('')
-      // Roll back the optimistic player turn if the NPC never responded, so a
-      // retry doesn't leave an orphaned failed message or skip a turn number.
-      if (!npcTurnCommittedRef.current) {
-        setTurns((prev) => prev.filter((t) => t.id !== playerTurnId))
-        rowCountRef.current -= 1
-        gameTurnRef.current -= 1
-      } else {
-        // The NPC already answered over the WebSocket, so the player turn
-        // stays in the transcript even though the REST call reported an error.
-        _checkDeepConversation()
+      if (result.error.kind === 'http-error' && result.error.code === 'TURN_STOPPED') {
+        // Stopped, and not from here: the session was ended, nobody was left
+        // waiting, or another window stopped it. Handled as Stop is, and as
+        // quietly: it is not a failure (issue #540).
+        _turnWasStopped(attempt)
+        return
       }
-      setTurnProgress(null)
-      lineCompleteRef.current = false
-      setLineComplete(false)
-      _replyVoiceSettled()
+      turnAttemptRef.current = null
+      setError(result.error)
       // A queued message is not sent into a failed turn; it goes back to the
       // player as the box's text rather than vanishing. Left queued it would
       // never be sent, and the hands-free microphone stays off for as long
       // as a message is queued.
       const unsent = queuedMessageRef.current
-      if (unsent !== null) {
-        queuedMessageRef.current = null
-        setQueuedMessage(null)
-        returnedTextSeqRef.current += 1
-        setReturnedText({ id: returnedTextSeqRef.current, text: unsent })
+      queuedMessageRef.current = null
+      setQueuedMessage(null)
+      // Nothing of the turn exists when the core has said so itself: its
+      // answer was a reply that timed out or a model it cannot reach, or it
+      // was asked for the turn and holds none. Otherwise a reply the socket
+      // put on screen is taken for a turn that happened, as before.
+      const turnDidNotHappen = nothingSaved || turnLeftNothing(result.error) || !npcTurnCommittedRef.current
+      if (turnDidNotHappen) {
+        // Take the player's row back with whatever of the reply was on screen,
+        // so a retry doesn't leave an orphaned failed message or skip a turn
+        // number, and put their words back where they typed them (issue
+        // #541). Sent again, they are the same turn.
+        const heard = [...attempt.heardBefore, ...attempt.audioUrls]
+        _takeTurnBack(attempt)
+        _returnWords([text, unsent])
+        const failed: FailedTurn = { turnId, text, bargedIn: didBargeIn, heard }
+        failedTurnRef.current = failed
+        setFailedTurn(failed)
+      } else {
+        // The NPC already answered over the WebSocket, so the player turn
+        // stays in the transcript even though the REST call reported an error.
+        _checkDeepConversation()
+        // Discard any partial streamed tokens so a failed turn doesn't leave a
+        // phantom "Responding…" bubble alongside the error.
+        streamingRef.current = ''
+        setStreamingText('')
+        setTurnProgress(null)
+        lineCompleteRef.current = false
+        setLineComplete(false)
+        _returnWords([unsent])
       }
+      _replyVoiceSettled()
       // The hands-free loop holds spoken words the same way, and is told the
       // same thing: the turn they were waiting for failed.
       setTurnFailures((n) => n + 1)
@@ -1530,22 +2054,56 @@ export default function Conversation() {
       phaseRef.current = 'active'
       return
     }
+    turnAttemptRef.current = null
+    _commitTurn(result.data, {
+      stored: foundByAsking || result.data.replayed === true,
+      waitedMs,
+      heardBefore: attempt.heardBefore,
+      speak: true,
+    })
+  }
+
+  /**
+   * Put a turn the core has saved on the screen: the reply, the state change,
+   * the ending and where the rules stand. The player's row is already there.
+   *
+   * `stored` marks a stored result: the core already held this turn, and
+   * nothing was written for this request (a second try at a turn that had
+   * been saved after all, one found by asking after the deadline, or one
+   * that was saved before Stop reached the core). It is the turn itself and
+   * is applied as one, but it is not a second turn, and the wait was not its
+   * writing: it is not timed, and sentences of it the player has already
+   * heard (`heardBefore`) are not spoken again. `speak` false speaks none of
+   * it: the player asked for the reply to stop.
+   */
+  function _commitTurn(
+    turnData: TurnResponse,
+    how: { stored: boolean; waitedMs: number; heardBefore: string[]; speak: boolean },
+  ) {
     _checkDeepConversation()
-    const turnData = result.data
-    _learnTurnDuration(waitedMs)
+    const storedResult = how.stored
+    const waitedMs = how.waitedMs
+    if (storedResult) {
+      for (const url of how.heardBefore) ttsQueuedUrlsRef.current.add(url)
+    } else {
+      _learnTurnDuration(waitedMs)
+    }
     setTurnsLanded((n) => n + 1)
 
-    if (!firstTokenMarkedRef.current) {
+    if (!storedResult && !firstTokenMarkedRef.current) {
       recordInterval('first_token_ms', 'turn_submit')
       firstTokenMarkedRef.current = true
     }
-    recordInterval('full_response_ms', 'turn_submit')
+    if (!storedResult) recordInterval('full_response_ms', 'turn_submit')
 
     const npcEvent = turnData.events.find((e) => e.event_type === 'npc_turn')
 
     // The reply, spoken. Not gated on the commit guard below either: the text
-    // may have arrived by socket, the audio only ever arrives here.
-    _enqueueTtsFromResponse(turnData.events, waitedMs)
+    // may have arrived by socket, the audio only ever arrives here. A stored
+    // result takes no thinking pause: the reply is not being thought of now.
+    if (how.speak) {
+      _enqueueTtsFromResponse(turnData.events, storedResult ? Number.POSITIVE_INFINITY : waitedMs)
+    }
     _replyVoiceSettled()
 
     // Outside the commit guard below: the reply itself may already be on screen
@@ -1610,13 +2168,28 @@ export default function Conversation() {
         // conversation ended on it with a question, the engine added a closing
         // line after it (issue #586), which only this response carries.
         const closing = payload['closing_line']
-        if (typeof closing === 'string' && closing.trim() !== '') {
-          const turnNum = gameTurnRef.current
+        const stored = payload['content']
+        const turnNum = gameTurnRef.current
+        const replyRow = (rows: TurnEntry[]) => {
+          for (let i = rows.length - 1; i >= 0; i--) {
+            if (rows[i].role === 'npc' && rows[i].turnNum === turnNum) return i
+          }
+          return -1
+        }
+        if (storedResult && typeof stored === 'string' && stored.trim() !== '') {
+          // A stored result carries the whole line, closing line included, and
+          // names no closing line apart from it. The row on screen is not
+          // doubled; where the two differ, what was saved is what is shown.
           setTurns((prev) => {
-            let at = -1
-            for (let i = prev.length - 1; i >= 0; i--) {
-              if (prev[i].role === 'npc' && prev[i].turnNum === turnNum) { at = i; break }
-            }
+            const at = replyRow(prev)
+            if (at < 0 || prev[at].content === stored) return prev
+            const next = prev.slice()
+            next[at] = { ...prev[at], content: stored }
+            return next
+          })
+        } else if (typeof closing === 'string' && closing.trim() !== '') {
+          setTurns((prev) => {
+            const at = replyRow(prev)
             if (at < 0 || prev[at].content.endsWith(closing)) return prev
             const next = prev.slice()
             next[at] = { ...prev[at], content: `${prev[at].content.trimEnd()} ${closing}` }
@@ -1658,9 +2231,55 @@ export default function Conversation() {
     }
   }
 
+  /**
+   * "Try again" on the error card (issue #541): the message that failed goes
+   * out again as it was, under the id it had. It is in the reply box too,
+   * where the failure put it, so the box is told to let go of it.
+   */
+  function handleTryAgain() {
+    const failed = failedTurnRef.current
+    if (!failed || phaseRef.current !== 'active') return
+    withdrawnTextSeqRef.current += 1
+    setWithdrawnText({ id: withdrawnTextSeqRef.current, text: failed.text })
+    void handleSubmit(failed.text)
+  }
+
+  /**
+   * "End session" was pressed. It works while a reply is being written too
+   * (issue #540), but ending then throws that reply away, so the player is
+   * asked first.
+   */
+  function requestEndSession() {
+    if (phaseRef.current === 'submitting') {
+      setConfirmingEnd(true)
+      return
+    }
+    void handleEndSession()
+  }
+
+  /** "Keep going": the question goes, and the keyboard goes back to the button that asked it. */
+  function dismissEndConfirm() {
+    setConfirmingEnd(false)
+    endButtonRef.current?.focus({ preventScroll: true })
+  }
+
   async function handleEndSession() {
-    if (phase !== 'active') return
+    const current = phaseRef.current
+    if (current !== 'active' && current !== 'submitting') return
+    setConfirmingEnd(false)
+    // A reply still being written is discarded with the session. The core
+    // stops it before it ends the session; it is stopped here as well, so
+    // the screen is right at once and stays right if ending then fails. No
+    // line about the message being back in the box: there may be no box.
+    const attempt = turnAttemptRef.current
+    if (attempt && !attempt.stopped) {
+      _sendCancel(attempt.turnId)
+      _turnWasStopped(attempt, false)
+    }
+    // "Try again" belongs to a turn's failure, not to this one.
+    setFailedTurn(null)
     setPhase('ending')
+    phaseRef.current = 'ending'
     setError(null)
     const endResult = await api.endSession(sessionId!)
     if (endResult.ok) {
@@ -1789,6 +2408,26 @@ export default function Conversation() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, queuedMessage])
 
+  // The question "End session" asked was about a reply being written. Once
+  // that reply has landed, failed or been stopped there is nothing to ask.
+  useEffect(() => {
+    if (phase !== 'submitting') setConfirmingEnd(false)
+  }, [phase])
+
+  // The question takes the keyboard when it appears, on the answer that
+  // changes nothing: a second press of the button that asked must not be the
+  // one that ends the conversation.
+  useEffect(() => {
+    if (confirmingEnd) keepGoingRef.current?.focus({ preventScroll: true })
+  }, [confirmingEnd])
+
+  // A conversation that is over has no reply box for a draft to go back to.
+  useEffect(() => {
+    if (phase !== 'ended' || !sessionId) return
+    clearTurnDraft(sessionId)
+    draftActiveRef.current = false
+  }, [phase, sessionId])
+
   const isIdle = phase === 'active'
   // The reply box works while the turn commits, once the whole line is on
   // screen (issue #538): a message sent then is queued, not refused.
@@ -1822,6 +2461,43 @@ export default function Conversation() {
   // reconcile interval long.
   const npcReplyOnScreen = turns[turns.length - 1]?.role === 'npc'
   const isAwaitingNpc = phase === 'submitting' && !npcReplyOnScreen
+  // Something else on the screen answers Escape, so Stop does not.
+  const escapeTaken = reviewOpen || confirmingEnd
+  // During the wait the keyboard rests on Stop (components/NpcTurnProgress.tsx).
+  // When the wait ends, Stop goes, and the keyboard would be left on nothing.
+  // It goes back to the reply box: to the text box when the turn ended by
+  // giving the player's words back, since that is where they are; otherwise
+  // to the control it was on when the message was sent. A player who sent
+  // the message with nothing focused (push-to-talk's Space, hands-free) is
+  // left as they were, so those keys go on working; and focus the player
+  // has since moved somewhere themselves is not taken from there.
+  const wasAwaitingRef = useRef(false)
+  useEffect(() => {
+    if (isAwaitingNpc) {
+      wasAwaitingRef.current = true
+      return
+    }
+    if (!wasAwaitingRef.current) return
+    // Whatever holds Escape holds the keyboard too. This waits until it lets go.
+    if (escapeTaken) return
+    wasAwaitingRef.current = false
+    const focused = document.activeElement
+    if (focused && focused !== document.body && !focused.closest('[data-testid="npc-turn-progress"]')) return
+    const dock = dockRef.current
+    if (!dock) return
+    const usable = (el: HTMLElement | null): el is HTMLElement =>
+      el !== null && el.isConnected && !(el as HTMLButtonElement).disabled
+    const textBox = dock.querySelector<HTMLElement>('input[type="text"]')
+    const before = focusBeforeTurnRef.current
+    const target = wordsReturnedRef.current
+      ? textBox
+      : before === null || before === document.body
+        ? null
+        : dock.contains(before) && usable(before)
+          ? before
+          : textBox
+    if (usable(target)) target.focus({ preventScroll: true })
+  }, [isAwaitingNpc, escapeTaken])
   // Whose turn it is, for the line under the title and the one under the
   // other person's name. The session's own state only changes when a turn is
   // saved, so on its own it reads "Your turn" and "Listening" all the while
@@ -1927,8 +2603,11 @@ export default function Conversation() {
         </div>
         {!isEnded && phase !== 'error' && (
           <button
-            onClick={() => void handleEndSession()}
-            disabled={isBusy || phase === 'starting'}
+            ref={endButtonRef}
+            onClick={requestEndSession}
+            // Not while a reply is being written: the player can end then too,
+            // after being asked (issue #540).
+            disabled={phase === 'ending' || phase === 'starting'}
             style={{
               padding: '0.4rem 1rem',
               borderRadius: 6,
@@ -1943,6 +2622,69 @@ export default function Conversation() {
           </button>
         )}
       </div>
+
+      {/* "End session", pressed while a reply is being written (issue #540).
+          Asked on the page, not in a browser dialog: a controller can answer
+          it, and so can a webview that shows no such dialogs. */}
+      {confirmingEnd && (
+        <div
+          role="alertdialog"
+          aria-labelledby="end-session-question"
+          data-testid="end-session-confirm"
+          // Escape answers "Keep going", and is not also taken as Stop.
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape') return
+            e.preventDefault()
+            e.stopPropagation()
+            dismissEndConfirm()
+          }}
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: '0.75rem',
+            padding: '0.75rem 1rem',
+            borderRadius: 6,
+            border: '1px solid #52525b',
+            background: '#18181b',
+            color: '#e4e4e7',
+            fontSize: '0.875rem',
+          }}
+        >
+          <span id="end-session-question" style={{ flex: '1 1 16rem' }}>
+            {t('conversation.endConfirm.question')}
+          </span>
+          <button
+            ref={keepGoingRef}
+            type="button"
+            onClick={dismissEndConfirm}
+            style={{
+              padding: '0.4rem 1rem',
+              borderRadius: 6,
+              border: '1px solid #52525b',
+              background: 'transparent',
+              color: '#f4f4f5',
+              cursor: 'pointer',
+            }}
+          >
+            {t('conversation.endConfirm.cancel')}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleEndSession()}
+            style={{
+              padding: '0.4rem 1rem',
+              borderRadius: 6,
+              border: '1px solid #7f1d1d',
+              background: '#450a0a',
+              color: '#fecaca',
+              cursor: 'pointer',
+            }}
+          >
+            {t('conversation.endConfirm.confirm')}
+          </button>
+        </div>
+      )}
 
       {/* Beside the conversation in a wide window, above it in a narrow one
           (Conversation.css): who you are talking to, the scene, and what
@@ -2030,8 +2772,17 @@ export default function Conversation() {
         </div>
       </div>
 
-      {/* Error alert */}
-      {error && <ApiErrorView error={error} context="Conversation" />}
+      {/* Error alert. A turn that failed with its words put back can be sent
+          again from here, as the same turn (issue #541). */}
+      {error && (
+        <ApiErrorView
+          error={error}
+          context="Conversation"
+          onRetry={failedTurn && phase === 'active' ? handleTryAgain : undefined}
+          retryLabel={t('turnErrors.tryAgain')}
+          note={failedTurn ? t('turnErrors.messageReturned') : undefined}
+        />
+      )}
 
       {/* Event and safety banners */}
       {banners.map((banner) => (
@@ -2267,6 +3018,8 @@ export default function Conversation() {
           stage={panelStage}
           prompt={turnProgress?.prompt ?? null}
           replyStart={replyStart}
+          onStop={handleStopTurn}
+          escapeTaken={escapeTaken}
           // Hands-free tells the player whose turn it is itself.
           yourTurn={
             handsFreeListening === 'off' &&
@@ -2338,7 +3091,28 @@ export default function Conversation() {
           </div>
         ) : (
           // Where you answer.
-          <div className="conversation-dock">
+          <div ref={dockRef} className="conversation-dock">
+            {/* The one line Stop leaves (issue #540): the reply was stopped,
+                or it had already been saved and was kept. Mounted before it
+                has anything to say, as a live region has to be, and out of
+                the layout until it does. */}
+            <div
+              data-testid="stop-notice"
+              data-notice={stopNotice ?? undefined}
+              role="status"
+              aria-live={quietly ?? 'polite'}
+              style={
+                stopNotice
+                  ? { color: '#a1a1aa', fontSize: '0.8rem' }
+                  : { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0,0,0,0)' }
+              }
+            >
+              {stopNotice === 'cancelled'
+                ? t('conversation.replyCancelled')
+                : stopNotice === 'kept'
+                  ? t('conversation.replyKept')
+                  : ''}
+            </div>
             {queuedMessage !== null && (
               <div
                 data-testid="queued-message"
@@ -2405,6 +3179,9 @@ export default function Conversation() {
               counterpartVoiceStopped={voiceStopped}
               onHandsFreeChange={setHandsFreeListening}
               returnedText={returnedText}
+              withdrawnText={withdrawnText}
+              onBoxText={handleBoxText}
+              onReviewChange={setReviewOpen}
             />
           </div>
         )}

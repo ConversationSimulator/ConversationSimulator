@@ -176,10 +176,34 @@ export interface WsTtsAudioChunkEvent extends WsEventBase {
   };
 }
 
+/** Why a reply was stopped before it was saved (issue #540). */
+export type TurnStoppedReason =
+  /** The player pressed Stop. */
+  | 'player'
+  /** Nobody was left waiting for it: the player went elsewhere. */
+  | 'left'
+  /** The session was ended while it was being written. */
+  | 'session_ended';
+
+/**
+ * The reply being written was stopped and nothing of the turn was saved
+ * (issue #540). The session is back at the player's turn, and any `npc.token`
+ * text shown for that turn is to be taken off the screen.
+ */
+export interface WsTurnStoppedEvent extends WsEventBase {
+  type: 'turn.stopped';
+  payload: {
+    /** The id the turn was sent with; null when it was sent without one. */
+    turn_id: string | null;
+    reason: TurnStoppedReason;
+  };
+}
+
 /** Union of all WebSocket event shapes. */
 export type WsEvent =
   | WsSessionStateEvent
   | WsTurnProgressEvent
+  | WsTurnStoppedEvent
   | WsNpcTokenEvent
   | WsNpcFinalEvent
   | WsScenarioStateDeltaEvent
@@ -192,3 +216,17 @@ export type WsEvent =
 
 /** Union of all valid WebSocket event type strings. */
 export type WsEventType = WsEvent['type'];
+
+// ---------------------------------------------------------------------------
+// Client to server. The socket is otherwise one-way; a message the core does
+// not know is ignored.
+// ---------------------------------------------------------------------------
+
+/** Stop the reply being written (issue #540). With an id, only when it is that turn. */
+export interface WsTurnCancelMessage {
+  type: 'turn.cancel';
+  turn_id?: string;
+}
+
+/** Union of everything a client may send on the session socket. */
+export type WsClientMessage = WsTurnCancelMessage;

@@ -2086,3 +2086,96 @@ describe('VoiceInput — Steam achievement call sites', () => {
     expect(voiceTurnsCounted(invoke)).toBe(0)
   })
 })
+
+// What the conversation needs from the reply box to keep a player's words
+// through a turn that fails, is stopped, or is left (issues #541, #540).
+describe('VoiceInput — words the conversation is keeping', () => {
+  const box = () => screen.getByRole('textbox', { name: /your response/i })
+
+  it('lets go of a handed-back message the conversation sent again by itself', () => {
+    const { rerender } = render(<VoiceInput inputMode="text-only" returnedText={{ id: 1, text: 'My answer.' }} />)
+    expect(box()).toHaveValue('My answer.')
+
+    rerender(
+      <VoiceInput
+        inputMode="text-only"
+        returnedText={{ id: 1, text: 'My answer.' }}
+        withdrawnText={{ id: 1, text: 'My answer.' }}
+      />,
+    )
+
+    // It is on its way; left in the box it would be there to send twice.
+    expect(box()).toHaveValue('')
+  })
+
+  it('keeps what was typed after the message, and leaves a rewritten box alone', () => {
+    const { rerender } = render(<VoiceInput inputMode="text-only" returnedText={{ id: 1, text: 'My answer.' }} />)
+    fireEvent.change(box(), { target: { value: 'My answer. And one more thing.' } })
+    rerender(<VoiceInput inputMode="text-only" withdrawnText={{ id: 1, text: 'My answer.' }} />)
+    expect(box()).toHaveValue('And one more thing.')
+
+    fireEvent.change(box(), { target: { value: 'Something else entirely.' } })
+    rerender(<VoiceInput inputMode="text-only" withdrawnText={{ id: 2, text: 'My answer.' }} />)
+    expect(box()).toHaveValue('Something else entirely.')
+  })
+
+  it('acts on each withdrawal once', () => {
+    const withdrawn = { id: 1, text: 'My answer.' }
+    const { rerender } = render(<VoiceInput inputMode="text-only" withdrawnText={withdrawn} />)
+    // The same words typed afresh afterwards are a new message, and stay.
+    fireEvent.change(box(), { target: { value: 'My answer.' } })
+    rerender(<VoiceInput inputMode="text-only" withdrawnText={{ ...withdrawn }} />)
+    expect(box()).toHaveValue('My answer.')
+  })
+
+  it('says what is in the box each time it changes, and not before it has', () => {
+    const onBoxText = vi.fn()
+    const { rerender } = render(<VoiceInput inputMode="text-only" onBoxText={onBoxText} />)
+    expect(onBoxText).not.toHaveBeenCalled()
+
+    fireEvent.change(box(), { target: { value: 'Half a thought' } })
+    expect(onBoxText).toHaveBeenLastCalledWith('Half a thought')
+
+    // Words handed back are in the box too.
+    rerender(
+      <VoiceInput inputMode="text-only" onBoxText={onBoxText} returnedText={{ id: 1, text: 'My answer.' }} />,
+    )
+    expect(onBoxText).toHaveBeenLastCalledWith('My answer. Half a thought')
+
+    // Sent: the box is empty, and says so.
+    fireEvent.submit(box().closest('form')!)
+    expect(onBoxText).toHaveBeenLastCalledWith('')
+    expect(onBoxText).toHaveBeenCalledTimes(3)
+  })
+
+  it('says when a transcript is being checked, and when it no longer is', async () => {
+    localStorage.setItem(REVIEW_PREF, 'true')
+    const onReviewChange = vi.fn()
+    const { deliver } = captureAudioReady()
+    vi.mocked(apiClient.uploadAudio).mockResolvedValueOnce({ ok: true, data: { transcript: 'hello world', status: 'ok' } })
+    render(<VoiceInput onReviewChange={onReviewChange} />)
+    expect(onReviewChange).toHaveBeenLastCalledWith(false)
+
+    await deliver()
+    expect(screen.getByTestId('transcript-review-panel')).toBeInTheDocument()
+    expect(onReviewChange).toHaveBeenLastCalledWith(true)
+
+    // Escape in the transcript throws it away.
+    fireEvent.keyDown(screen.getByRole('textbox', { name: /edit transcript/i }), { key: 'Escape' })
+    expect(screen.queryByTestId('transcript-review-panel')).not.toBeInTheDocument()
+    expect(onReviewChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it('says the review is over when the reply box goes away with it open', async () => {
+    localStorage.setItem(REVIEW_PREF, 'true')
+    const onReviewChange = vi.fn()
+    const { deliver } = captureAudioReady()
+    vi.mocked(apiClient.uploadAudio).mockResolvedValueOnce({ ok: true, data: { transcript: 'hello world', status: 'ok' } })
+    const { unmount } = render(<VoiceInput onReviewChange={onReviewChange} />)
+    await deliver()
+    expect(onReviewChange).toHaveBeenLastCalledWith(true)
+
+    unmount()
+    expect(onReviewChange).toHaveBeenLastCalledWith(false)
+  })
+})

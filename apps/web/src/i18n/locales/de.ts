@@ -17,6 +17,8 @@ export const de: LocaleMessages = {
     safetyViolation: 'Der Inhalt wurde durch die Sicherheitsrichtlinie blockiert.',
     turnLimitExceeded: 'Das Zuglimit für dieses Szenario wurde erreicht.',
     turnTimeout: 'Der Zug hat das Zeitlimit überschritten. Bitte versuchen Sie es erneut.',
+    turnStopped: 'Die Antwort wurde gestoppt. Es wurde nichts gespeichert.',
+    turnInProgress: 'Es wird noch eine andere Antwort geschrieben.',
     internalError: 'Ein interner Fehler ist aufgetreten.',
     unauthorized: 'Nicht autorisiert.',
     unknown: 'Ein unerwarteter Fehler ist aufgetreten.',
@@ -183,6 +185,38 @@ export const de: LocaleMessages = {
     yourTurn: 'Sie sind dran.',
     speedHint: 'Sobald diese Antwort da ist, können Sie die nächsten unter Antwortgeschwindigkeit in den Einstellungen kürzer machen.',
     closeOtherApps: 'Andere Programme zu schließen hilft meist.',
+    stop: 'Stopp',
+    stopLabel: 'Antwort stoppen',
+    stopKey: 'Esc',
+  },
+  turnErrors: {
+    timedOut: {
+      title: 'Die Antwort hat zu lange gedauert',
+      description: 'Das Modell hat die Antwort nicht rechtzeitig fertig geschrieben. Es wurde nichts gespeichert.',
+    },
+    modelUnavailable: {
+      title: 'Das Modell läuft nicht',
+      description: 'Es konnte keine Antwort geschrieben werden, weil das Modell nicht läuft. Es wurde nichts gespeichert.',
+    },
+    stopped: {
+      title: 'Die Antwort wurde gestoppt',
+      description: 'Es wurde nichts gespeichert.',
+    },
+    inProgress: {
+      title: 'Es wird noch eine andere Antwort geschrieben',
+      description: 'Warten Sie, bis sie fertig ist, und senden Sie Ihre Nachricht dann noch einmal.',
+    },
+    tryAgain: 'Erneut versuchen',
+    messageReturned: 'Ihre Nachricht steht wieder im Eingabefeld.',
+  },
+  conversation: {
+    replyCancelled: 'Antwort abgebrochen. Ihre Nachricht steht wieder im Eingabefeld.',
+    replyKept: 'Die Antwort war bereits gespeichert und wurde deshalb behalten.',
+    endConfirm: {
+      question: 'Das Gespräch jetzt beenden? Die Antwort, die gerade geschrieben wird, wird verworfen.',
+      confirm: 'Gespräch beenden',
+      cancel: 'Weitermachen',
+    },
   },
   handsFree: {
     regionLabel: 'Freihändiges Gespräch',

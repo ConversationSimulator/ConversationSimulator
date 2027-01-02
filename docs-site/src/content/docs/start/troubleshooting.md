@@ -570,6 +570,10 @@ when the first attempt did get through after all.
   conversation was left with a reply still on its way. The reply was thrown
   away, nothing of the turn was recorded, and the AI model stopped writing.
   Change the message or send it as it is.
+- **The reply had already been saved, so it was kept.** This is not an error
+  either. You pressed **Stop** a moment after the reply was finished and
+  saved, and a saved turn is never undone. The reply is on the screen, your
+  message is not put back in the box, and the conversation goes on from there.
 
 On any screen, a **Request failed** card that reads **VALIDATION_ERROR: Request
 validation failed —** followed by a field name and a reason (for example

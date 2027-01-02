@@ -27,9 +27,10 @@
   /* What the column needs besides the transcript: everything above it and
      the spacing around it, then the foot. A typed conversation's foot is the
      reply box and, while a reply is on its way, the turn's progress above
-     it; a hands-free one's is the least height the foot is given below. */
+     it, with its Stop control; a hands-free one's is the least height the
+     foot is given below. */
   --conversation-above: 30rem;
-  --conversation-foot: 9.25rem;
+  --conversation-foot: 9.85rem;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -38,7 +39,7 @@
 }
 
 .conversation-page:has(.hands-free) {
-  --conversation-foot: 14.1rem;
+  --conversation-foot: 14.7rem;
 }
 
 /* Who you are talking to and the scene; then, in a scenario that has them,
@@ -85,7 +86,7 @@
    above it), so the page is one height through a whole turn and stays
    still. */
 .conversation-foot:has(.hands-free) {
-  min-height: 13.35rem;
+  min-height: 13.95rem;
 }
 
 /* And it is held at the bottom of the window, over the page, so the count of
@@ -97,7 +98,7 @@
     position: sticky;
     bottom: 0;
     z-index: 5;
-    min-height: 14.1rem;
+    min-height: 14.7rem;
     padding-bottom: 0.75rem;
     background: var(--cs-stage, #0f0f11);
   }
